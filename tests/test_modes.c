@@ -1,5 +1,6 @@
 /* the front end's other modes: the barracks' contents (src/barracks.c) and the option blocks (src/options.c) */
 #include "../src/barracks.h"
+#include "../src/fsutil.h"
 #include "../src/options.h"
 
 #include <stdio.h>
@@ -38,8 +39,10 @@ int main(void)
     CHECK(!strcmp(barracks_priority_name(0), "C9") && !strcmp(barracks_priority_name(26), "A1"), "priority names");
     /* the option blocks round trip */
     options o;
-    options_load(&o, "/nonexistent");
+    options_load(&o, "/nonexistent", 0);
     CHECK(options_difficulty(&o) == 0 && options_internal_scale(&o) == 12.0f, "empty difficulty");
+    CHECK(o.sel[OPT_PA] && o.sel[OPT_ML] && o.sel[OPT_ST] && o.sel[OPT_TF] && o.sel[OPT_DY],
+          "graphics defaults should match a mission started without hgsnd.cfg");
     o.sel[OPT_DI] = 2; o.sel[OPT_UA] = 1; o.sel[OPT_DS] = 4;
     char dir[128];
     snprintf(dir, sizeof dir, "test_modes_%ld_%p", (long)time(NULL), (void *)&o);
@@ -52,12 +55,36 @@ int main(void)
     CHECK(saved, "saved option blocks");
     if (saved) {
         options p;
-        options_load(&p, dir);
+        options_load(&p, dir, 0);
         CHECK(p.sel[OPT_DI] == 2 && p.sel[OPT_UA] == 1 && p.sel[OPT_DS] == 4 && p.dif[5] == 2 && p.dif[0] == 1,
               "reload %d %d %d", p.sel[OPT_DI], p.sel[OPT_UA], p.sel[OPT_DS]);
         CHECK(options_internal_scale(&p) == 1.0f, "high difficulty");
+        CHECK(p.snd.v[SNDCFG_FX] == 0x10000 && p.snd.v[SNDCFG_VOICE] == 0x10000 &&
+              p.snd.v[SNDCFG_MUSIC] == 0x10000, "opening shell options on a fresh install muted the sim");
+
+        /* Simulate the mission writing sound levels after the shell loaded its spinners. */
+        hg_sndcfg updated = p.snd;
+        updated.v[SNDCFG_MUSIC] = 0x4000;
+        updated.v[0x44 / 4] = 5;
+        updated.v[0x58 / 4] = 3;
+        CHECK(!audio_cfg_save(dir, &updated), "save changed mission settings");
+        p.sel[OPT_TF] = 0;
+        CHECK(!options_save(&p, dir), "save shell options");
+        options_load(&p, dir, 0);
+        CHECK(!p.sel[OPT_TF] && p.snd.v[SNDCFG_MUSIC] == 0x4000 && p.snd.v[0x44 / 4] == 5 &&
+              p.snd.v[0x58 / 4] == 3, "shell save lost an unrelated mission setting");
     }
     char path[160];
+    options net;
+    options_load(&net, dir, 1);
+    CHECK(!options_unlimited_ammo(&net), "LAN should not inherit single-player unlimited ammo");
+    snprintf(path, sizeof path, "%s/hgnet.cfg", dir);
+    const uint8_t network_difficulty[0x17] = {[1] = 1, [5] = 1};
+    CHECK(!fs_write_atomic(path, network_difficulty, sizeof network_difficulty), "save LAN difficulty");
+    options_load(&net, dir, 1);
+    CHECK(options_difficulty(&net) == 1 && options_invulnerable(&net) && !options_unlimited_ammo(&net),
+          "LAN difficulty should come from hgnet.cfg");
+    remove(path);
     snprintf(path, sizeof path, "%s/hgdif.cfg", dir);
     remove(path);
     snprintf(path, sizeof path, "%s/hgsnd.cfg", dir);

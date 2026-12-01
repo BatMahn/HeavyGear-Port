@@ -51,8 +51,8 @@ hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/display.c src/*.h
 heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
 
-test_audio$(EXE): tests/test_audio.c src/audio.c src/codecs.c src/fsutil.c src/*.h
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_audio.c src/audio.c src/codecs.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
+test_audio$(EXE): tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
 
 test_sim$(EXE): tests/test_sim.c src/sim.c src/sim.h
 	$(CC) $(CFLAGS) -o $@ tests/test_sim.c src/sim.c $(LDLIBS)

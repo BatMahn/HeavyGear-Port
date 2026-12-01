@@ -185,6 +185,7 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             m->tod_start = rd_i32(cc[i].data + 8);
         } else if (!strcmp(t, "PLNT") && cc[i].size >= 16) {
             m->day_length = rd_i32(cc[i].data + 12);
+            if (cc[i].size >= 44) m->map_bottom = rd_i32(cc[i].data + 40);
         } else if (!strcmp(t, "VIEW") && cc[i].size >= 8) {
             m->view_distance = rd_i32(cc[i].data + 4);
         } else if (!strcmp(t, "LITE") && cc[i].size >= 0x1c && !m->has_lite) {

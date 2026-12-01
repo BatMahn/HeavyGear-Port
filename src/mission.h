@@ -147,6 +147,7 @@ typedef struct {
     char         pal_names[20][17]; /* PALG: the palette slots (0x100b962a: 0x10152920 + n * 16) */
     int          tod_start;        /* INIT +0x10: the starting time of day, 0 dawn, 1 day, 2 dusk, 3 night */
     int32_t      day_length;       /* PLNT +0x14: a day's length in seconds (0x10110090) */
+    int32_t      map_bottom;       /* PLNT +0x30: negative values extend the map below y = 0 */
     char         luma[17];         /* LTBL: the luma table (TBL) */
     int          view_distance;   /* VIEW chunk (+4), e.g. 50000 */
     /* LITE (the ART record; HGSIM 0x100c1152, into the eyepoint at 0x1011f908 + 0x1c..0x2a, and 0x1011fa34) */

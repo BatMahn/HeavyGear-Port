@@ -302,42 +302,6 @@ void audio_set_rate(int voice, int hz)
     SDL_UnlockMutex(A.mx);
 }
 
-void audio_cfg_default(hg_sndcfg *c)
-{
-    /* HGSIM 0x10108c20 */
-    static const int32_t def[27] = {0x10000, 0x10000, 0x10000, 0x10000, 11, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 8,
-                                    0x6167636d, 0x6c6c642e};   /* "mcga.dll" */
-    memcpy(c->v, def, sizeof c->v);
-}
-
-int audio_cfg_load(const char *game_dir, hg_sndcfg *c)
-{
-    char p[1200];
-    audio_cfg_default(c);
-    if (!game_dir || fs_find_ci(game_dir, "hgsnd.cfg", p, sizeof p)) return -1;
-    FILE *f = fopen(p, "rb");
-    if (!f) return -1;
-    uint8_t b[0x6c];
-    int ok = fread(b, 1, sizeof b, f) == sizeof b;
-    fclose(f);
-    if (!ok) { audio_cfg_default(c); return -1; }
-    for (int i = 0; i < 27; i++) c->v[i] = (int32_t)rd32(b + 4 * i);
-    return 0;
-}
-
-int audio_cfg_save(const char *game_dir, const hg_sndcfg *c)
-{
-    char p[1200];
-    if (!game_dir) return -1;
-    if (fs_find_ci(game_dir, "hgsnd.cfg", p, sizeof p)) snprintf(p, sizeof p, "%s/hgsnd.cfg", game_dir);
-    uint8_t b[0x6c];
-    for (int i = 0; i < 27; i++) {
-        uint32_t v = (uint32_t)c->v[i];
-        b[4 * i] = (uint8_t)v; b[4 * i + 1] = (uint8_t)(v >> 8); b[4 * i + 2] = (uint8_t)(v >> 16); b[4 * i + 3] = (uint8_t)(v >> 24);
-    }
-    return fs_write_atomic(p, b, sizeof b);
-}
-
 int audio_level_db(int vol, int level)
 {
     /* fild vol; (level - 0xffff) x ((vol - 10000) / 65535.0f); fsubp; ftol */

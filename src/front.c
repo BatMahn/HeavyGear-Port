@@ -578,7 +578,10 @@ static void enter(front *f, int state)
         if (f->t_ntypes > 0) { f->var[0x17] = f->t_types[0]; tour_run_gen(f); f->t_sel = 0; }
     }
     if (state == 0x10) training_fill(f);
-    if (state == 0x40) spinners_show(f);
+    if (state == 0x40) {
+        options_load(&f->opt, f->dir, 0);
+        spinners_show(f);
+    }
     if (state == 0x43) { f->credits_t0 = f->now; shell_set_credits(f->sh, credits_text(), 0); }
     if (state == 0x03) {
         /* the barracks (FUN_1013ae22): its controls filled from the current game on entering */
@@ -920,7 +923,7 @@ front *front_open(hg_archive *a, const char *game_dir)
     if (fs_find_ci(game_dir, "CHARINFO.HG1", f->path, sizeof f->path))
         snprintf(f->path, sizeof f->path, "%s/CHARINFO.HG1", game_dir);
     snprintf(f->dir, sizeof f->dir, "%s", game_dir);
-    options_load(&f->opt, game_dir);
+    options_load(&f->opt, game_dir, 0);
     if (career_load(&f->k, f->path)) fprintf(stderr, "%s: unreadable, starting without games\n", f->path);
     f->cur = -1;
     for (int i = 0; i < f->k.count; i++) if (career_class(f->k.c[i].type) == 0) { f->cur = i; break; }

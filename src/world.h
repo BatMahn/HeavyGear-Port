@@ -41,9 +41,8 @@ void   world_free(world *w);
 int    world_set_skygnd(world *w, const char *path);
 /* SOFTWARE (1) or 3D (0) look; returns the look in effect (SOFTWARE needs the mission's luma table) */
 int    world_set_software(world *w, int on);
-/* B64's Sky (hgsnd +0x38: the 3D cloud layer, 0x1008dff3 -> 0x1008da61) and Texture Filtering (+0x3c: SimMain's
- * render state 0x200) */
-void   world_set_options(world *w, int sky, int filter);
+/* B64's Textures, Sky (the 3D cloud layer), and Texture Filtering options. */
+void   world_set_options(world *w, int textures, int sky, int filter);
 /* 3D look: 1 lights vertices with SKYGND's coloured sums (the 3DFX / PowerVR plugins, 0x1014b954), 0 (the default)
  * with DX5DRAW's grey intensity */
 void   world_set_coloured_light(world *w, int on);
@@ -52,10 +51,12 @@ const uint8_t (*world_palette(const world *w))[3];
 /* seconds since the mission started (the 3D cloud layer drifts with it, animated materials run by it) */
 void   world_set_time(world *w, float seconds);
 void   world_draw(world *w, raster_target *t, const camera *cam);
+/* Orthographic map centered at (x, z). Range is the width of its original 4:3 viewport. */
+void   world_draw_map(world *w, raster_target *t, float x, float z, float range);
+/* Contact offsets east (dx) and north (dz) of the map center. */
+int    world_map_project(int w, int h, float range, float dx, float dz, float *sx, float *sy);
 /* the target display (0x100ad8cb): instances ids[0..n) drawn over the frame, each flat in palette colour colour[i] */
 void   world_draw_flat(world *w, raster_target *t, const camera *cam, const int *ids, const unsigned char *colour, int n);
-/* draw without the fog (the radar map's scene: how the original fogs it isn't traced) */
-void   world_set_nofog(int on);
 /* point lights (0x1004b275 / 0x1004b2e1 / 0x1004b193): an explosion's light at a world point for `life` ticks (-1
  * none if the dynamic lights are off or the pool of 0x100 is full); aged once a frame; the option is hgsnd +0x2c */
 int    world_add_light(world *w, float x, float y, float z, int life);

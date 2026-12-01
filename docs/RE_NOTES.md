@@ -382,6 +382,12 @@ Drawn first each frame, for both looks:
   HRH??GPT / nav HRHNAVPT on top (0x100885f3). Enemies whose stealth beats the player's sensors show only within
   a range table (0x1011ef5d); not modelled.
 - Targeting keys (SIMx\INPUTW.MAP): T / Shift+T next / previous target, F friendly, Q the one under the reticle.
+- F8 satellite map (0x10087b59 mode 4, 0x100784e0): a north-up orthographic view centered on the gear at the map's
+  range in height. The range spans the original 4:3 viewport's width, and 0x10078928 divides the view coordinates
+  by that scale without dividing by depth. The bounds check (0x10078797) covers from the map eye to y = 0 or
+  the signed PLNT +0x30 height if it is below zero (0x10087ca8). The map skips the sky pass (0x10087d36).
+  Its material callbacks use map colors and outlines (0x10089416, 0x10089672). The port uses unfogged mission
+  materials, and extends the map horizontally in wider viewports. Contact markers use the same projection.
 - Weapons (0x100b9e60): HNWEPNBX, the weapon's icon (by type, table 0x10119382, 0xd6 bytes per type) at the hot spot,
   the name and ammunition with the font.
 - Shapes are drawn with their own offsets from the given point (0x100cb3b0 software, 0x100d0d79 3D). Font glyph bytes
@@ -1838,10 +1844,13 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - B64's Graphics Type (0x100e3c57): hgsnd +0x58 = the item (-1 MCGA, -2 Software 640, 0.. the Direct3D devices) and
   +0x48 = "mcga.dll" for item -1, else "vesa480.dll". The port offers Software 640 and its 3D look as device 0
   ("Direct3D": the original lists the system's devices) and starts a mission in the matching look.
-- Textures Off (hgsnd +0x14 / +0x18 / +0x34): the sim's FUN_10086951 -> 0x10086b2c / 0x10086bd1 clear render flags
-  0x100 / 0x200 / 0x800 (FUN_10026ed5, FUN_10094c68), and the model loader (0x100c5e73) gives models named T.., G..,
-  D.., V.., O.., S.. and W.. (not WX..) texture slot 0 (+0x40 = 0x100) instead of their materials' textures. Not done
-  (the flags' effect in the renderer and slot 0's texture aren't traced).
+- Textures Off (hgsnd +0x14 / +0x18 / +0x34): 0x10086b2c / 0x10086bd1 set render flags 0x100 / 0x200 / 0x800
+  through 0x10026ed5 when passed zero. The draw-word builder (0x10026b9b) converts ordinary textured kinds to 0x1000
+  with light scale 255. It takes the material's palette ramp at 0x10026e58 and the first vertex's shade at 0x10026c44
+  (the light row scaled by 7/31 and rounded). The horizon uses palette indices 192 and 223 (0x1008d277) and skips
+  its texture (0x1008fa09). The cloud layer still uses its own Sky switch at 0x1008fa81.
+- The port applies those draw choices to loaded geometry and keeps animated effects textured. The original also
+  substitutes texture slot 0 during material loading for selected model prefixes (0x100c6017 through 0x100c6742).
 - B63's return: FUN_10019126 runs the game object's (the shell's +0x44: FUN_1011e6cb, 0x365b bytes, vtable
   0x101c5bc8) second method FUN_1002abb8: an open multiplayer session closed (dpDestroy, the result kept at +0x3c).
 

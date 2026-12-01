@@ -11,6 +11,8 @@
 #ifndef HG_AUDIO_H
 #define HG_AUDIO_H
 
+#include "options.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -59,13 +61,7 @@ void audio_set_rate(int voice, int hz);
  *  0x1000825f), v[2] index 1 the voices' level (0x10108c28, the radio's plays; 0 clears flag 2: voices off, the
  *  text shown instead), v[3] index 2 the music's level (0x10108c2c; 0 clears flags 4 / 8 and stops the music),
  *  v[4] flags. Levels are 16.16 (0x10000 full). The rest is the shell's display settings (v[0x12] the 8-bit
- *  driver's name, ...). Defaults when the file is missing: the sim's table 0x10108c20 (27 dwords). */
-typedef struct { int32_t v[27]; } hg_sndcfg;
-enum { SNDCFG_V3 = 0, SNDCFG_FX = 1, SNDCFG_VOICE = 2, SNDCFG_MUSIC = 3, SNDCFG_FLAGS = 4 };
-void audio_cfg_default(hg_sndcfg *c);
-/* from / to the game folder; 0 on success (load fills the defaults on failure) */
-int  audio_cfg_load(const char *game_dir, hg_sndcfg *c);
-int  audio_cfg_save(const char *game_dir, const hg_sndcfg *c);
+ *  driver's name, ...). */
 /* 0x1000825f: a play's volume (hundredths of a dB) under a 16.16 level: vol - (level - 0xffff) x (vol - 10000) /
  * 65535, truncated; the caller skips the sound below -6000 and holds it to 0 */
 int  audio_level_db(int vol, int level);

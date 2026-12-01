@@ -1,6 +1,7 @@
 /*
  * raster.h - the port's CPU triangle rasterizer: 32-bit colour, float depth, perspective-correct texture
- * coordinates, nearest texel, wrap addressing, alpha: the SOFTWARE look skips index 255, the 3D look blends by the texel's alpha, a texture-less path tests it (below 128 not drawn).
+ * coordinates and wrap addressing. The SOFTWARE look skips index 255. The 3D look blends by texel alpha
+ * with either filter and skips fully transparent pixels.
  */
 #ifndef HG_RASTER_H
 #define HG_RASTER_H
@@ -17,17 +18,18 @@ typedef struct {
     const uint8_t (*pal)[3];
     const uint8_t  *luma;      /* 32 rows x 256 (a TBL file) */
     int             bilinear;  /* 3D look: filter textures */
+    int             orthographic; /* linearly interpolate texture coordinates */
 } raster_target;
 
 typedef struct {
     int             w, h;
     const uint32_t *texels;   /* 0xAARRGGBB (3D look) */
-    const uint8_t  *idx;      /* palette indices (SOFTWARE look, XEL); used when the target has a luma table */
+    const uint8_t  *idx;      /* palette indices (SOFTWARE look, XEL); used when the target has a palette */
 } raster_texture;
 
 typedef struct {
     float x, y;       /* screen pixels */
-    float iw;         /* 1 / clip w */
+    float iw;         /* 1 / clip w in perspective, linear near-to-far depth in the overhead map */
     float u, v;       /* texture coordinates (texture repeats per 1.0) */
     float r, g, b;    /* light, 1.0 = the texel as is (clamped at 1, as a modulated 8-bit vertex colour) */
     float fog;        /* visibility: 1 clear, 0 fully fogged */

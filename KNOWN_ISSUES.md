@@ -32,10 +32,10 @@ differently from the original, by area.
 
 ## HUD and views
 
-- The F8 map is drawn unfogged (0x100784e0's fog at the map's height and the 0x1014b5c0 offset aren't done).
+- The F8 satellite map renders mission materials. The original uses a dedicated satellite-map palette and outlines.
 - Window 11's other MFD modes (0x100654a8 cycles 14; their draws aren't followed) aren't done; NEXT_RADAR_MODE and MFD
   cycling have no default key in GAMEKEY.MAP, as in the original.
-- The in-sim menu keeps the original Shadows, Multiple Lights and Joystick Auto Center choices for compatibility.
+- The in-sim menu keeps the original Shadows and Joystick Auto Center choices for compatibility.
   Their effects remain incomplete, and 3Dsound shows Off.
 - The free eye (view 2) is debug-only in the original; the port's Ctrl+` free camera stands in.
 
@@ -50,7 +50,8 @@ differently from the original, by area.
 - The cockpit's roll follows the gear's roll. The head's own pose roll remains unimplemented.
 - The unused `M27_GRND` record references 45 ground tiles in MechWarrior 2's older layout. The port can parse them
   for inspection. Mission 27 uses `M26_GRND`, whose 81 tiles all load.
-- B64's Textures Off isn't done (render flags 0x100 / 0x200 / 0x800 traced, their effect not).
+- With Textures Off, the port keeps animated effects textured. The original's per-model material flags can change
+  how these effects are drawn.
 
 ## Front end
 

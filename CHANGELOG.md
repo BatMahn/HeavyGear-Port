@@ -2,6 +2,19 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.1.1 (2026-11-30)
+
+- **Satellite map.** F8 opens a north-up overhead view at a fixed scale. Widescreen shows more terrain to the sides,
+  cockpit zoom leaves the map scale alone, and selected structures get a target marker.
+- **Rendering.** Textures Off uses shaded palette colors for terrain and objects in both Software and Direct3D modes.
+  Animated effects keep their textures. Translucent textures blend with either filter, and fully transparent pixels
+  leave the depth buffer alone.
+- **Settings.** Shell Options preserves in-mission volume and brightness changes. Fresh installs keep sound and
+  rendering defaults when Options is saved. Multiple Lights takes effect immediately, and held Esc opens or closes a
+  menu once.
+- **Targeting and LAN.** Q selects the vehicle or structure hit by the reticle. LAN missions read their own difficulty,
+  invulnerability, and ammunition settings from `hgnet.cfg`.
+
 ## v1.1.0 (2026-11-30)
 
 - **Widescreen missions and HUD.** Wider viewports show more of the battlefield at the same vertical field of view.

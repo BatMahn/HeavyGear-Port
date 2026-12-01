@@ -47,7 +47,8 @@ void raster_free(raster_target *t)
 void raster_clear(raster_target *t, uint32_t color)
 {
     size_t n = (size_t)t->w * t->h;
-    for (size_t i = 0; i < n; i++) { t->color[i] = color; t->depth[i] = 0.0f; }
+    float depth = t->orthographic ? -INFINITY : 0.0f;
+    for (size_t i = 0; i < n; i++) { t->color[i] = color; t->depth[i] = depth; }
 }
 
 static uint32_t shade(uint32_t c, float lr, float lg, float lb, float f, uint32_t fog)
@@ -88,14 +89,15 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
     int y0 = (int)fmaxf(0, floorf(miny)), y1 = (int)fminf((float)t->h - 1, ceilf(maxy));
     if (x0 > x1 || y0 > y1) return;
     float inv = 1.0f / area;
-    int paletted = tex && t->luma && tex->idx;
+    int paletted = tex && t->pal && tex->idx;
     int filtered = tex && t->bilinear && !paletted;
     int tw = tex ? tex->w : 0, th = tex ? tex->h : 0;
-    if (tex && (tw <= 0 || th <= 0)) return;
+    if (tex && (tw <= 0 || th <= 0 || (!paletted && !tex->texels))) return;
     int xmask = (tw & (tw - 1)) == 0 ? tw - 1 : -1;
     int ymask = (th & (th - 1)) == 0 ? th - 1 : -1;
     /* attributes over w */
-    float au = a->u * a->iw, av = a->v * a->iw, bu = b->u * b->iw, bv = b->v * b->iw, cu = c->u * c->iw, cv = c->v * c->iw;
+    float aw = t->orthographic ? 1.0f : a->iw, bw = t->orthographic ? 1.0f : b->iw, cw = t->orthographic ? 1.0f : c->iw;
+    float au = a->u * aw, av = a->v * aw, bu = b->u * bw, bv = b->v * bw, cu = c->u * cw, cv = c->v * cw;
     for (int y = y0; y <= y1; y++) {
         float py = (float)y + 0.5f;
         for (int x = x0; x <= x1; x++) {
@@ -107,7 +109,8 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
             if (iw <= t->depth[o]) continue;
             uint32_t col;
             if (tex) {
-                float u = (w0 * au + w1 * bu + w2 * cu) / iw, v = (w0 * av + w1 * bv + w2 * cv) / iw;
+                float w = t->orthographic ? 1.0f : iw;
+                float u = (w0 * au + w1 * bu + w2 * cu) / w, v = (w0 * av + w1 * bv + w2 * cv) / w;
                 if (filtered) {
                     /* The 3D look filters around the sample and wraps both neighboring texels. */
                     float fu = u * (float)tw - 0.5f, fv = v * (float)th - 0.5f;
@@ -140,22 +143,21 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
                         if (row > 31) row = 31;
                         uint8_t ix = tex->idx[sample];
                         if (ix == 0xff) continue;
-                        const uint8_t *p = t->pal[t->luma[row * 256 + ix]];
+                        const uint8_t *p = t->pal[t->luma ? t->luma[row * 256 + ix] : ix];
                         t->depth[o] = iw;
                         t->color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
                         continue;
                     }
                     col = tex->texels[sample];
-                    if ((col >> 24) < 128) continue;
-                    col |= 0xff000000u;
                 }
             } else {
                 col = argb;
             }
+            uint32_t al = tex ? col >> 24 : 255;
+            if (al == 0) continue;
             t->depth[o] = iw;
             uint32_t out = shade(col, w0 * a->r + w1 * b->r + w2 * c->r, w0 * a->g + w1 * b->g + w2 * c->g,
                                  w0 * a->b + w1 * b->b + w2 * c->b, w0 * a->fog + w1 * b->fog + w2 * c->fog, t->fog_rgb);
-            uint32_t al = filtered ? col >> 24 : 255;
             if (al < 255) {
                 /* the 3D look blends by the texel's alpha (HG's Direct3D plugin draws textured polygons with
                  * SRCALPHA / INVSRCALPHA, DX5DRAW 0x10004360 mode 8; the depth is written all the same) */

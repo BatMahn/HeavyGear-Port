@@ -601,8 +601,8 @@ static float ground_n_at(void *ctx, float x, float z, float n[3])
  * previous target (any side, filter 8), Y / Shift+Y the next / previous enemy (0x40008: side 1), F / Shift+F friendly
  * (0x20008: side 0), E the nearest enemy (0x100b0f74), Q the one under the reticle. The target is the vehicle's
  * +0xec (0x1000: none). From none the search starts at vehicle 0 going forward, else one past the current one, in
- * table order, wrapping (the original then runs on through the structures' table: structures as targets aren't
- * kept by the port). A vehicle is taken when it isn't the player, powered down (0x10), destroyed (6) or 0x800, has
+ * table order, wrapping through the structures' table. A vehicle is taken when it isn't the player, powered down
+ * (0x10), destroyed (6) or 0x800, has
  * 0x1400 (its GPS +0x1a), its side passes the filter, it is within 175000 (0x10103758) unless 0x1000, and a
  * stealth k over the player's sensors (0..4) keeps it within {750, 500, 300, 150}[k - 1] x 100. None found: the
  * target stays. */
@@ -885,13 +885,15 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         return MISSION_ERROR;
     }
     raster_target *rt = &video.scene;
+    options opts;
+    options_load(&opts, game, netg != NULL);
     cover_world = w;
     load_skygnd(w, game);
     /* the mission's CD track, looping (HGSIM 0x10015cdc / 0x10015e1a) */
     if (world_music(w) > 0 && audio_music_track(game, world_music(w)))
         fprintf(stderr, "music track %d not found (wavmap.ini, music/, or a CD image in the game folder)\n", world_music(w));
     static units us;
-    { options o0; options_load(&o0, game); units_set_internal_scale(options_internal_scale(&o0)); }
+    units_set_internal_scale(options_internal_scale(&opts));
     units_spawn(&us, w, a);
     if (netg) mpg = mp_open(netg, &us, w, a, us.n);
     static combat_shots shots;
@@ -915,10 +917,9 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     vo.a = a;
     sfx_init(a);
     /* hgsnd.cfg's levels (HGSIM 0x100396ca at the sim's start; 0x100397ec writes it back at the end) */
-    static hg_sndcfg sc;
-    audio_cfg_load(game, &sc);
+    hg_sndcfg sc = opts.snd;
     audio_cfg_apply(&sc);
-    int sc_dirty = 0, mission_error = 0, fled = 0, quit = 0, result = 0;
+    int mission_error = 0, fled = 0, quit = 0, result = 0;
     hud *hd = NULL;
     /* the escape screen's values (src/escmenu.h): as committed, and as being edited */
     escmenu_vals evc = {
@@ -1018,16 +1019,10 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     float look = 0;     /* the view's tilt, up positive: control +0 = -2 x look (the eye pitches by half the tilt) */
     /* the player's gear (the game's, HGSHELL record +0x14 -> USERGEAR; the port's Hunter by default), on group 0's side */
     /* the internal points' multiplier: hgdif.cfg's difficulty (+5: x 12 / 6 / 1, 0x1004e4cc; set on B64) */
-    options opts;
-    options_load(&opts, game);
     pg.fall_damage = opts.dif[3] != 0;   /* the landing-damage option (hgdif +3, 0x1014a564 + 3) */
-    /* hgsnd.cfg's Particles (+0x28, 0x10086a56), Sky (+0x38) and Texture Filtering (+0x3c), read at the sim's start
-     * (0x1006fae1); without the file the port keeps them on */
-    if (opts.snd_found) {
-        particles_set_enabled(parts, options_snd_i32(&opts, 0x28) != 0);
-        world_set_options(w, options_snd_i32(&opts, 0x38) != 0, options_snd_i32(&opts, 0x3c) != 0);
-        world_set_dynamic_lights(w, options_snd_i32(&opts, 0x2c) != 0);   /* 0x10086a8e -> 0x1004b2c4 */
-    }
+    particles_set_enabled(parts, opts.sel[OPT_PA]);
+    world_set_options(w, opts.sel[OPT_OT], opts.sel[OPT_ST], opts.sel[OPT_TF]);
+    world_set_dynamic_lights(w, opts.sel[OPT_ML]);   /* 0x10086a8e -> 0x1004b2c4 */
     int pi = units_add_player(&us, w, a, pgdf, world_mission(w)->group_side[0], options_internal_scale(&opts), &pg);
     if (pi < 0) {
         fprintf(stderr, "Could not add player gear %s to %s\n", pgdf, scene);
@@ -1072,7 +1067,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     pcp->report = player_report;
     pcp->report_ctx = &rd;
     float throttle = 0, pitch = 0, tick_ms = 0;
-    int tgt = -1, nav = -1, frame = 0, stgt = -1;
+    int tgt = -1, nav = -1, frame = 0, stgt = -1, reticle_hit = -1;
     int td_on = 0;   /* the target display (0x10123d60, command 0x12: F9) */
     if (getenv("HG_TD")) { td_on = 1; tgt = atoi(getenv("HG_TD")); }   /* a test aid: the display on, that vehicle targeted */   /* stgt: a structure targeted (the cycling's 0x400 | k) */
     static views vw;
@@ -1087,7 +1082,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     radar_init(&rdr);
     if (getenv("HG_MAP")) { rdr.req = 1; rdr.mode = 1; radar_map_key(&rdr, 1, 1, 0); }   /* a test aid: the map open */
     int ax_reset = 0;
-    camera map_cam = {0, 0, 0, 0, 0, 90, 0};
     tgt_msn = world_mission(w);
     float aim_pt[3] = {0, 0, 0};
     Uint64 last = SDL_GetTicks(), start = last;
@@ -1106,6 +1100,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (e.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode kc = e.key.key;
                 int shift = (e.key.mod & SDL_KMOD_SHIFT) != 0, ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
+                if (e.key.repeat) {
+                    /* Menu navigation and continuous adjustments may repeat. Confirmations and toggles fire once. */
+                    if (menu && kc != SDLK_LEFT && kc != SDLK_RIGHT && kc != SDLK_UP && kc != SDLK_DOWN) continue;
+                    if (kc == SDLK_ESCAPE || (kc >= SDLK_F1 && kc <= SDLK_F12) || kc == SDLK_C ||
+                        kc == SDLK_H || kc == SDLK_L || kc == SDLK_GRAVE || kc == SDLK_BACKSPACE || kc == SDLK_RETURN)
+                        continue;
+                }
                 /* the radio menus (GAMEKEY.MAP: F1 MISSION_CHANNEL_MENU, F2..F7 SQUADMATE1..6_CHANNEL_MENU): a key opens
                  * its menu (AFXHDMSB) or closes it; F2.. with no such squad mate beeps (AFXHDWPS). While a menu is open
                  * the digits pick its items and Esc closes it (0x10063231: keys '0'..'9', Esc 0x1b) */
@@ -1177,10 +1178,10 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                             sc.v[0x28 / 4] = ev.particles; sc.v[0x30 / 4] = ev.shadows;
                             sc.v[0x2c / 4] = ev.lights; sc.v[0x64 / 4] = ev.joycenter;
                             if (parts) particles_set_enabled(parts, ev.particles);
+                            world_set_dynamic_lights(w, ev.lights);
                         }
                         ev.sel = 0;
                         evc = ev;
-                        sc_dirty = 1;
                         menu = ESCMENU_MAIN;
                         continue;
                     }
@@ -1261,13 +1262,16 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     vw.before = vw.view;
                     vw.view = VIEW_ORDINANCE;
                 }
-                if (kc == SDLK_Q && !free_cam && pi >= 0) {
-                    float hr = sim_gear_view_yaw(&pg) * rad, pr = pitch * rad, t1 = 1;
-                    float eye[3] = {pg.x, pg.y + eye_up, pg.z};
-                    float far_[3] = {eye[0] + SDL_sinf(hr) * SDL_cosf(pr) * 150000, eye[1] + SDL_sinf(pr) * 150000,
-                                     eye[2] + SDL_cosf(hr) * SDL_cosf(pr) * 150000};
-                    int z0, v = units_hit(&us, w, pi, eye, far_, &t1, &z0);
-                    if (v >= 0) tgt = v;
+                if (kc == SDLK_Q && !free_cam) {
+                    /* Use the hit behind the displayed reticle, including scenery that can block it. */
+                    if (reticle_hit >= 0 && reticle_hit < us.n && target_ok(&us, pi, reticle_hit, -1)) {
+                        tgt = reticle_hit;
+                        stgt = -1;
+                    } else if (reticle_hit >= STRUCT_ID && reticle_hit < STATIC_ID &&
+                               target_ok_s(&us, pi, reticle_hit - STRUCT_ID, -1)) {
+                        stgt = reticle_hit - STRUCT_ID;
+                        tgt = -1;
+                    }
                 }
                 if (kc == SDLK_N) nav = next_nav(world_mission(w), nav, shift ? -1 : 1);
                 /* weapon_cycle: Enter (KEYBOARD.MAP) */
@@ -1413,6 +1417,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 int az;
                 /* the aim distance (0x100bcd98, units_aim_dist): a vehicle or structure first on the ray */
                 int hv = battle_hit(&bt, pi, eye, far_, &at, &az);
+                reticle_hit = at <= 1 ? hv : -1;
                 float ad = units_aim_dist(&aimd, (int)sim_ticks, hv >= 0 && hv < STATIC_ID && at <= 1 ? at * 150000.0f : -1.0f);
                 for (int q = 0; q < 3; q++) aim[q] = eye[q] + dir[q] * ad;
                 memcpy(aim_pt, aim, sizeof aim_pt);
@@ -1640,7 +1645,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         units_update(&us, w);
         {
             /* the near plane (camera +0x3c): the 640-wide view's 161, 8 in the track view (view mode 1) */
-            int cockpit = !free_cam && vw.view == VIEW_COCKPIT;
+            int cockpit = !free_cam && vw.view == VIEW_COCKPIT && rdr.mode != 4;
             world_set_near(w, !free_cam && vw.view == VIEW_TRACK ? 8.0f : 0.0f);
             if (pi >= 0) views_player_parts(w, &us.u[pi], 1, cockpit);
         }
@@ -1676,20 +1681,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             }
             world_set_shots(w, ws, nw);
             if (rdr.mode == 4) {
-                /* the map (0x10087b59 mode 4 -> 0x100784e0): the scene from the gear's place at a height of the
-                 * range, looking straight down, north up, its far distance the range (+0x40) */
-                camera mc = cam;
-                mc.roll = 0;
-                mc.x = pg.x; mc.z = pg.z; mc.y = (float)radar_range(&rdr);
-                mc.yaw = 0; mc.pitch = -90.0f;
-                mission *mm = (mission *)world_mission(w);
-                int vd = mm->view_distance;
-                mm->view_distance = (int)((float)radar_range(&rdr) / 2.5f);
-                world_set_nofog(1);
-                world_draw(w, rt, &mc);
-                world_set_nofog(0);
-                mm->view_distance = vd;
-                map_cam = mc;
+                world_draw_map(w, rt, pg.x, pg.z, (float)radar_range(&rdr));
             } else {
                 world_draw(w, rt, &cam);
                 units_set_view(&us, &cam, video.hud_width, SIM_HEIGHT, world_far(w));
@@ -1883,7 +1875,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             /* the radar's contacts, turned into the gear's frame (0x10088037): the player's group's shown navs
              * (0x100889c9), then the vehicles and structures (0x100882b3), the target / nav on top (0x100885f3) */
             {
-                float hr = pg.heading * rad, c = SDL_cosf(hr), sn = SDL_sinf(hr);
+                float hr = rdr.mode == 4 ? 0.0f : pg.heading * rad;
+                float c = SDL_cosf(hr), sn = SDL_sinf(hr);
                 for (int i = 0; i < msn->nnav && hs.ncontacts < HUD_MAX_CONTACTS; i++) {
                     const mission_nav *v = &msn->nav[i];
                     if (v->group != 0 || !v->visit) continue;
@@ -1898,6 +1891,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                  * set while it is powered down (modes 10 / 11, 0x1000d9de; state 3, 0x10060491), 2 / 4 once
                  * destroyed; its shape by its side (0 HRHFRGPN, 1 HRHENGPN, 2 HRHNEGPN) */
                 for (int i = 0; i < us.n && hs.ncontacts < HUD_MAX_CONTACTS; i++) {
+                    if (rdr.mode == 4 && i != tgt) continue;
                     const unit *u = &us.u[i];
                     if (i == pi || u->cb.dead || !u->placed) continue;
                     unsigned vf = u->gps >= 0 && u->gps < msn->ngps ? msn->gps[u->gps].vflags : 0x400;
@@ -1921,10 +1915,12 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 /* structures: the object table's +0 & 0x1400 (GT +0x14) and none of 0x1e (destroyed), at their
                  * object's place, by their AFFL team's side (none: 2; 0x10042b22) */
                 for (int i = 0; i < msn->ntgt && i < sts.n && hs.ncontacts < HUD_MAX_CONTACTS; i++) {
+                    if (rdr.mode == 4 && i != stgt) continue;
                     const mission_target *g = &msn->tgt[i];
                     if (!(g->gflags & 0x1400) || (g->gflags & 0x1e) || sts.s[i].dead || g->obj < 0) continue;
                     float dx = msn->obj[g->obj].x - pg.x, dz = msn->obj[g->obj].z - pg.z;
                     int sd = g->team < 0 || g->team >= 64 ? 2 : msn->team_side[g->team];
+                    if (i == stgt) hs.tgt_contact = hs.ncontacts;
                     hs.contact[hs.ncontacts].x = dx * c - dz * sn;
                     hs.contact[hs.ncontacts].z = dx * sn + dz * c;
                     hs.contact[hs.ncontacts].kind = sd >= 0 && sd <= 2 ? sd : HUD_RADAR_NEUTRAL;
@@ -1938,12 +1934,10 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hs.hud_off = !show_hud || rdr.hud == 0;
             hs.warn = rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
             if (rdr.mode == 4) {
-                float hr = pg.heading * rad, c = SDL_cosf(hr), sn = SDL_sinf(hr);
                 for (int i = 0; i < hs.ncontacts; i++) {
-                    float x = hs.contact[i].x, z = hs.contact[i].z, dx = x * c + z * sn, dz = -x * sn + z * c, px, py;
-                    int found;
-                    float gy = world_ground_height(w, pg.x + dx, pg.z + dz, &found);
-                    if (!world_project(&map_cam, video.hud_width, SIM_HEIGHT, pg.x + dx, gy, pg.z + dz, &px, &py)) px = py = -1000;
+                    float px, py;
+                    if (!world_map_project(video.hud_width, SIM_HEIGHT, hs.radar_range,
+                                           hs.contact[i].x, hs.contact[i].z, &px, &py)) px = py = -1000;
                     hs.contact[i].x = px; hs.contact[i].z = py;
                 }
             }
@@ -2035,7 +2029,13 @@ release_mission:
     tgt_sts = NULL;
     fx_battle = NULL;
     g_sim_ticks = NULL;
-    if (sc_dirty) audio_cfg_save(game, &sc);   /* 0x100397ec at the sim's end */
+    if (memcmp(&sc, &opts.snd, sizeof sc)) {
+        hg_sndcfg current;
+        audio_cfg_load(game, &current);
+        for (size_t i = 0; i < sizeof sc.v / sizeof *sc.v; i++)
+            if (sc.v[i] != opts.snd.v[i]) current.v[i] = sc.v[i];
+        if (audio_cfg_save(game, &current)) fprintf(stderr, "Could not save hgsnd.cfg in %s\n", game);
+    }
     return mission_error ? MISSION_ERROR : quit || fled ? MISSION_EXIT : result;
 }
 
@@ -2216,7 +2216,7 @@ int main(int argc, char **argv)
                 for (const unsigned char *c = (const unsigned char *)e.text.text; *c; c++) if (*c < 0x80) front_char(fe, *c);
             if (e.type == SDL_EVENT_KEY_DOWN) {
                 if (e.key.key == SDLK_BACKSPACE) front_key(fe, 8);
-                if (e.key.key == SDLK_ESCAPE) front_key(fe, 0x1b);
+                if (e.key.key == SDLK_ESCAPE && !e.key.repeat) front_key(fe, 0x1b);
                 if (e.key.key == SDLK_LEFT) front_key(fe, 0x25);
                 if (e.key.key == SDLK_RIGHT) front_key(fe, 0x27);
                 if (e.key.key == SDLK_DELETE) front_key(fe, 0x2e);

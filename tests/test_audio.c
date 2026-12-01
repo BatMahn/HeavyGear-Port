@@ -48,7 +48,7 @@ int main(int argc, char **argv)
     hg_sndcfg c, d;
     audio_cfg_default(&c);
     CHECK(c.v[SNDCFG_FX] == 0x10000 && c.v[SNDCFG_VOICE] == 0x10000 && c.v[SNDCFG_MUSIC] == 0x10000);
-    CHECK(c.v[SNDCFG_FLAGS] == 11 && c.v[17] == 8 && !memcmp(&c.v[18], "mcga.dll", 8));
+    CHECK(c.v[SNDCFG_FLAGS] == 11 && c.v[17] == 8);
     const char *dir = "test_audio_tmp";
     mkdir(dir, 0755);
     c.v[SNDCFG_MUSIC] = 0x4000;

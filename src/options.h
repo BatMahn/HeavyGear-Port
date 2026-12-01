@@ -27,20 +27,27 @@
 
 enum { OPT_DI, OPT_IN, OPT_UA, OPT_PA, OPT_SH, OPT_ML, OPT_OT, OPT_ST, OPT_TF, OPT_DS, OPT_DY, OPT_COUNT };
 
+/* 27 little-endian dwords on disk. Sound levels use 16.16 fixed point. */
+typedef struct { int32_t v[27]; } hg_sndcfg;
+enum { SNDCFG_V3 = 0, SNDCFG_FX = 1, SNDCFG_VOICE = 2, SNDCFG_MUSIC = 3, SNDCFG_FLAGS = 4 };
+void audio_cfg_default(hg_sndcfg *c);
+/* Load fills the defaults if the file is missing or incomplete. */
+int  audio_cfg_load(const char *game_dir, hg_sndcfg *c);
+int  audio_cfg_save(const char *game_dir, const hg_sndcfg *c);
+
 typedef struct {
     uint8_t dif[0x17];
-    uint8_t snd[0x6c];
+    hg_sndcfg snd;
     int     sel[OPT_COUNT];   /* the spinners' item index */
-    int     snd_found;        /* hgsnd.cfg was there (else the port keeps its renderer's options on) */
 } options;
 
 /* the spinner's stem in B64 ("B64DI"), its items' texts and count */
 const char *options_stem(int k);
 int         options_items(int k, const char *const **text);
 
-/* read hgdif.cfg / hgsnd.cfg from the game folder (missing: zeros) and set the spinners from them */
-void options_load(options *o, const char *game_dir);
-/* the spinners into the blocks, then both written (0 on success) */
+/* Read hgdif.cfg for single-player or hgnet.cfg for multiplayer, plus the shared hgsnd.cfg. */
+void options_load(options *o, const char *game_dir, int multiplayer);
+/* The shell writes its single-player spinners into hgdif.cfg and hgsnd.cfg. */
 int  options_save(options *o, const char *game_dir);
 /* the blocks into the spinners (B64's cancel) */
 void options_from_blocks(options *o);
@@ -51,9 +58,7 @@ float options_internal_scale(const options *o);
 /* Invulnerability (hgdif +1) and Unlimited Ammo (hgdif +0): 1 when on (the sim reads them for the player only) */
 int  options_invulnerable(const options *o);
 int  options_unlimited_ammo(const options *o);
-/* hgsnd's Particles (+0x28), Sky (+0x38), Texture Filtering (+0x3c) i32s, read by the sim at its start */
-int  options_snd_i32(const options *o, int off);
-/* the Graphics Type: 1 when hgsnd +0x58 names a Direct3D device (>= 0), 0 for the software ones; -1 without the file */
+/* The Graphics Type: 1 for Direct3D (also the default), 0 for software. */
 int  options_graphics_3d(const options *o);
 
 #endif

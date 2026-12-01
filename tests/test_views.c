@@ -82,6 +82,15 @@ int main(void)
     CHECK(world_project(&projection, 854, 480, 100, 50, 200, &wide_x, &wide_y) &&
           fabsf(wide_x - 507.0f) < 0.001f && fabsf(wide_y - 400.0f) < 0.001f, "roll around the wide viewport centre");
 
+    CHECK(world_map_project(640, 480, 100000, 25000, 12500, &base_x, &base_y) &&
+          fabsf(base_x - 480.0f) < 0.001f && fabsf(base_y - 160.0f) < 0.001f, "map range spans the 4:3 view");
+    CHECK(world_map_project(854, 480, 100000, 25000, 12500, &wide_x, &wide_y) &&
+          fabsf(wide_x - base_x - 107.0f) < 0.001f && fabsf(wide_y - base_y) < 0.001f,
+          "widescreen shows more of the map at the same scale");
+    CHECK(!world_map_project(640, 480, 100000, 60000, 0, &base_x, &base_y) &&
+          world_map_project(854, 480, 100000, 60000, 0, &wide_x, &wide_y),
+          "a contact east of the 4:3 map can appear on a wide map");
+
     uint32_t samples[] = {
         0xffff0000u, 0xff00ff00u, 0xffffffffu, 0xff000000u,
         0xff0000ffu, 0xff000000u, 0xffffffffu, 0xffffffffu
@@ -107,6 +116,47 @@ int main(void)
     raster_clear(&target, 0);
     raster_triangle(&target, &a, &b, &c, &texture, 0);
     CHECK(target.color[0] == 0xff00ff00u, "nearest sampling wraps a non-power-of-two width");
+
+    uint32_t translucent = 0x80ff0000u;
+    raster_texture effect = {.w = 1, .h = 1, .texels = &translucent};
+    for (int filter = 0; filter <= 1; filter++) {
+        target.bilinear = filter;
+        translucent = 0x80ff0000u;
+        raster_clear(&target, 0xff0000ffu);
+        raster_triangle(&target, &a, &b, &c, &effect, 0);
+        CHECK(target.color[0] == 0xff80007fu, "texel alpha with filtering %d", filter);
+        translucent = 0;
+        raster_clear(&target, 0xff0000ffu);
+        raster_triangle(&target, &a, &b, &c, &effect, 0);
+        CHECK(target.color[0] == 0xff0000ffu && target.depth[0] == 0, "zero alpha with filtering %d", filter);
+    }
+
+    const uint8_t palette[256][3] = {[5] = {45, 90, 135}};
+    uint8_t index = 5;
+    raster_texture xel = {.w = 1, .h = 1, .idx = &index};
+    target.pal = palette;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &xel, 0);
+    CHECK(target.color[0] == 0xff2d5a87u, "software textures can draw without a mission light table");
+    index = 255;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &xel, 0);
+    CHECK(target.color[0] == 0 && target.depth[0] == 0, "software color key without a mission light table");
+
+    target.bilinear = 0;
+    target.pal = NULL;
+    a.u = c.u = 0;
+    b.u = 1;
+    a.iw = 100;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &texture, 0);
+    CHECK(target.color[2] == texels[0], "perspective texture coordinates depend on depth");
+    target.orthographic = 1;
+    a.iw = -100;
+    b.iw = c.iw = -200;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &texture, 0);
+    CHECK(target.color[2] == texels[1] && target.depth[2] < -100, "overhead map textures use linear coordinates and signed depth");
     raster_free(&target);
 
     if (fails) { printf("test_views: %d failures\n", fails); return 1; }

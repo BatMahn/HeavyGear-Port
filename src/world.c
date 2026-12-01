@@ -29,6 +29,7 @@ typedef struct {
     int      tex;      /* tex_entry index or -1 */
     int      anim;     /* an animated material (MLT type 3): its world anim index, -1 none */
     int      seq;      /* MLT type 3 (an animated sequence, even of one frame): drawn unlit (draw kind 0x3000) */
+    int      flat_band; /* palette ramp for Textures Off, -1 for colors and effects */
     uint32_t color;    /* when untextured */
     uint16_t word;     /* MLT types 0 / 1 / 4: the draw word, type << 12 | +0x44 << 8 | +0x48 << 4 (0x100c5e73) */
 } mesh_poly;
@@ -87,7 +88,7 @@ struct world {
     int         horizon_tex;      /* tex_entry index or -1 */
     int         sw_horizon_tex;   /* SOFTWARE look: horizontexture */
     int         sky_tex;          /* 3D look: skytexture (the cloud layer) */
-    int         no_sky, no_filter;   /* B64's Sky off (hgsnd +0x38) / Texture Filtering off (+0x3c) */
+    int         no_textures, no_sky, no_filter;    /* B64's graphics options */
     /* the point lights (0x1004b089: a pool of 0x100 records of 0x4c bytes at 0x107c2fa0, a list 0x10138d14 in the
      * order they're taken): +0x14 the world position, +0x3c the radius, +0x44 the life, +0x48 the age */
     struct { int on; float x, y, z, radius; int life, age; } light[WORLD_LIGHTS];
@@ -205,7 +206,7 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
         for (int j = 0; j < o->npolys; j++) {
             wtb_poly *g = &o->p[j];
             mesh_poly *q = &ms->p[ms->npolys++];
-            *q = (mesh_poly){.tex = -1, .anim = -1, .color = 0xff808080u};
+            *q = (mesh_poly){.tex = -1, .anim = -1, .flat_band = -1, .color = 0xff808080u};
             q->n = g->n;
             for (int k = 0; k < g->n; k++) q->idx[k] = (uint16_t)(g->idx[k] + vb);
             q->nx = g->nx; q->ny = g->ny; q->nz = g->nz;
@@ -224,6 +225,7 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
                     q->tex = load_texture(w, nm);
                     if (me->type == 3) q->anim = load_anim(w, me);
                     q->seq = me->type == 3;
+                    if (!q->seq) q->flat_band = (int)(me->p44 & 15) << 4;
                 }
             }
         }
@@ -508,8 +510,9 @@ void world_set_time(world *w, float seconds)
     w->sky_ticks = seconds * 200.0f;   /* the sim's tick is 5 ms (0x1001fe62, 0x1001fd80) */
 }
 
-void world_set_options(world *w, int sky, int filter)
+void world_set_options(world *w, int textures, int sky, int filter)
 {
+    w->no_textures = !textures;
     w->no_sky = !sky;
     w->no_filter = !filter;
 }
@@ -666,10 +669,9 @@ typedef struct { int n; float d0[8][3]; int near_[8]; } poly_lights;
  * coloured light sums above, and DX5DRAW's colour is alpha | tint byte x I >> 8 per channel (0x10004360), I the
  * vertex intensity: 0x1004bad6's 3D branch - the LITE ambient (+0x2a, 0x1004b43d) plus the LITE light's i x
  * hardwareintensity / 128 (0x1004b249) when that is > 0, doubled (DAT_1014a5e8), held to 0x80, times the draw word's
- * scale (255 for textured kinds) >> 10, 4..31 (0x10026610) - handed over as row << 3 | 7 (0x100012c5). The fog is
- * D3D's (the vertex's +0x2b), not in I. Returns I x 255 >> 8 / 255, the texel's multiplier (MODULATE). */
-static float d3d_shade(const world *w, const instance *in, const wtb_vertex *v, int scale, const poly_lights *pl,
-                       const float *wp)
+ * scale (255 for textured kinds) >> 10, 4..31 (0x10026610). The caller converts the row to the texel's multiplier
+ * (0x100012c5) or to a palette shade. The vertex's +0x2b carries the fog. */
+static int d3d_light_row(const world *w, const instance *in, const wtb_vertex *v, const poly_lights *pl, const float *wp)
 {
     const skygnd *s = &w->sky;
     const mission *m = &w->m;
@@ -702,11 +704,10 @@ static float d3d_shade(const world *w, const instance *in, const wtb_vertex *v, 
     }
     L <<= 1;
     if (L > 0x80) L = 0x80;
-    int row = L * scale >> 10;
+    int row = L * 255 >> 10;
     if (row < 4) row = 4;
     if (row > 31) row = 31;
-    int I = row << 3 | 7;
-    return (float)(0xff * I >> 8) / 255.0f;
+    return row;
 }
 
 /* Draw a world-space polygon (the sky): view transform, near clip, raster. Unlit, unfogged. */
@@ -819,13 +820,15 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
     uint32_t above = 0xff8fb4d8u, below = 0xff8fb4d8u;
     int sw = w->software;
     if (s->found) {
-        const uint8_t *a = w->pal[s->skycolor[sw ? 0 : 4] & 255], *b = w->pal[s->skycolor[sw ? 2 : 5] & 255];
+        int top = w->no_textures ? 192 : s->skycolor[sw ? 0 : 4] & 255;
+        int bottom = w->no_textures ? 223 : s->skycolor[sw ? 2 : 5] & 255;
+        const uint8_t *a = w->pal[top], *b = w->pal[bottom];
         above = 0xff000000u | ((uint32_t)a[0] << 16) | ((uint32_t)a[1] << 8) | a[2];
         below = 0xff000000u | ((uint32_t)b[0] << 16) | ((uint32_t)b[1] << 8) | b[2];
     }
     float hy = (float)t->h * 0.5f - tanf(cam->pitch * PI_F / 180) * f;   /* the horizon's screen row */
     float band = 128.0f * (float)t->h / 480.0f;
-    int ht = sw ? w->sw_horizon_tex : w->horizon_tex;
+    int ht = w->no_textures ? -1 : sw ? w->sw_horizon_tex : w->horizon_tex;
     const raster_texture *tx = ht < 0 ? NULL : sw ? (w->texs[ht].xel ? &w->texs[ht].srt : NULL)
                                               : (w->texs[ht].px ? &w->texs[ht].rt : NULL);
     float heading = fmodf(cam->yaw, 360.0f);
@@ -887,16 +890,11 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
 /* the fog's visibility at view depth z of a vertex at model height y (0x1004b93a): 1 up to density Z (near), 0 at
  * the far distance; then the height term, density X (H) and Y (m): at y <= 0 times m when H < 0, else by
  * f = H > 0 ? H / y : -y / H, times m below m, times f below 1 */
-/* the map's draw without fog (world_set_nofog) */
-static int g_nofog;
-
-void world_set_nofog(int on) { g_nofog = on; }
-
-static float fog_vis(const world *w, float z, float y)
+static float fog_vis(const world *w, float z, float y, float ffar)
 {
     const skygnd *s = &w->sky;
     float H = s->density[0], mn = s->density[1], fnear = s->density[2];
-    float ffar = (float)(w->m.view_distance > 0 ? w->m.view_distance : 50000) * 2.5f, c;
+    float c;
     if (fnear == 0.0f) c = 1.0f;
     else {
         if (z < fnear || ffar <= fnear) c = 1.0f;
@@ -934,7 +932,7 @@ static float fog_eye(const world *w, float eye_y, float scale)
 }
 
 static int software_L(const world *w, const instance *in, const wtb_vertex *v, float z, float eye_y,
-                      const poly_lights *pl, const float *wp)
+                      float far, const poly_lights *pl, const float *wp)
 {
     const mission *m = &w->m;
     const skygnd *s = &w->sky;
@@ -956,10 +954,10 @@ static int software_L(const world *w, const instance *in, const wtb_vertex *v, f
     }
     int shadedist = m->has_lite ? m->lite_shadedist : 0;
     if (shadedist < 1) {
-        int fs = s->found && !g_nofog ? s->fogswitch : 0;
+        int fs = s->found && far > 0.0f ? s->fogswitch : 0;
         if (fs > 0) {
             /* vertex +0x2b = (byte)ftol(vis(z, model y) x the eye factor); L += 0x80 - it (0x1004bad6) */
-            int b = (int)(fog_vis(w, z, v->y) * fog_eye(w, eye_y, 128.0f)) & 0xff;
+            int b = (int)(fog_vis(w, z, v->y, far) * fog_eye(w, eye_y, 128.0f)) & 0xff;
             L += 0x80 - b;
             if (L < 0) L = 0;
         }
@@ -978,9 +976,9 @@ static int software_L(const world *w, const instance *in, const wtb_vertex *v, f
 }
 
 static float software_luma(const world *w, const instance *in, const wtb_vertex *v, float z, float eye_y,
-                           const poly_lights *pl, const float *wp)
+                           float far, const poly_lights *pl, const float *wp)
 {
-    int L = software_L(w, in, v, z, eye_y, pl, wp);
+    int L = software_L(w, in, v, z, eye_y, far, pl, wp);
     int row = L * 255 >> 10;
     if (row < 4) row = 4;
     if (row > 31) row = 31;
@@ -993,31 +991,43 @@ static float software_luma(const world *w, const instance *in, const wtb_vertex 
     return (1.0f - f) * 31.0f;
 }
 
-void world_draw(world *w, raster_target *t, const camera *cam)
+static float map_scale(int height, float range)
 {
+    return (float)height * (4.0f / 3.0f) / range;
+}
+
+static void draw_scene(world *w, raster_target *t, const camera *cam, float map_range)
+{
+    int map = map_range > 0.0f;
+    float scale = map ? map_scale(t->h, map_range) : 0.0f;
+    float map_half_width = map ? (float)t->w * 0.5f / scale : 0.0f;
+    float map_half_height = map ? (float)t->h * 0.5f / scale : 0.0f;
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float f = world_focal(cam, t->h);
     /* the far distance: the VIEW chunk's distance * 2.5 (0x100c1152 -> eyepoint +0x40, e.g. 125000 in mission 1) */
-    float far2 = (float)(w->m.view_distance > 0 ? w->m.view_distance : 50000) * 2.5f;
+    float far2 = map ? map_range - fminf((float)w->m.map_bottom, 0.0f) : world_far(w);
     t->pal = w->software ? (const uint8_t (*)[3])w->pal : NULL;
     t->luma = w->software ? w->luma : NULL;
     t->bilinear = !w->software && !w->no_filter;   /* hgsnd +0x3c: the render state's 0x200 (0x1006fae1) */
+    t->orthographic = map;
     int sw_look = w->software;
     /* fog (0x1004b93a, called from 0x1004bad6 with the vertex's view depth, +8): visibility 1 up to density Z, falling
      * linearly to 0 at the far distance, times the height terms (fog_vis, fog_eye); only with fogswitch on */
     const skygnd *sg = &w->sky;
-    float fog_near = sg->density[2], fog_far = far2;
-    int fog_on = sg->found && sg->fogswitch && fog_near > 0 && fog_far > fog_near && !g_nofog;
+    /* The original satellite map's specialized draw path uses map colors instead of cockpit fog. */
+    float fog_near = sg->density[2], fog_far = map ? 0.0f : far2;
+    int fog_on = sg->found && sg->fogswitch && fog_near > 0 && fog_far > fog_near;
     t->fog_rgb = 0xff000000u | ((uint32_t)sg->fogcolor[0] << 16) | ((uint32_t)sg->fogcolor[1] << 8) | (uint32_t)sg->fogcolor[2];
     g_near = w->near_z > 0 ? w->near_z : NEAR_640;
-    draw_horizon(w, t, cam, f);
+    if (map) raster_clear(t, t->fog_rgb);
+    else draw_horizon(w, t, cam, f);
     for (int i = 0; i < w->ninst; i++) {
         const instance *in = &w->inst[i];
         if (in->hidden) continue;
         g_near = in->close ? 8.0f : w->near_z > 0 ? w->near_z : NEAR_640;
         float dx = in->x - cam->x, dz = in->z - cam->z;
-        if (!in->ground && dx * dx + dz * dz > far2 * far2) continue;
+        if (!map && !in->ground && dx * dx + dz * dz > far2 * far2) continue;
         /* detail level (0x10090750): the last level whose switch distance, times the view's detail scale, the
          * object's depth reaches. The depth is the object's bounding-box centre along the view direction (0x10078797:
          * (centre - eye) . forward); the scale is (focal length) / (160 * detail), detail 1 (high, 0x101244f8) or
@@ -1041,6 +1051,13 @@ void world_draw(world *w, raster_target *t, const camera *cam)
         }
         if (mi < 0) continue;
         const mesh *ms = &w->meshes[mi];
+        if (map) {
+            /* 0x10078797 culls object bounds before 0x10078928 projects the whole polygon. */
+            float radius = 0.0f;
+            for (int k = 0; k < 3; k++) radius += fmaxf(fabsf(ms->min[k]), fabsf(ms->max[k]));
+            if (fabsf(dx) > map_half_width + radius || fabsf(dz) > map_half_height + radius ||
+                in->y - radius > cam->y || in->y + radius < cam->y - far2) continue;
+        }
         vview *vv = malloc((size_t)ms->nverts * sizeof *vv);
         float (*wpos)[3] = malloc((size_t)(ms->nverts ? ms->nverts : 1) * sizeof *wpos);
         if (!vv || !wpos) { free(vv); free(wpos); continue; }
@@ -1071,7 +1088,8 @@ void world_draw(world *w, raster_target *t, const camera *cam)
             float x1 = px * cy - pz * sy, z1 = px * sy + pz * cy;
             float y2 = py * cp - z1 * sp, z2 = py * sp + z1 * cp;
             world_view_roll(cam, &x1, &y2);
-            vv[j].x = x1; vv[j].y = y2; vv[j].z = z2; vv[j].u = v->u; vv[j].v = v->v;
+            vv[j].x = map ? px : x1; vv[j].y = map ? pz : y2; vv[j].z = map ? -py : z2;
+            vv[j].u = v->u; vv[j].v = v->v;
             wpos[j][0] = wx; wpos[j][1] = wy; wpos[j][2] = wz;
         }
         /* the point lights in the object's model space (0x1004b44a: M^T (light - the object's position)); they light
@@ -1093,6 +1111,7 @@ void world_draw(world *w, raster_target *t, const camera *cam)
         }
         for (int j = 0; j < ms->npolys; j++) {
             const mesh_poly *q = &ms->p[j];
+            int flat = w->no_textures && q->flat_band >= 0;
             vview pin[WTB_MAX_POLY], pout[WTB_MAX_POLY * 2];
             poly_lights pl;
             pl.n = 0;
@@ -1134,29 +1153,39 @@ void world_draw(world *w, raster_target *t, const camera *cam)
                     pin[k].f = 1.0f;
                     continue;
                 }
-                light_vertex(w, in, mv, &pin[k]);
-                if (!sw_look && w->d3d_grey && (q->tex >= 0 || q->anim >= 0) && w->sky.found)
-                    pin[k].lr = pin[k].lg = pin[k].lb = d3d_shade(w, in, mv, 255, &pl, wpos[q->idx[k]]);
-                pin[k].lum = sw_look ? software_luma(w, in, mv, pin[k].z, cam->y, &pl, wpos[q->idx[k]]) : 0.0f;
+                if (flat) {
+                    pin[k].lr = pin[k].lg = pin[k].lb = 1.0f;
+                    pin[k].lum = 0.0f;
+                } else {
+                    light_vertex(w, in, mv, &pin[k]);
+                    if (!sw_look && w->d3d_grey && (q->tex >= 0 || q->anim >= 0) && w->sky.found) {
+                        int row = d3d_light_row(w, in, mv, &pl, wpos[q->idx[k]]);
+                        int intensity = row << 3 | 7;
+                        pin[k].lr = pin[k].lg = pin[k].lb = (float)(255 * intensity >> 8) / 255.0f;
+                    }
+                    pin[k].lum = sw_look ? software_luma(w, in, mv, pin[k].z, cam->y, fog_far, &pl, wpos[q->idx[k]]) : 0.0f;
+                }
                 if (fog_on) {
                     /* +0x2b = (byte)ftol(vis(z, model y) x the eye factor x 255) (0x1004bad6, 0x100b8120) */
-                    pin[k].f = (float)((int)(fog_vis(w, pin[k].z, mv->y) * fog_eye(w, cam->y, 255.0f)) & 0xff) / 255.0f;
+                    pin[k].f = (float)((int)(fog_vis(w, pin[k].z, mv->y, fog_far) * fog_eye(w, cam->y, 255.0f)) & 0xff) / 255.0f;
                 } else {
                     pin[k].f = 1.0f;
                 }
             }
-            int m = clip_near(pin, q->n, pout);
+            int m = map ? q->n : clip_near(pin, q->n, pout);
             if (m < 3) continue;
+            const vview *vertices = map ? pin : pout;
             raster_vertex rv[WTB_MAX_POLY * 2];
             for (int k = 0; k < m; k++) {
-                float iz = 1.0f / pout[k].z;
-                rv[k].x = (float)t->w * 0.5f + pout[k].x * f * iz;
-                rv[k].y = (float)t->h * 0.5f - pout[k].y * f * iz;
-                rv[k].iw = iz; rv[k].u = pout[k].u; rv[k].v = pout[k].v;
-                rv[k].r = pout[k].lr; rv[k].g = pout[k].lg; rv[k].b = pout[k].lb; rv[k].fog = pout[k].f;
-                rv[k].lum = pout[k].lum;
+                const vview *v = &vertices[k];
+                float iw = map ? -v->z : 1.0f / v->z;
+                rv[k].x = (float)t->w * 0.5f + (map ? v->x * scale : v->x * f * iw);
+                rv[k].y = (float)t->h * 0.5f - (map ? v->y * scale : v->y * f * iw);
+                rv[k].iw = iw; rv[k].u = v->u; rv[k].v = v->v;
+                rv[k].r = v->lr; rv[k].g = v->lg; rv[k].b = v->lb; rv[k].fog = v->f;
+                rv[k].lum = v->lum;
             }
-            int ti = q->tex;
+            int ti = flat ? -1 : q->tex;
             if (q->anim >= 0) {
                 const world_anim *a = &w->anims[q->anim];
                 /* An effect restarts its record's sequence at frame 0 when it starts (0x1001b3a1: 0x1000204c, then
@@ -1188,7 +1217,19 @@ void world_draw(world *w, raster_target *t, const camera *cam)
                 }
             }
             uint32_t col = q->color;
-            if (sw_look && !tx && q->word) {
+            if (flat) {
+                /* 0x10026b9b: the texture kinds become a lit palette polygon. 0x10026c44 uses the first vertex
+                 * with scale 255, and 0x10026e58 takes the palette ramp from the material's draw word. */
+                int v = q->idx[0];
+                int row = sw_look ? software_L(w, in, &ms->v[v], vv[v].z, cam->y, fog_far, &pl, wpos[v]) * 255 >> 10
+                                  : d3d_light_row(w, in, &ms->v[v], &pl, wpos[v]);
+                if (row < 4) row = 4;
+                if (row > 31) row = 31;
+                int shade = (row * 7 + 15) / 31;
+                const uint8_t *p = w->pal[q->flat_band | shade];
+                col = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+                if (sw_look) for (int k = 0; k < m; k++) rv[k].fog = 1.0f;
+            } else if (sw_look && !tx && q->word) {
                 /* SOFTWARE look, a colour material (0x10026610): kind 0 is unlit, palette index +0x44 << 4 | +0x48;
                  * kinds 0x1000 / 0x4000 are lit by 0x1004bad6 with the word's low byte (+0x48 << 4) as the scale -
                  * row = L x it >> 10, 4..31 - and the first vertex's row picks the shade, ftol(row / 31 x 7 + 0.5):
@@ -1197,7 +1238,7 @@ void world_draw(world *w, raster_target *t, const camera *cam)
                 if ((q->word & 0xf000) == 0) ix |= q->word >> 4 & 15;
                 else {
                     const wtb_vertex *mv0 = &ms->v[q->idx[0]];
-                    int row = software_L(w, in, mv0, vv[q->idx[0]].z, cam->y, &pl, wpos[q->idx[0]]) * (q->word & 0xff) >> 10;
+                    int row = software_L(w, in, mv0, vv[q->idx[0]].z, cam->y, fog_far, &pl, wpos[q->idx[0]]) * (q->word & 0xff) >> 10;
                     if (row < 4) row = 4;
                     if (row > 31) row = 31;
                     ix |= (int)((float)row / 31.0f * 7.0f + 0.5f);
@@ -1210,6 +1251,27 @@ void world_draw(world *w, raster_target *t, const camera *cam)
         free(vv);
         free(wpos);
     }
+}
+
+void world_draw(world *w, raster_target *t, const camera *cam)
+{
+    draw_scene(w, t, cam, 0.0f);
+}
+
+void world_draw_map(world *w, raster_target *t, float x, float z, float range)
+{
+    if (range <= 0.0f) return;
+    camera cam = {.x = x, .y = range, .z = z, .pitch = -90.0f, .fov = 90.0f};
+    draw_scene(w, t, &cam, range);
+}
+
+int world_map_project(int w, int h, float range, float dx, float dz, float *sx, float *sy)
+{
+    if (range <= 0.0f) return 0;
+    float scale = map_scale(h, range);
+    *sx = (float)w * 0.5f + dx * scale;
+    *sy = (float)h * 0.5f - dz * scale;
+    return *sx >= 0 && *sy >= 0 && *sx < (float)w && *sy < (float)h;
 }
 
 int world_music(const world *w)

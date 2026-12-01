@@ -2,6 +2,17 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.1.0 (2026-11-30)
+
+- **Widescreen missions and HUD.** Wider viewports show more of the battlefield at the same vertical field of view.
+  Choose the edge-aligned HUD or the centered original layout. The shell and cutscenes use their original 4:3 framing.
+- **In-mission Display settings.** Open Esc, then 6, to choose the aspect ratio, HUD layout, optional 4× anti-aliasing,
+  VSync, and 480p, 720p, or 960p rendering. Apply saves the settings in `hgport.cfg`.
+- **Mission and rendering fixes.** Mission 10 tracks all 86 objectives and handles missing group leaders without ending early.
+  The horizon and cloud layer follow camera roll, and anti-aliasing preserves object detail distances and tracer brightness.
+- **Asset, audio, and save fixes.** Corrected model, sprite, PCX, Smacker, and WAV decoding issues. Career, gear designs,
+  and settings use atomic file replacement.
+
 ## v1.0.2 (2026-11-20)
 
 Engine fixes found by checking the MechWarrior 2 and Mercenaries ports' recent fixes against Heavy Gear (same engine

@@ -21,3 +21,4 @@ __pycache__/
 /test_views
 /test_rmg
 /test_net
+/test_display

@@ -515,6 +515,7 @@ static const uint8_t *map_pixels(shell *s, front_map *m, const char *base, const
     if (!m->loaded) {
         m->loaded = 1;
         m->ok = !load_pcx(s->a, base, &m->base) && !load_pcx(s->a, north, &m->north) && !load_pcx(s->a, south, &m->south) &&
+                m->base.px && m->north.px && m->south.px &&
                 m->north.w == m->base.w && m->south.w == m->base.w && m->north.h == m->base.h && m->south.h == m->base.h;
         m->front = -1;
     }
@@ -1074,10 +1075,30 @@ static void blit_idx(uint32_t *out, const uint8_t (*pal)[3], const uint8_t *px, 
     }
 }
 
+static void draw_pcx(shell *s, uint32_t *out, const hg_pcx *pcx, int x, int y, int w, int h)
+{
+    if (pcx->px) {
+        blit_idx(out, (const uint8_t (*)[3])s->pal, pcx->px, NULL, pcx->w, pcx->h, x, y, w, h);
+    } else if (pcx->rgb) {
+        if (w <= 0 || w > pcx->w) w = pcx->w;
+        if (h <= 0 || h > pcx->h) h = pcx->h;
+        for (int dy = 0; dy < h; dy++) {
+            int yy = y + dy;
+            if (yy < 0 || yy >= 480) continue;
+            for (int dx = 0; dx < w; dx++) {
+                int xx = x + dx;
+                if (xx < 0 || xx >= 640) continue;
+                const uint8_t *c = pcx->rgb[(size_t)dy * pcx->w + dx];
+                out[(size_t)yy * 640 + xx] = 0xff000000u | ((uint32_t)c[0] << 16) | ((uint32_t)c[1] << 8) | c[2];
+            }
+        }
+    }
+}
+
 static void draw_el(shell *s, uint32_t *out, const element *e)
 {
     const uint8_t (*pal)[3] = (const uint8_t (*)[3])s->pal;
-    if (e->is_pcx) blit_idx(out, pal, e->pcx.px, NULL, e->pcx.w, e->pcx.h, e->x, e->y, 0, 0);
+    if (e->is_pcx) draw_pcx(s, out, &e->pcx, e->x, e->y, 0, 0);
     else if (e->shp.px) blit_idx(out, pal, e->shp.px, e->shp.mask, e->shp.w, e->shp.h, e->x + e->shp.x0, e->y + e->shp.y0, 0, 0);
 }
 
@@ -1293,10 +1314,8 @@ static void draw_rec(shell *s, uint32_t *out, int rec, int x, int y)
             free(d);
         }
     }
-    if (s->pic[i].is_pcx) {
-        if (s->pic[i].pcx.px)
-            blit_idx(out, (const uint8_t (*)[3])s->pal, s->pic[i].pcx.px, NULL, s->pic[i].pcx.w, s->pic[i].pcx.h, x, y, 0, 0);
-    } else draw_shape(s, out, &s->pic[i].shp, x, y);
+    if (s->pic[i].is_pcx) draw_pcx(s, out, &s->pic[i].pcx, x, y, 0, 0);
+    else draw_shape(s, out, &s->pic[i].shp, x, y);
 }
 
 /* the other modes' screens: training (B16, FUN_10147d38) and its debriefing (B17, FUN_10148c3b) */
@@ -1457,8 +1476,7 @@ void shell_draw(shell *s, uint32_t *out)
                     s->sq_pcx_for[i] = load_pcx(s->a, shell_pictures[fp].name, &s->sq_pcx[i]) ? 0 : fp + 1;
                 }
                 if (s->sq_pcx_for[i] == fp + 1)
-                    blit_idx(out, (const uint8_t (*)[3])s->pal, s->sq_pcx[i].px, NULL, s->sq_pcx[i].w, s->sq_pcx[i].h,
-                             lx[i] + 6, 40, 133, 87);
+                    draw_pcx(s, out, &s->sq_pcx[i], lx[i] + 6, 40, 133, 87);
             }
             if (s->sq_name[i][0]) text_left(s, out, 9, 0xfe, lx[i] + 10, 40, lx[i] + 131, 132, s->sq_name[i]);
         }

@@ -39,17 +39,17 @@ all: hgprj$(EXE) test_data$(EXE) hgview$(EXE) heavygear$(EXE)
 hgprj$(EXE): tools/hgprj.c $(CORE) src/*.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hgprj.c $(CORE) $(LDLIBS)
 
-test_data$(EXE): tests/test_data.c $(CORE) src/shp.c src/gear.c src/gearmodel.c src/brf.c src/design.c src/vdf.c src/*.h
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_data.c $(CORE) src/shp.c src/gear.c src/gearmodel.c src/brf.c src/design.c src/vdf.c $(LDLIBS)
+test_data$(EXE): tests/test_data.c $(CORE) src/shp.c src/pcx.c src/smk.c src/gear.c src/gearmodel.c src/brf.c src/design.c src/vdf.c src/*.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_data.c $(CORE) src/shp.c src/pcx.c src/smk.c src/gear.c src/gearmodel.c src/brf.c src/design.c src/vdf.c $(LDLIBS)
 
-test_unpack$(EXE): tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src/*.h
-	$(CC) $(CFLAGS) -o $@ tests/test_unpack.c src/unpack.c src/career.c src/zlite.c $(LDLIBS)
+test_unpack$(EXE): tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src/fsutil.c src/*.h
+	$(CC) $(CFLAGS) -o $@ tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src/fsutil.c $(LDLIBS)
 
-hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/*.h
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(LDFLAGS) -o $@ tools/hgview.c $(VIEW) $(AUDIO) $(SDL_LIBS) $(LDLIBS)
+hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/display.c src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(LDFLAGS) -o $@ tools/hgview.c $(VIEW) $(AUDIO) src/display.c $(SDL_LIBS) $(LDLIBS)
 
-heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/net.c src/mp.c src/*.h
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/net.c src/mp.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
+heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
 
 test_audio$(EXE): tests/test_audio.c src/audio.c src/codecs.c src/fsutil.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_audio.c src/audio.c src/codecs.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
@@ -95,19 +95,23 @@ test_debrief$(EXE): tests/test_debrief.c src/debrief.c src/debrief.h src/career.
 test_modes$(EXE): tests/test_modes.c src/barracks.c src/options.c src/squad.c src/career.c src/zlite.c src/fsutil.c src/unpack.c src/*.h
 	$(CC) $(CFLAGS) -o $@ tests/test_modes.c src/barracks.c src/options.c src/squad.c src/career.c src/zlite.c src/fsutil.c src/unpack.c $(LDLIBS)
 
+test_display$(EXE): tests/test_display.c src/display.c src/escmenu.c src/fsutil.c src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_display.c src/display.c src/escmenu.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
+
 test_rmg$(EXE): tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CORE) src/*.h
 	$(CC) $(CFLAGS) -o $@ tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CORE) $(LDLIBS)
 
 test_net$(EXE): tests/test_net.c src/net.c src/net.h
 	$(CC) $(CFLAGS) -o $@ tests/test_net.c src/net.c $(NET_LIBS) $(LDLIBS)
 
-check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_debrief$(EXE) test_audio$(EXE) test_particles$(EXE) test_unpack$(EXE) test_data$(EXE) test_sim$(EXE) test_combat$(EXE) test_objectives$(EXE) test_radio$(EXE) test_effects$(EXE) test_squad$(EXE) test_garage$(EXE)
+check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_display$(EXE) test_debrief$(EXE) test_audio$(EXE) test_particles$(EXE) test_unpack$(EXE) test_data$(EXE) test_sim$(EXE) test_combat$(EXE) test_objectives$(EXE) test_radio$(EXE) test_effects$(EXE) test_squad$(EXE) test_garage$(EXE)
 	./test_unpack$(EXE)
 	./test_rmg$(EXE)
 	./test_net$(EXE)
 	./test_audio$(EXE)
 	./test_debrief$(EXE)
 	./test_modes$(EXE)
+	./test_display$(EXE)
 	./test_particles$(EXE)
 	./test_sim$(EXE)
 	./test_combat$(EXE)
@@ -116,9 +120,9 @@ check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_debrief$(EXE) test_au
 	./test_effects$(EXE)
 	./test_squad$(EXE)
 	./test_garage$(EXE)
-	./test_data$(EXE) $(GAME)
+	./test_data$(EXE) $(if $(strip $(GAME)),"$(GAME)")
 
 clean:
-	rm -f hgprj hgview heavygear test_data test_unpack test_sim test_combat test_objectives test_radio test_effects test_squad test_garage test_particles test_rmg test_audio test_debrief test_modes test_net *.exe
+	rm -f hgprj hgview heavygear test_data test_unpack test_sim test_combat test_objectives test_radio test_effects test_squad test_garage test_particles test_rmg test_audio test_debrief test_modes test_display test_net *.exe
 
 .PHONY: all check clean run_test_views clean_test_views

@@ -37,6 +37,7 @@ typedef struct {
     int ntgt;
     struct { int type, idx; } tgt[OBJ_MAX_TARGETS];
     int visible;
+    int announced;
     int called;                /* a radio objective sent from the mission channel: its type is now 0x10000 (0x10009d0e) */
 } obj_state;
 
@@ -63,7 +64,7 @@ typedef struct {
 typedef struct {
     const mission *m;
     int mates;                 /* the wingmen registered under USERSTAR: bit 0 slot 1, bit 1 slot 2 */
-    obj_state      st[16][64];
+    obj_state     *st[16];
     int            gstate[16];
     int            gstart[16];
     int            gend[16];      /* the sim second the group was decided (0x10290c88) */
@@ -76,7 +77,8 @@ typedef struct {
 /* the player's GPS record (role 0) isn't in the shipped records (the shell writes USERSTAR.BWD): pass the player's
  * mask (the shell's 0x4006 widened, 0x4007), the index the sim uses for it and the wingmen the launch wrote (bit 0 slot
  * 1, bit 1 slot 2; their records register after the player's with the same mask, as vehicle indices -2 / -3) */
-void objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates);
+int  objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates);
+void objectives_free(objectives *o);
 /* once a sim second; returns the player's group state (GROUP_*) */
 int  objectives_tick(objectives *o, int sim_ticks, const obj_world *w, int player_group);
 /* the objective's type as the sim sees it (a called radio objective reads 0x10000) */

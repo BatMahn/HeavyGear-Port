@@ -1,6 +1,6 @@
 /*
  * hud.h - the cockpit HUD (HGSIM's HUD windows, 0x10020d48 / 0x10020fc0; RE_NOTES "HUD").
- * Drawn at the original's 640 x 480 layout, then scaled to the target.
+ * Drawn in 480-line coordinates with the original instrument sizes.
  */
 #ifndef HG_HUD_H
 #define HG_HUD_H
@@ -19,6 +19,7 @@ enum { HUD_RET_PROJ = 51, HUD_RET_PROJ_BUSY = 53, HUD_RET_LASER = 55, HUD_RET_LA
 enum { HUD_RADAR_FRIEND, HUD_RADAR_ENEMY, HUD_RADAR_NEUTRAL, HUD_RADAR_NAV, HUD_RADAR_NAV_SEEN };
 
 #define HUD_MAX_CONTACTS 96
+#define HUD_MAX_OBJECTIVES 64
 #define HUD_MENU_MAX 8
 enum { HUD_MENU_ITEM = 5, HUD_MENU_SPACER = 3, HUD_MENU_EXIT = 6 };
 enum { HUD_MENU_SLIDER = 1, HUD_MENU_CHOICE = 2 };
@@ -59,8 +60,9 @@ typedef struct {
     int   tgt_contact, nav_contact;   /* index into contact[] of the target / nav, -1 none */
     float radar_range;          /* world units across the radar window */
     int   radar_mode;           /* src/radar.h: 0 none, 1 the cockpit radar (window 0), 2 the large radar (the screen's
-                                 * middle), 4 the map (contact x / z are then 640 x 480 screen points; only the navs and
+                                 * middle), 4 the map (contact x / z are then viewport points in 480-line coordinates; only the navs and
                                  * the target / nav marks draw over the world's top-down render) */
+    int   hud_original;         /* keep the instruments in the centred 4:3 layout */
     int   hud_off;              /* 0x10118e90 == 0 (F11, or the map): no window draws, the message bar and warn do */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
     int   frame;                /* animation counter (the nav marker's frames) */
@@ -82,7 +84,7 @@ typedef struct {
      * byte: 1, 2, 4, 0, 8), each with its state (5 done, 6 failed, else in progress), and the time line */
     int   objlist;
     int   nobjl;
-    struct { int order; const char *text; int state; } objl[64];
+    struct { int order; const char *text; int state; } objl[HUD_MAX_OBJECTIVES];
     const char *time_line;
 } hud_state;
 
@@ -92,7 +94,7 @@ hud *hud_load(hg_archive *a, int faction);
 void hud_set_gear(hud *h, hg_archive *a, const gear *g, int selected);
 void hud_free(hud *h);
 /* draw over color (w x h, 0xAARRGGBB) with the mission palette */
-void hud_draw(const hud *h, uint32_t *color, int w, int h_, const uint8_t (*pal)[3], const hud_state *st);
+void hud_draw(hud *h, uint32_t *color, int w, int h_, const uint8_t (*pal)[3], const hud_state *st);
 /* a state with nothing but the heading and the speed (the viewer) */
 void hud_state_simple(hud_state *st, float heading, float kph);
 

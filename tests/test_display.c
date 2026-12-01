@@ -1,0 +1,73 @@
+#include "../src/display.h"
+#include "../src/escmenu.h"
+
+#include <SDL3/SDL.h>
+#include <stdio.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+int main(void)
+{
+    char dir[96], path[128];
+    snprintf(dir, sizeof dir, "test_display_%llu", (unsigned long long)SDL_GetPerformanceCounter());
+    if (!SDL_CreateDirectory(dir)) return 1;
+    snprintf(path, sizeof path, "%s/HGPORT.CFG", dir);
+    CHECK(display_load(dir) == 0);
+    CHECK(!display_save(dir, DISPLAY_AA4, 0));
+    CHECK(display_load(dir) == 0);
+
+    const char original[] = " # Display settings\r\n aspect = 4:3 \r\n hud = original ; comment\n"
+                            "aa=2\nvsync=1\nunknown=on";
+    CHECK(SDL_SaveFile(path, original, sizeof original - 1));
+    unsigned stored = DISPLAY_4_3 | DISPLAY_ORIGINAL_HUD | DISPLAY_VSYNC;
+    unsigned active = display_load(dir);
+    CHECK(active == stored);
+    CHECK(!display_option(&active, "aspect=auto"));
+    CHECK(display_option(&active, "hud=unknown") == -1);
+    CHECK(!display_option(&active, "vsync=0"));
+    CHECK(active == DISPLAY_ORIGINAL_HUD);
+
+    escmenu_vals vals = {.display = active};
+    hud_state hud = {0};
+    CHECK(escmenu_pick(ESCMENU_MAIN, 6, &vals) == ESCMENU_OPEN_DISPLAY);
+    escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
+    CHECK(hud.nmenu == 6 && !strcmp(hud.menu[0].vtext, "Auto") && !strcmp(hud.menu[2].vtext, "Off"));
+    CHECK(escmenu_pick(ESCMENU_DISPLAY, 3, &vals) == ESCMENU_STEP);
+    CHECK(vals.display == (DISPLAY_ORIGINAL_HUD | DISPLAY_AA4));
+    escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
+    CHECK(!strcmp(hud.menu[2].vtext, "4x"));
+    CHECK(escmenu_pick(ESCMENU_DISPLAY, 0, &vals) == ESCMENU_COMMIT);
+    CHECK(!display_save(dir, vals.display, active ^ vals.display));
+    CHECK(display_load(dir) == (stored | DISPLAY_AA4));
+    CHECK(!display_save(dir, 0, DISPLAY_AA4));
+    CHECK(display_load(dir) == stored);
+    /* Saving a multivalued choice replaces its full field even with a different CLI override. */
+    CHECK(!display_option(&stored, "resolution=960"));
+    CHECK(!display_save(dir, stored, DISPLAY_HEIGHT_MASK));
+    active = display_load(dir);
+    CHECK(display_height(active) == 960);
+    CHECK(!display_option(&active, "resolution=480"));
+    vals.display = active;
+    CHECK(escmenu_pick(ESCMENU_DISPLAY, 5, &vals) == ESCMENU_STEP);
+    CHECK(display_height(vals.display) == 720);
+    CHECK(!display_save(dir, vals.display, active ^ vals.display));
+    CHECK(display_height(display_load(dir)) == 720);
+    CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 480);
+    CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 960);
+    escmenu_move(ESCMENU_DISPLAY, 1, &vals);
+    CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_COMMIT);
+    vals.sel = 2;
+    escmenu_move(ESCMENU_AUDIO, 1, &vals);
+    CHECK(vals.sel == 4 && escmenu_activate(ESCMENU_AUDIO, &vals) == ESCMENU_COMMIT);
+    vals.bright = 0x8000;
+    CHECK(escmenu_adjust(ESCMENU_BRIGHT, -1, &vals) == ESCMENU_STEP && vals.bright < 0x8000);
+    for (int i = 0; i < 10; i++) escmenu_adjust(ESCMENU_BRIGHT, -1, &vals);
+    CHECK(vals.bright == 0);
+    CHECK(SDL_RemovePath(path));
+    CHECK(SDL_RemovePath(dir));
+
+    printf("test_display: %s\n", fails ? "FAILED" : "ok");
+    return fails != 0;
+}

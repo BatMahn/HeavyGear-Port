@@ -8,11 +8,30 @@
 #include "mission.h"
 #include "raster.h"
 
+#include <math.h>
+
 typedef struct {
     float x, y, z, yaw, pitch;   /* degrees; yaw 0 looks along +z */
-    float fov;                   /* horizontal, degrees */
+    float fov;                   /* horizontal degrees at 4:3 */
     float roll;                  /* degrees about the view axis (the cockpit: the eye object's / 10, 0x100373fc); R = Ry Rx Rz */
 } camera;
+
+/* Preserve the original 4:3 vertical field of view as the viewport gets wider. */
+static inline float world_focal(const camera *cam, int height)
+{
+    return ((float)height * (2.0f / 3.0f)) / tanf(cam->fov * 0.5f * 3.14159265f / 180);
+}
+
+/* The camera's inverse roll, after applying yaw and pitch to a view-space point. */
+static inline void world_view_roll(const camera *cam, float *x, float *y)
+{
+    if (cam->roll == 0.0f) return;
+    float roll = cam->roll * 3.14159265f / 180;
+    float cos_roll = cosf(roll), sin_roll = sinf(roll);
+    float x0 = *x, y0 = *y;
+    *x = cos_roll * x0 + sin_roll * y0;
+    *y = -sin_roll * x0 + cos_roll * y0;
+}
 
 typedef struct world world;
 

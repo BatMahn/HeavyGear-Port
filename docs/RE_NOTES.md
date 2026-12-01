@@ -70,9 +70,9 @@ Parser: 0x100c5e73, called through 0x100c5e01.
   - `+0x2e` u16 n
   - `+0x30` u16 idx[4 or 7]
 - Records hold one or more objects back to back.
-- 10,300 of the 10,345 archive models parse to the exact byte. The other 45 (`TL1MBA*`, flag 2) are in the MW2 DOS layout:
-  i32 vertices of 16 bytes and 12-byte polygons. Mission 27's ground references them. The float parser would fail their
-  checksum, so in the game they likely don't load (INFERRED; to be checked in the game).
+- 10,300 of the 10,345 archive models use the HG layout. The other 45 (`TL1MBA*`, flag 2) use the MW2 DOS layout
+  with 16-byte integer vertices and 12-byte polygons. `M27_GRND` references those tiles, while the shipped scenario
+  `M27_SCN1` includes `M26_GRND`. The campaign loads all 81 tiles from the latter.
 - MW2 comparison: same WTBO header. MW2 DOS used i32 vertices and colour-index polygons. MW2's 3D editions used i32 vertices
   plus double normals and u16 texel coords. HG moves to float positions and float UVs, and names a material per polygon
   instead of a colour index.
@@ -108,7 +108,7 @@ Parser: 0x100c5e73, called through 0x100c5e01.
   when `+0x18` is 1 (hardware): alpha = 15 - (A >> 4); render mode 8 blends SRCALPHA / INVSRCALPHA. Every type-0
   file's A is 0 (opaque).
 - XEL (software renderer): u16 w, u16 h, w*h palette indices. The DOS-style CEL.
-- PCX: ordinary 8-bit RLE PCX (shell art, 640x480).
+- PCX: RLE shell art, mostly indexed with some three-plane RGB records including the base B20UNDER.
 
 ## Missions (BWD)
 

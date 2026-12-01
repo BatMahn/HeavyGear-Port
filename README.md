@@ -217,6 +217,23 @@ hgview <game folder> m01 -40000 20000 135   start at x, z, facing (degrees)
 hgprj  <game folder> list | verify | get NAME.EXT out | extract outdir
 ```
 
+Missions follow the window or fullscreen aspect ratio. Wider displays show more to the sides at the same vertical
+field of view, with radar and speed on the left and damage and weapons on the right. The mission viewport supports
+ratios from 4:3 to 4:1. The menus and cutscenes use their original 4:3 presentation.
+
+In a mission, press Esc and then 6 for Display. Keys 1–5 change the aspect ratio, HUD layout, antialiasing,
+VSync and render resolution. Press 0 to apply and save changes to `hgport.cfg` in the game folder, or Esc to discard them.
+Command-line options override the saved choices for that session.
+The arrow keys also work in the in-mission menu. Up and Down select an item, Left and Right adjust it, and Enter activates it.
+
+- `--aspect=auto` follows the display aspect. `--aspect=4:3` keeps the original mission framing.
+- `--hud=wide` anchors instruments to the edges. `--hud=original` centres the original layout.
+- `--aa=4` draws the scene at twice the width and height, then composites the HUD at its normal resolution.
+  Supersampling is off by default (`--aa=0`).
+- `--vsync=1` synchronizes presentation with the display when the SDL renderer supports it. The default is `--vsync=0`.
+- `--resolution=480|720|960` sets the number of lines rendered for the mission. Higher settings cost more CPU time.
+  The menus retain their 640×480 layout.
+
 ## Legal
 
 Heavy Gear is a trademark of its owners, and the game's data is theirs: this repository ships none of it, except the

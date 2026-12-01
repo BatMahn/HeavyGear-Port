@@ -67,6 +67,48 @@ int main(void)
     views_zoom(&v, 3.0f);
     CHECK(v.zoom == 1.0f, "the track view keeps its own zoom (%g)", v.zoom);
 
+    camera projection = {.fov = 90};
+    float base_x, base_y, wide_x, wide_y, aa_x, aa_y;
+    CHECK(world_project(&projection, 640, 480, 100, 50, 200, &base_x, &base_y), "point inside the 4:3 view");
+    CHECK(world_project(&projection, 854, 480, 100, 50, 200, &wide_x, &wide_y), "point inside the 16:9 view");
+    CHECK(world_project(&projection, 1708, 960, 100, 50, 200, &aa_x, &aa_y), "point inside the supersampled view");
+    CHECK(fabsf(wide_x - base_x - 107) < 0.001f && fabsf(wide_y - base_y) < 0.001f,
+          "widescreen preserves framing inside its centre");
+    CHECK(fabsf(aa_x - 2 * wide_x) < 0.001f && fabsf(aa_y - 2 * wide_y) < 0.001f,
+          "supersampling preserves the scene projection");
+    CHECK(!world_project(&projection, 640, 480, 220, 50, 200, &base_x, &base_y) &&
+          world_project(&projection, 854, 480, 220, 50, 200, &wide_x, &wide_y), "wider views reveal the sides");
+    projection.roll = 90;
+    CHECK(world_project(&projection, 854, 480, 100, 50, 200, &wide_x, &wide_y) &&
+          fabsf(wide_x - 507.0f) < 0.001f && fabsf(wide_y - 400.0f) < 0.001f, "roll around the wide viewport centre");
+
+    uint32_t samples[] = {
+        0xffff0000u, 0xff00ff00u, 0xffffffffu, 0xff000000u,
+        0xff0000ffu, 0xff000000u, 0xffffffffu, 0xffffffffu
+    };
+    raster_target sample_view = {.w = 4, .h = 2, .color = samples};
+    uint32_t pixels[2];
+    raster_resolve_4x(&sample_view, pixels);
+    CHECK(pixels[0] == 0xff404040u && pixels[1] == 0xffbfbfbfu, "supersampling averages each channel");
+
+    uint32_t texels[] = {0xffff0000u, 0xff123456u, 0xff00ff00u, 0xff0000ffu, 0xff123456u, 0xff000000u};
+    raster_texture texture = {.w = 3, .h = 2, .texels = texels};
+    raster_target target;
+    if (raster_init(&target, 4, 4)) return 1;
+    raster_vertex a = {.iw = 1, .r = 1, .g = 1, .b = 1, .fog = 1}, b = a, c = a;
+    b.x = 4;
+    c.y = 4;
+    target.bilinear = 1;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &texture, 0);
+    CHECK(target.color[0] == 0xff404040u, "bilinear sampling wraps negative neighbours in both axes");
+    target.bilinear = 0;
+    a.u = b.u = c.u = -0.1f;
+    raster_clear(&target, 0);
+    raster_triangle(&target, &a, &b, &c, &texture, 0);
+    CHECK(target.color[0] == 0xff00ff00u, "nearest sampling wraps a non-power-of-two width");
+    raster_free(&target);
+
     if (fails) { printf("test_views: %d failures\n", fails); return 1; }
     printf("test_views: ok\n");
     return 0;

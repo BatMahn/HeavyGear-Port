@@ -13,9 +13,16 @@ static int fails;
 
 static int dead[4];
 static int player_dead;
+static int leader_missing;
+static float leader_x;
 static int vdead_p(void *c, int g) { (void)c; return g < 0 ? player_dead : g < 4 ? dead[g] : 0; }
 static int sdead(void *c, int t) { (void)c; (void)t; return 0; }
-static int lead(void *c, int g, float *x, float *y, float *z, int *f) { (void)c; (void)g; *x = *y = *z = 0; *f = 0; return 1; }
+static int lead(void *c, int g, float *x, float *y, float *z, int *f)
+{
+    (void)c; (void)g;
+    *x = leader_x; *y = *z = 0; *f = 0;
+    return !leader_missing;
+}
 
 static mission_objective ob[5];
 static mission m;
@@ -49,14 +56,15 @@ int main(void)
 {
     static objectives o;
     setup();
-    obj_world w = {NULL, vdead_p, sdead, lead, NULL, NULL, NULL};
-    objectives_init(&o, &m, -1, 0x4007, 0);
+    obj_world w = {.vehicle_dead = vdead_p, .structure_dead = sdead, .leader = lead};
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
     CHECK(o.st[0][1].ntgt == 2 && o.st[0][2].ntgt == 1, "targets %d %d", o.st[0][1].ntgt, o.st[0][2].ntgt);
     {   /* an MTBL loaded after the scope opened takes none of its targets (0x1006663a found it unloaded) */
         static objectives o2;
         m.mtbl[0].seq = 1;
-        objectives_init(&o2, &m, -1, 0x4007, 0);
+        if (objectives_init(&o2, &m, -1, 0x4007, 0)) return 1;
         CHECK(o2.st[0][1].ntgt == 0 && o2.st[0][2].ntgt == 1, "late MTBL %d %d", o2.st[0][1].ntgt, o2.st[0][2].ntgt);
+        objectives_free(&o2);
         m.mtbl[0].seq = 0;
     }
     int r = objectives_tick(&o, 181, &w, 0);
@@ -70,9 +78,10 @@ int main(void)
     CHECK(o.st[0][1].state == OBJ_DONE && o.st[0][2].state == OBJ_DONE && r == GROUP_WON, "won: %d %d %d",
           o.st[0][1].state, o.st[0][2].state, r);
 
+    objectives_free(&o);
     setup();
     memset(dead, 0, sizeof dead);
-    objectives_init(&o, &m, -1, 0x4007, 0);
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
     objectives_tick(&o, 181, &w, 0);
     player_dead = 1;
     r = objectives_tick(&o, 362, &w, 0);
@@ -80,12 +89,13 @@ int main(void)
 
     /* the mission channel (0x100096c3 / 0x10009d0e): a shown 0x8000 objective is its first message; sending it makes
      * it a 0x10000, which completes at its next step */
+    objectives_free(&o);
     setup();
     player_dead = 0;
     memset(dead, 0, sizeof dead);
     ob[3].type = 0x8000; ob[3].visible = 1; ob[3].ncond = 1; ob[3].cond[0].kind = 2; ob[3].cond[0].obj = 0;
     ob[3].arg_group = -1;
-    objectives_init(&o, &m, -1, 0x4007, 0);
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
     objectives_tick(&o, 181, &w, 0);
     CHECK(objectives_radio_slot(&o, 0, 0) == 3 && objectives_radio_slot(&o, 0, 1) == -1, "radio slot");
     objectives_tick(&o, 362, &w, 0);
@@ -93,6 +103,38 @@ int main(void)
     objectives_call(&o, 0, 3);
     objectives_tick(&o, 543, &w, 0);
     CHECK(o.st[0][3].state == OBJ_DONE && objectives_radio_slot(&o, 0, 0) == -1, "sent: %d", o.st[0][3].state);
+
+    objectives_free(&o);
+
+    /* A condition referencing a mandatory objective beyond the old 64-entry limit. */
+    static mission_objective large[66];
+    memset(&m, 0, sizeof m);
+    m.mtbl[0] = (mission_mtbl){.present = 1, .limit = -1, .nobj = 66, .obj = large};
+    large[64] = (mission_objective){.type = 0x10, .must = 1, .limit = -1};
+    large[65] = (mission_objective){.type = 0x10000, .arg_group = 0, .all = 1, .ncond = 1,
+                                    .cond = {{.kind = 2, .obj = 64, .group = 0}}};
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
+    CHECK(objectives_tick(&o, 181, &w, 0) == GROUP_WON, "large table determines the group result");
+    CHECK(o.st[0][64].state == OBJ_DONE && o.st[0][65].state == OBJ_DONE, "large table steps its last objectives");
+    objectives_free(&o);
+
+    /* Leaving a zone needs an actual leader outside it. */
+    memset(&m, 0, sizeof m);
+    mission_nav nav = {.tag = "ZONE", .radius = 1000, .mask = 0x2000, .seq = 1, .scope = 1};
+    mission_objective leave = {.type = 0x2000, .tag = "ZONE", .limit = -1, .all = 1, .must = 1};
+    m.nav = &nav;
+    m.nnav = 1;
+    m.reg_seq = 2;
+    m.user_seq = -1;
+    m.mtbl[0] = (mission_mtbl){.present = 1, .limit = -1, .nobj = 1, .obj = &leave};
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
+    leader_missing = 1;
+    CHECK(objectives_tick(&o, 181, &w, 0) == GROUP_RUNNING, "missing leader cannot leave the zone");
+    leader_missing = 0;
+    CHECK(objectives_tick(&o, 362, &w, 0) == GROUP_RUNNING, "leader remains inside the zone");
+    leader_x = 2000;
+    CHECK(objectives_tick(&o, 543, &w, 0) == GROUP_WON, "leader outside completes the leave objective");
+    objectives_free(&o);
 
     if (fails) { printf("test_objectives: %d failures\n", fails); return 1; }
     printf("test_objectives: ok\n");

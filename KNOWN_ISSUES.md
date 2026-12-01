@@ -35,8 +35,8 @@ differently from the original, by area.
 - The F8 map is drawn unfogged (0x100784e0's fog at the map's height and the 0x1014b5c0 offset aren't done).
 - Window 11's other MFD modes (0x100654a8 cycles 14; their draws aren't followed) aren't done; NEXT_RADAR_MODE and MFD
   cycling have no default key in GAMEKEY.MAP, as in the original.
-- The in-sim menu's sliders only step up (KEYBOARD.DLL's codes 200 / 201 aren't mapped). Shadows, Multiple Lights and
-  Joystick Auto Center are kept but change nothing (no shadows, no joystick); 3Dsound shows Off.
+- The in-sim menu keeps the original Shadows, Multiple Lights and Joystick Auto Center choices for compatibility.
+  Their effects remain incomplete, and 3Dsound shows Off.
 - The free eye (view 2) is debug-only in the original; the port's Ctrl+` free camera stands in.
 
 ## Rendering
@@ -47,9 +47,9 @@ differently from the original, by area.
 - The damage brightness nibble (0x1005c1f8 / 0x10026610) isn't applied: its flags 0x100 / 0x50 aren't set on the
   port's drawn parts.
 - Point lights light per polygon; the original lights each vertex once a frame from the first polygon that holds it.
-- The cockpit's roll is the gear's roll (the head's own pose roll isn't added); the sky's gradient band doesn't roll.
-- Mission 27's 45 ground tiles in MechWarrior 2's older layout fail the original's checksum (a fatal error there);
-  the port leaves them out.
+- The cockpit's roll follows the gear's roll. The head's own pose roll remains unimplemented.
+- The unused `M27_GRND` record references 45 ground tiles in MechWarrior 2's older layout. The port can parse them
+  for inspection. Mission 27 uses `M26_GRND`, whose 81 tiles all load.
 - B64's Textures Off isn't done (render flags 0x100 / 0x200 / 0x800 traced, their effect not).
 
 ## Front end

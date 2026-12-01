@@ -75,8 +75,15 @@ hg_archive *hga_open(const char *dir, char *err, size_t errlen)
     }
 
     hg_archive *a = calloc(1, sizeof *a);
+    if (!a) { free(m); seterr(err, errlen, "could not allocate archive index for", path); return NULL; }
     snprintf(a->dir, sizeof a->dir, "%s", dir);
     a->ent = calloc(total ? total : 1, sizeof *a->ent);
+    if (!a->ent) {
+        free(m);
+        hga_close(a);
+        seterr(err, errlen, "could not allocate archive entries for", path);
+        return NULL;
+    }
     for (uint32_t i = 0; i < total; i++, p += 20) {
         hga_entry *e = &a->ent[a->count++];
         int k;

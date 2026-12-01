@@ -1,5 +1,6 @@
 #include "career.h"
 
+#include "fsutil.h"
 #include "unpack.h"
 #include "zlite.h"
 
@@ -120,10 +121,12 @@ int career_load(career *k, const char *path)
     for (int i = 0; i < 3; i++) k->last[i] = rd32(d + 4 + 4 * i);
     if (count < 0 || count > 1000 || ulen > (1u << 24)) { free(d); return -1; }
     uint8_t *u = malloc(ulen ? ulen : 1);
+    if (!u) { free(d); return -1; }
     long got = count ? unpack_zlib(d + 20, (size_t)n - 20, u, ulen) : 0;
-    if (!u || got < 0) { free(d); free(u); return -1; }
+    if (got < 0) { free(d); free(u); return -1; }
     free(d);
     k->c = calloc((size_t)count + 1, sizeof *k->c);
+    if (!k->c) { free(u); return -1; }
     size_t o = 0;
     for (int i = 0; i < count; i++)
         if (rd_char(u, (size_t)got, &o, &k->c[i])) { free(u); career_free(k); return -1; }
@@ -143,20 +146,16 @@ int career_save(const career *k, const char *path)
     size_t zlen = 0;
     uint8_t *z = k->count ? zl_compress_stored(u, ulen, &zlen) : NULL;
     free(u);
-    char tmp[1200];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) { free(z); return -1; }
-    uint8_t h[20];
-    wr32(h, k->count);
-    for (int i = 0; i < 3; i++) wr32(h + 4 + 4 * i, k->last[i]);
-    wr32(h + 16, (int32_t)ulen);
-    int ok = fwrite(h, 1, 20, f) == 20 && (!z || fwrite(z, 1, zlen, f) == zlen);
-    ok &= fclose(f) == 0;
-    free(z);
-    if (!ok) { remove(tmp); return -1; }
-    remove(path);
-    return rename(tmp, path) ? -1 : 0;
+    if (k->count && !z) return -1;
+    uint8_t *file = realloc(z, 20 + zlen);
+    if (!file) { free(z); return -1; }
+    if (zlen) memmove(file + 20, file, zlen);
+    wr32(file, k->count);
+    for (int i = 0; i < 3; i++) wr32(file + 4 + 4 * i, k->last[i]);
+    wr32(file + 16, (int32_t)ulen);
+    int status = fs_write_atomic(path, file, 20 + zlen);
+    free(file);
+    return status;
 }
 
 int career_new_story(career *k, const char *name)

@@ -2660,15 +2660,17 @@ static int anim_offscreen(const units *us, const unit *u)
 {
     if (!us->view_set || u->player || anim_must(u->ap.cur) || anim_must(u->ap.next)) return 0;
     const camera *cam = &us->view;
-    float f = (float)us->view_w * 0.5f / tanf(cam->fov * 0.5f * PI_F / 180);
+    float f = world_focal(cam, us->view_h);
     float cy = cosf(cam->yaw * PI_F / 180), syw = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float px = u->s.x - cam->x, py = u->s.y - cam->y, pz = u->s.z - cam->z;
     float x1 = px * cy - pz * syw, z1 = px * syw + pz * cy;
     float y2 = py * cp - z1 * sp, z2 = py * sp + z1 * cp;
+    float radius = u->gm.stand;
+    if (z2 + radius <= 0.0f || (us->view_far > 0 && z2 - radius > us->view_far)) return 1;
+    world_view_roll(cam, &x1, &y2);
     if (z2 < 1e-3f) z2 = 1e-3f;
     float sx = (float)us->view_w * 0.5f + x1 * f / z2, sy = (float)us->view_h * 0.5f - y2 * f / z2;
-    float r = f * u->gm.stand / z2;
-    return sx - r > (float)us->view_w + 25 || sx + r < -25.0f || sy - r > (float)us->view_h + 25 || sy + r < -25.0f ||
-           (us->view_far > 0 && z2 - r > us->view_far);
+    float r = f * radius / z2;
+    return sx - r > (float)us->view_w + 25 || sx + r < -25.0f || sy - r > (float)us->view_h + 25 || sy + r < -25.0f;
 }

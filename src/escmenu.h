@@ -27,20 +27,22 @@
 #ifndef HG_ESCMENU_H
 #define HG_ESCMENU_H
 
+#include "display.h"
 #include "hud.h"
 
 /* the menus, as the port's menu variable holds them (negative: apart from the radio channels 1 ..) */
 enum { ESCMENU_MAIN = -1, ESCMENU_ABORT = -2, ESCMENU_FLEE = -3, ESCMENU_BRIGHT = -4, ESCMENU_AUDIO = -5,
-       ESCMENU_COMBAT = -6 };
+       ESCMENU_COMBAT = -6, ESCMENU_DISPLAY = -7 };
 /* what a pick does */
 enum { ESCMENU_NONE, ESCMENU_CLOSE, ESCMENU_OPEN_ABORT, ESCMENU_OPEN_FLEE, ESCMENU_DO_ABORT, ESCMENU_DO_FLEE,
        ESCMENU_UNSUPPORTED, ESCMENU_OPEN_BRIGHT, ESCMENU_OPEN_AUDIO, ESCMENU_OPEN_COMBAT, ESCMENU_STEP,
-       ESCMENU_COMMIT };
+       ESCMENU_COMMIT, ESCMENU_OPEN_DISPLAY };
 
 /* the submenus' values: 16.16 sliders (brightness level / 15; music, effects, voice levels), choices 0 / 1 */
 typedef struct {
     int bright, music, fx, voice;
     int sound3d, particles, shadows, lights, joycenter;
+    unsigned display;         /* the Display submenu's choices (DISPLAY_*) */
     int sel;                  /* the open list's selected item (+0x10) */
 } escmenu_vals;
 
@@ -48,6 +50,10 @@ typedef struct {
 void escmenu_fill(hud_state *hs, int m, const escmenu_vals *v);
 /* digit '0'..'9' (0..9) picked in menu m: the action (ESCMENU_STEP has stepped v's item already) */
 int  escmenu_pick(int m, int digit, escmenu_vals *v);
+/* Arrow keys move among selectable items or adjust the selected value. Enter activates it. */
+void escmenu_move(int m, int direction, escmenu_vals *v);
+int  escmenu_adjust(int m, int direction, escmenu_vals *v);
+int  escmenu_activate(int m, escmenu_vals *v);
 /* the brightness level (0 .. 15) of a slider value (0x10018650: ftol(value x 15), rounded) and back (0x100185e0) */
 int  escmenu_level(int value);
 int  escmenu_value(int level);

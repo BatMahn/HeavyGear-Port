@@ -6,10 +6,35 @@
 
 int raster_init(raster_target *t, int w, int h)
 {
-    t->w = w; t->h = h;
-    t->color = malloc((size_t)w * h * 4);
-    t->depth = malloc((size_t)w * h * sizeof(float));
-    return t->color && t->depth ? 0 : -1;
+    *t = (raster_target){0};
+    if (w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / sizeof *t->color / (size_t)h ||
+        (size_t)w > SIZE_MAX / sizeof *t->depth / (size_t)h) return -1;
+    size_t count = (size_t)w * h;
+    t->color = malloc(count * sizeof *t->color);
+    t->depth = malloc(count * sizeof *t->depth);
+    if (!t->color || !t->depth) {
+        raster_free(t);
+        return -1;
+    }
+    t->w = w;
+    t->h = h;
+    t->sample_scale = 1;
+    return 0;
+}
+
+void raster_resolve_4x(const raster_target *t, uint32_t *color)
+{
+    for (int y = 0; y < t->h; y += 2) {
+        const uint32_t *top = t->color + (size_t)y * t->w;
+        const uint32_t *bottom = top + t->w;
+        for (int x = 0; x < t->w; x += 2) {
+            const uint32_t mask = 0x00ff00ffu;
+            uint32_t rb = (top[x] & mask) + (top[x + 1] & mask) + (bottom[x] & mask) + (bottom[x + 1] & mask);
+            uint32_t g = ((top[x] >> 8) & 255) + ((top[x + 1] >> 8) & 255)
+                       + ((bottom[x] >> 8) & 255) + ((bottom[x + 1] >> 8) & 255);
+            *color++ = 0xff000000u | (((rb + 0x00020002u) >> 2) & mask) | (((g + 2) >> 2) << 8);
+        }
+    }
 }
 
 void raster_free(raster_target *t)
@@ -44,17 +69,31 @@ static float edge(const raster_vertex *a, const raster_vertex *b, float x, float
     return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
 }
 
+static int wrap_texel(int pixel, int size, int mask)
+{
+    if (mask >= 0) return (int)((unsigned)pixel & (unsigned)mask);
+    int wrapped = pixel % size;
+    return wrapped < 0 ? wrapped + size : wrapped;
+}
+
 void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
                      const raster_texture *tex, uint32_t argb)
 {
     float area = edge(a, b, c->x, c->y);
-    if (fabsf(area) < 1e-6f) return;
+    if (!isfinite(area) || fabsf(area) < 1e-6f) return;
     float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));
     float miny = fminf(a->y, fminf(b->y, c->y)), maxy = fmaxf(a->y, fmaxf(b->y, c->y));
+    if (maxx < 0 || minx >= t->w || maxy < 0 || miny >= t->h) return;
     int x0 = (int)fmaxf(0, floorf(minx)), x1 = (int)fminf((float)t->w - 1, ceilf(maxx));
     int y0 = (int)fmaxf(0, floorf(miny)), y1 = (int)fminf((float)t->h - 1, ceilf(maxy));
     if (x0 > x1 || y0 > y1) return;
     float inv = 1.0f / area;
+    int paletted = tex && t->luma && tex->idx;
+    int filtered = tex && t->bilinear && !paletted;
+    int tw = tex ? tex->w : 0, th = tex ? tex->h : 0;
+    if (tex && (tw <= 0 || th <= 0)) return;
+    int xmask = (tw & (tw - 1)) == 0 ? tw - 1 : -1;
+    int ymask = (th & (th - 1)) == 0 ? th - 1 : -1;
     /* attributes over w */
     float au = a->u * a->iw, av = a->v * a->iw, bu = b->u * b->iw, bv = b->v * b->iw, cu = c->u * c->iw, cv = c->v * c->iw;
     for (int y = y0; y <= y1; y++) {
@@ -69,43 +108,45 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
             uint32_t col;
             if (tex) {
                 float u = (w0 * au + w1 * bu + w2 * cu) / iw, v = (w0 * av + w1 * bv + w2 * cv) / iw;
-                int tx = (int)floorf(u * (float)tex->w), ty = (int)floorf(v * (float)tex->h);
-                tx %= tex->w; if (tx < 0) tx += tex->w;
-                ty %= tex->h; if (ty < 0) ty += tex->h;
-                if (t->luma && tex->idx) {
-                    /* SOFTWARE look (I76DRAW): the table index, interpolated across the polygon in 8.8 fixed point,
-                     * picks the row by its high byte; the table is the TBL upside down (world.c software_luma). */
-                    int row = 31 - (int)(w0 * a->lum + w1 * b->lum + w2 * c->lum);
-                    if (row < 0) row = 0;
-                    if (row > 31) row = 31;
-                    uint8_t ix = tex->idx[(size_t)ty * tex->w + tx];
-                    if (ix == 0xff) continue;   /* the colour key: I76DRAW's rasterizers skip index 255 (0x10002db5) */
-                    const uint8_t *p = t->pal[t->luma[row * 256 + ix]];
-                    t->depth[o] = iw;
-                    t->color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
-                    continue;
-                }
-                if (t->bilinear) {
-                    /* the 3D renderers filter bilinearly (matches the original's Direct3D frame) */
-                    float fu = u * (float)tex->w - 0.5f, fv = v * (float)tex->h - 0.5f;
-                    int x0 = (int)floorf(fu), y0 = (int)floorf(fv);
-                    float ax = fu - (float)x0, ay = fv - (float)y0;
-                    uint32_t q[4];
-                    for (int k = 0; k < 4; k++) {
-                        int sx = (x0 + (k & 1)) % tex->w, sy = (y0 + (k >> 1)) % tex->h;
-                        if (sx < 0) sx += tex->w;
-                        if (sy < 0) sy += tex->h;
-                        q[k] = tex->texels[(size_t)sy * tex->w + sx];
-                    }
+                if (filtered) {
+                    /* The 3D look filters around the sample and wraps both neighboring texels. */
+                    float fu = u * (float)tw - 0.5f, fv = v * (float)th - 0.5f;
+                    int left = (int)floorf(fu), top = (int)floorf(fv);
+                    float ax = fu - (float)left, ay = fv - (float)top;
+                    int tx0 = wrap_texel(left, tw, xmask), ty0 = wrap_texel(top, th, ymask);
+                    int tx1 = tx0 + 1 == tw ? 0 : tx0 + 1, ty1 = ty0 + 1 == th ? 0 : ty0 + 1;
+                    const uint32_t *top_row = tex->texels + (size_t)ty0 * tw;
+                    const uint32_t *bottom_row = tex->texels + (size_t)ty1 * tw;
+                    uint32_t q[4] = {top_row[tx0], top_row[tx1], bottom_row[tx0], bottom_row[tx1]};
                     float wq[4] = {(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
-                    float ch[4] = {0, 0, 0, 0};
-                    for (int k = 0; k < 4; k++)
-                        for (int s = 0; s < 4; s++) ch[s] += wq[k] * (float)((q[k] >> (s * 8)) & 255);
                     col = 0;
-                    for (int s = 0; s < 4; s++) col |= (uint32_t)(ch[s] + 0.5f) << (s * 8);
+                    for (int s = 0; s < 4; s++) {
+                        int shift = s * 8;
+                        float channel = 0.0f;
+                        channel += wq[0] * (float)((q[0] >> shift) & 255);
+                        channel += wq[1] * (float)((q[1] >> shift) & 255);
+                        channel += wq[2] * (float)((q[2] >> shift) & 255);
+                        channel += wq[3] * (float)((q[3] >> shift) & 255);
+                        col |= (uint32_t)(channel + 0.5f) << shift;
+                    }
                 } else {
-                    col = tex->texels[(size_t)ty * tex->w + tx];
-                    if ((col >> 24) < 128) continue;   /* the same alpha test as the filtered path */
+                    int tx = wrap_texel((int)floorf(u * (float)tw), tw, xmask);
+                    int ty = wrap_texel((int)floorf(v * (float)th), th, ymask);
+                    size_t sample = (size_t)ty * tw + tx;
+                    if (paletted) {
+                        /* I76DRAW interpolates the palette table index and skips color key 255. */
+                        int row = 31 - (int)(w0 * a->lum + w1 * b->lum + w2 * c->lum);
+                        if (row < 0) row = 0;
+                        if (row > 31) row = 31;
+                        uint8_t ix = tex->idx[sample];
+                        if (ix == 0xff) continue;
+                        const uint8_t *p = t->pal[t->luma[row * 256 + ix]];
+                        t->depth[o] = iw;
+                        t->color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+                        continue;
+                    }
+                    col = tex->texels[sample];
+                    if ((col >> 24) < 128) continue;
                     col |= 0xff000000u;
                 }
             } else {
@@ -114,7 +155,7 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
             t->depth[o] = iw;
             uint32_t out = shade(col, w0 * a->r + w1 * b->r + w2 * c->r, w0 * a->g + w1 * b->g + w2 * c->g,
                                  w0 * a->b + w1 * b->b + w2 * c->b, w0 * a->fog + w1 * b->fog + w2 * c->fog, t->fog_rgb);
-            uint32_t al = tex && t->bilinear ? col >> 24 : 255;
+            uint32_t al = filtered ? col >> 24 : 255;
             if (al < 255) {
                 /* the 3D look blends by the texel's alpha (HG's Direct3D plugin draws textured polygons with
                  * SRCALPHA / INVSRCALPHA, DX5DRAW 0x10004360 mode 8; the depth is written all the same) */

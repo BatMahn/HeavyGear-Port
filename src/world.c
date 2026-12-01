@@ -114,7 +114,9 @@ static int load_texture(world *w, const char *name)
 {
     for (int i = 0; i < w->ntexs; i++)
         if (!strcmp(w->texs[i].name, name)) return w->texs[i].ok ? i : -1;
-    w->texs = realloc(w->texs, (size_t)(w->ntexs + 1) * sizeof *w->texs);
+    tex_entry *grown = realloc(w->texs, (size_t)(w->ntexs + 1) * sizeof *w->texs);
+    if (!grown) return -1;
+    w->texs = grown;
     tex_entry *e = &w->texs[w->ntexs];
     memset(e, 0, sizeof *e);
     snprintf(e->name, sizeof e->name, "%s", name);
@@ -122,13 +124,16 @@ static int load_texture(world *w, const char *name)
     uint8_t *d = hga_load(w->a, name, "TEX", &len, NULL);
     hg_texture t;
     if (d && !tex_parse_tex(d, len, &t)) {
-        e->px = malloc((size_t)t.w * t.h * 4);
-        for (int i = 0; i < t.w * t.h; i++) {
-            const uint8_t *p = t.pal[t.idx[i]];
-            uint32_t al = (15u - (p[3] >> 4)) * 17u;
-            e->px[i] = (al << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+        size_t count = (size_t)t.w * t.h;
+        e->px = malloc(count * sizeof *e->px);
+        if (e->px) {
+            for (size_t i = 0; i < count; i++) {
+                const uint8_t *p = t.pal[t.idx[i]];
+                uint32_t al = (15u - (p[3] >> 4)) * 17u;
+                e->px[i] = (al << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+            }
+            e->rt.w = t.w; e->rt.h = t.h; e->rt.texels = e->px;
         }
-        e->rt.w = t.w; e->rt.h = t.h; e->rt.texels = e->px;
         tex_free(&t);
     }
     free(d);
@@ -162,7 +167,9 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
     for (int i = 0; i < w->nmeshes; i++)
         if (!strcmp(w->meshes[i].name, name) && w->meshes[i].sc[0] == sc[0] && w->meshes[i].sc[1] == sc[1] &&
             w->meshes[i].sc[2] == sc[2]) return w->meshes[i].ok ? i : -1;
-    w->meshes = realloc(w->meshes, (size_t)(w->nmeshes + 1) * sizeof *w->meshes);
+    mesh *grown = realloc(w->meshes, (size_t)(w->nmeshes + 1) * sizeof *w->meshes);
+    if (!grown) return -1;
+    w->meshes = grown;
     mesh *ms = &w->meshes[w->nmeshes++];
     memset(ms, 0, sizeof *ms);
     snprintf(ms->name, sizeof ms->name, "%s", name);
@@ -172,10 +179,8 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
     wtb_model m;
     if (!d || wtb_parse(d, len, &m)) { free(d); return -1; }
     free(d);
-    /* the 45 TL1MBA* tiles in MW2's DOS layout (mission 27's ground): the reader (0x100c5e73) parses every record as
-     * the HG layout and checks its geometry checksum (+4: per vertex (int)(x + y + z + u + v), per polygon its four
-     * indices, +0x10 and n, each step kept to +-0xfffff); theirs fails ("ReadWTB: Bad Geometry Checksum", error 0x58,
-     * which ends the sim, 0x100a4060 -> 0x100a4231). The port leaves them out instead of stopping. */
+    /* The unused M27_GRND record references 45 DOS-layout TL1MBA* tiles. Mission 27 loads M26_GRND instead.
+     * The original HG loader uses a different layout and fails the geometry checksum for those DOS tiles. */
     if (m.count && m.obj[0].legacy) { wtb_free(&m); return -1; }
     /* the record's first object: the reader (0x100c5e01 -> 0x100c5e73) builds a model from the object at its
      * cursor, and the model loaders call it once (osatante is the one record of several objects; its others are
@@ -185,6 +190,7 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
     for (int i = 0; i < nobj; i++) { nv += m.obj[i].nverts; np += m.obj[i].npolys; }
     ms->v = malloc((size_t)(nv ? nv : 1) * sizeof *ms->v);
     ms->p = malloc((size_t)(np ? np : 1) * sizeof *ms->p);
+    if (!ms->v || !ms->p) { wtb_free(&m); return -1; }
     for (int k = 0; k < 3; k++) { ms->min[k] = 1e30f; ms->max[k] = -1e30f; }
     int vb = 0;
     for (int i = 0; i < nobj; i++) {
@@ -199,13 +205,10 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
         for (int j = 0; j < o->npolys; j++) {
             wtb_poly *g = &o->p[j];
             mesh_poly *q = &ms->p[ms->npolys++];
+            *q = (mesh_poly){.tex = -1, .anim = -1, .color = 0xff808080u};
             q->n = g->n;
             for (int k = 0; k < g->n; k++) q->idx[k] = (uint16_t)(g->idx[k] + vb);
             q->nx = g->nx; q->ny = g->ny; q->nz = g->nz;
-            q->tex = -1;
-            q->anim = -1;
-            q->seq = 0;
-            q->color = 0xff808080u;
             /* label (upper-cased, 0x100ea690) -> TLT -> key -> MLT[key] -> texture = MLT name (+0x20, 0x100bef4c).
              * MLT types 0, 1, 4 are untextured (colour); 3 is an animated sequence (first frame drawn for now). */
             const tlt_entry *te = o->legacy ? NULL : material_find_label(&w->m.mat, g->label);
@@ -375,24 +378,22 @@ static int obj_hidden_at_start(const mission *m, int i)
     return 0;
 }
 
-/* the view's roll (camera R = Ry Rx Rz as 0x10051fb0 / 0x10052411: view = Rz^T after the yaw and the pitch) */
-static void view_roll(const camera *cam, float *x, float *y)
-{
-    if (cam->roll == 0.0f) return;
-    float cz = cosf(cam->roll * PI_F / 180), sz = sinf(cam->roll * PI_F / 180), x0 = *x, y0 = *y;
-    *x = cz * x0 + sz * y0;
-    *y = -sz * x0 + cz * y0;
-}
-
 world *world_load(hg_archive *a, const char *mission_name, char *err, size_t errlen)
 {
     world *w = calloc(1, sizeof *w);
-    if (w) { w->d3d_grey = 1; w->dyn_lights = 1; }
+    if (!w) { snprintf(err, errlen, "Could not allocate mission state"); return NULL; }
+    w->d3d_grey = 1;
+    w->dyn_lights = 1;
     w->a = a;
     if (mission_load(&w->m, a, mission_name, err, errlen)) { free(w); return NULL; }
     for (int k = 0; k < 3; k++) { w->gmin[k] = 1e30f; w->gmax[k] = -1e30f; }
     w->inst = calloc((size_t)(w->m.nobj ? w->m.nobj : 1), sizeof *w->inst);
     w->obj_inst = malloc((size_t)(w->m.nobj ? w->m.nobj : 1) * sizeof *w->obj_inst);
+    if (!w->inst || !w->obj_inst) {
+        snprintf(err, errlen, "Could not allocate mission objects");
+        world_free(w);
+        return NULL;
+    }
     for (int i = 0; i < w->m.nobj; i++) w->obj_inst[i] = -1;
     for (int pass = 0; pass < 2; pass++) {   /* ground first, so objects can be dropped onto it */
         for (int i = 0; i < w->m.nobj; i++) {
@@ -720,7 +721,7 @@ static void draw_world_poly(const world *w, raster_target *t, const camera *cam,
         float px = pos[k][0] - cam->x, py = pos[k][1] - cam->y, pz = pos[k][2] - cam->z;
         float x1 = px * cy - pz * sy, z1 = px * sy + pz * cy;
         vview v = { x1, py * cp - z1 * sp, py * sp + z1 * cp, uv[k][0], uv[k][1], 1, 1, 1, 1, 0 };
-        view_roll(cam, &v.x, &v.y);
+        world_view_roll(cam, &v.x, &v.y);
         pin[k] = v;
     }
     int m = clip_near(pin, n, pout);
@@ -742,12 +743,76 @@ static void draw_world_poly(const world *w, raster_target *t, const camera *cam,
  *   - a band of the horizon texture (horizontexture in software, hardwarehorizon in 3D: the SKYGND parser copies one
  *     or the other into the same slot) standing on the horizon line. Its height is DAT_1011fa58: 36, scaled to the
  *     screen by the view transform (0x100763fb / 0x1007602d) - 128 at 640 x 480 in the running original. U runs from
- *     1 - heading / 360 * 8 (0 when above 4) across `horizontile` units over the screen width, V 0.01 .. 0.99.
+ *     1 - heading / 360 * 8 (0 when above 4) across `horizontile` units over the centred 4:3 area, V 0.01 .. 0.99.
  *     In software its vertices carry intensity 0x80 (table row 16, the identity row).
  * Then, 3D only, the cloud layer (0x1008da61): a quad in world space around the eye, 80000 wide, its near edge
  * 500 / tan(45 - pitch) ahead and 500 above the eye, its far edge 40000 ahead and 100 below the eye. The skytexture
  * repeats every 40000 / skycolor[3] units (texel coordinates are taken relative to the eye, so the layer moves with
  * the viewer) and drifts along u and v by skyspeed / 46336 per 5 ms tick (0x1001fe62), wrapping at 256. */
+static uint32_t horizon_sample(const world *w, const raster_texture *tx, float u, int row, uint32_t sky)
+{
+    int col = (int)floorf(u * (float)tx->w) % tx->w;
+    if (col < 0) col += tx->w;
+    size_t index = (size_t)row * tx->w + col;
+    if (tx->idx) {
+        uint8_t ix = tx->idx[index];
+        if (ix == 0xff) return sky;
+        const uint8_t *p = w->pal[w->luma ? w->luma[16 * 256 + ix] : ix];
+        return 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    }
+    uint32_t color = tx->texels[index];
+    return (color >> 24) ? color : sky;
+}
+
+static void draw_clouds(const world *w, raster_target *t, const camera *cam, float f, float cos_roll, float sin_roll)
+{
+    if (w->software || w->no_sky || w->sky_tex < 0 || !w->texs[w->sky_tex].px || !w->sky.found) return;
+    const skygnd *s = &w->sky;
+    const raster_texture *texture = &w->texs[w->sky_tex].rt;
+    const float far = 40000.0f, far_height = -100.0f;
+    float pitch = cam->pitch * PI_F / 180.0f;
+    float near = 500.0f / tanf((45.0f + cam->pitch) * PI_F / 180.0f);
+    float near_height = 500.0f;
+    if (!isfinite(near) || near >= far - 1.0f) return;
+
+    /* Extend the original plane to the visible corners without stretching its texture. */
+    float cx = (float)t->w * 0.5f, cy = (float)t->h * 0.5f;
+    float top_ray = (fabsf(sin_roll) * cx + fabsf(cos_roll) * cy) / f;
+    float side_ray = (fabsf(cos_roll) * cx + fabsf(sin_roll) * cy) / f;
+    float cp = cosf(pitch), sp = sinf(pitch);
+    float slope = (far_height - near_height) / (far - near);
+    float ray_y = sp + cp * top_ray, ray_z = cp - sp * top_ray;
+    float rise = ray_y - slope * ray_z;
+    if (rise > 0.0f) {
+        float reach = (near_height - slope * near) * ray_z / rise;
+        if (reach < near) {
+            near_height += slope * (reach - near);
+            near = reach;
+        }
+    }
+    float side = fmaxf(far, side_ray * fmaxf(near * cp + near_height * sp, far * cp + far_height * sp));
+
+    float yaw = cam->yaw * PI_F / 180.0f, sh = sinf(yaw), ch = cosf(yaw);
+    float rel[4][3] = {
+        {near * sh - side * ch, near_height, near * ch + side * sh},
+        {near * sh + side * ch, near_height, near * ch - side * sh},
+        { far * sh + side * ch,  far_height,  far * ch - side * sh},
+        { far * sh - side * ch,  far_height,  far * ch + side * sh},
+    };
+    int rate = s->skycolor[3] > 0x100 ? 0x100 : s->skycolor[3];
+    float period = far / (float)(rate > 0 ? rate : 1);
+    float scroll = fmodf(w->sky_ticks * s->skyspeed / 46336.0f, 256.0f);
+    float pos[4][3], uv[4][2];
+    for (int k = 0; k < 4; k++) {
+        pos[k][0] = rel[k][0] + cam->x;
+        pos[k][1] = rel[k][1] + cam->y;
+        pos[k][2] = rel[k][2] + cam->z;
+        uv[k][0] = rel[k][0] / period + scroll;
+        uv[k][1] = rel[k][2] / period + scroll;
+    }
+    draw_world_poly(w, t, cam, f, (const float (*)[3])pos, (const float (*)[2])uv, 4, texture);
+}
+
 static void draw_horizon(const world *w, raster_target *t, const camera *cam, float f)
 {
     const skygnd *s = &w->sky;
@@ -768,53 +833,41 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
     float u0 = 1.0f - heading / 360.0f * 8.0f;
     if (u0 > 4.0f) u0 = 0.0f;
     float tile = s->horizontile > 0 ? s->horizontile : 1.0f;
+    float base_w = (float)t->h * (4.0f / 3.0f);
+    float left = ((float)t->w - base_w) * 0.5f;
+    float roll = cam->roll * PI_F / 180;
+    float cs = cosf(roll), sn = sinf(roll);
+    float cx = (float)t->w * 0.5f, cy = (float)t->h * 0.5f;
     for (int y = 0; y < t->h; y++) {
         uint32_t *row = t->color + (size_t)y * t->w;
         float fy = (float)y + 0.5f;
-        if (tx && fy >= hy - band && fy < hy) {
+        if (cam->roll != 0.0f) {
+            /* Undo the screen rotation before sampling the rectangular horizon band. */
+            float ux = cs * (0.5f - cx) + sn * (fy - cy) + cx;
+            float uy = -sn * (0.5f - cx) + cs * (fy - cy) + cy;
+            for (int x = 0; x < t->w; x++) {
+                float py = uy - sn * (float)x;
+                uint32_t color = py < hy ? above : below;
+                if (tx && py >= hy - band && py < hy) {
+                    float u = u0 + tile * (ux + cs * (float)x - left) / base_w;
+                    float v = 0.01f + 0.98f * (py - (hy - band)) / band;
+                    color = horizon_sample(w, tx, u, (int)(v * (float)tx->h), above);
+                }
+                row[x] = color;
+            }
+        } else if (tx && fy >= hy - band && fy < hy) {
             float v = 0.01f + 0.98f * (fy - (hy - band)) / band;
             int ty = (int)(v * (float)tx->h);
             for (int x = 0; x < t->w; x++) {
-                float u = u0 + tile * ((float)x + 0.5f) / (float)t->w;
-                int tx_ = (int)floorf(u * (float)tx->w) % tx->w;
-                if (tx_ < 0) tx_ += tx->w;
-                uint32_t c;
-                if (sw && tx->idx) {
-                    uint8_t ix = tx->idx[(size_t)ty * tx->w + tx_];
-                    const uint8_t *p = w->pal[w->luma ? w->luma[16 * 256 + ix] : ix];
-                    c = ix == 0xff ? 0 : 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
-                } else {
-                    c = tx->texels[(size_t)ty * tx->w + tx_];
-                }
-                row[x] = (c >> 24) ? c : above;
+                float u = u0 + tile * ((float)x + 0.5f - left) / base_w;
+                row[x] = horizon_sample(w, tx, u, ty, above);
             }
         } else {
             uint32_t c = fy < hy ? above : below;
             for (int x = 0; x < t->w; x++) row[x] = c;
         }
     }
-    if (!sw && !w->no_sky && w->sky_tex >= 0 && w->texs[w->sky_tex].px && s->found) {   /* 0x1008dff3: + 0x38 */
-        const raster_texture *st = &w->texs[w->sky_tex].rt;
-        float h = cam->yaw * PI_F / 180.0f, sh = sinf(h), ch = cosf(h);
-        float p = (45.0f + cam->pitch) * PI_F / 180.0f;   /* the engine's pitch is the port's negated */
-        float near = 500.0f / tanf(p);
-        float rel[4][3] = {
-            { near * sh - 40000.0f * ch,     500.0f, near * ch + 40000.0f * sh },
-            { near * sh + 40000.0f * ch,     500.0f, near * ch - 40000.0f * sh },
-            { 40000.0f * sh + 40000.0f * ch, -100.0f, 40000.0f * ch - 40000.0f * sh },
-            { 40000.0f * sh - 40000.0f * ch, -100.0f, 40000.0f * ch + 40000.0f * sh },
-        };
-        int rate = s->skycolor[3] > 0x100 ? 0x100 : s->skycolor[3];
-        float period = 40000.0f / (float)(rate > 0 ? rate : 1);
-        float scroll = fmodf(w->sky_ticks * s->skyspeed / 46336.0f, 256.0f);
-        float pos[4][3], uv[4][2];
-        for (int k = 0; k < 4; k++) {
-            pos[k][0] = rel[k][0] + cam->x; pos[k][1] = rel[k][1] + cam->y; pos[k][2] = rel[k][2] + cam->z;
-            uv[k][0] = rel[k][0] / period + scroll;
-            uv[k][1] = rel[k][2] / period + scroll;
-        }
-        draw_world_poly(w, t, cam, f, (const float (*)[3])pos, (const float (*)[2])uv, 4, st);
-    }
+    draw_clouds(w, t, cam, f, cs, sn);
     for (size_t i = 0; i < (size_t)t->w * t->h; i++) t->depth[i] = 0.0f;
 }
 
@@ -944,7 +997,7 @@ void world_draw(world *w, raster_target *t, const camera *cam)
 {
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
-    float f = (float)t->w * 0.5f / tanf(cam->fov * 0.5f * PI_F / 180);
+    float f = world_focal(cam, t->h);
     /* the far distance: the VIEW chunk's distance * 2.5 (0x100c1152 -> eyepoint +0x40, e.g. 125000 in mission 1) */
     float far2 = (float)(w->m.view_distance > 0 ? w->m.view_distance : 50000) * 2.5f;
     t->pal = w->software ? (const uint8_t (*)[3])w->pal : NULL;
@@ -980,7 +1033,8 @@ void world_draw(world *w, raster_target *t, const camera *cam)
                 cw[0] = c[0] * in->rc + c[2] * in->rs; cw[2] = -c[0] * in->rs + c[2] * in->rc; cw[1] = c[1];
             }
             float px = cw[0] + in->x - cam->x, py = cw[1] + in->y - cam->y, pz = cw[2] + in->z - cam->z;
-            float depth = py * sp + (px * sy + pz * cy) * cp, scale = f / 160.0f;
+            float depth = py * sp + (px * sy + pz * cy) * cp;
+            float scale = f / (160.0f * t->sample_scale);
             for (int k = 1; k < in->nlod; k++)
                 if (depth >= scale * in->lod_dist[k]) mi = in->lod_mesh[k];
                 else break;
@@ -989,6 +1043,7 @@ void world_draw(world *w, raster_target *t, const camera *cam)
         const mesh *ms = &w->meshes[mi];
         vview *vv = malloc((size_t)ms->nverts * sizeof *vv);
         float (*wpos)[3] = malloc((size_t)(ms->nverts ? ms->nverts : 1) * sizeof *wpos);
+        if (!vv || !wpos) { free(vv); free(wpos); continue; }
         /* effects: the models are flat quads (x, y) facing +z. Every frame the sim turns each visible effect (and
          * the other objects of render types 0x10 / 0x60) about y towards the eye (0x10037fcc: yaw =
          * atan2(eye x - x, eye z - z), 0x1006f4ee; pitch 0), so the quad's face points at the camera's position. (In
@@ -1015,7 +1070,7 @@ void world_draw(world *w, raster_target *t, const camera *cam)
             float px = wx - cam->x, py = wy - cam->y, pz = wz - cam->z;
             float x1 = px * cy - pz * sy, z1 = px * sy + pz * cy;
             float y2 = py * cp - z1 * sp, z2 = py * sp + z1 * cp;
-            view_roll(cam, &x1, &y2);
+            world_view_roll(cam, &x1, &y2);
             vv[j].x = x1; vv[j].y = y2; vv[j].z = z2; vv[j].u = v->u; vv[j].v = v->v;
             wpos[j][0] = wx; wpos[j][1] = wy; wpos[j][2] = wz;
         }
@@ -1559,13 +1614,13 @@ int world_object_pose(const world *w, int id, float *x, float *y, float *z, floa
 
 int world_project(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy)
 {
-    float f = (float)w * 0.5f / tanf(cam->fov * 0.5f * PI_F / 180);
+    float f = world_focal(cam, h);
     float cy = cosf(cam->yaw * PI_F / 180), syw = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float px = x - cam->x, py = y - cam->y, pz = z - cam->z;
     float x1 = px * cy - pz * syw, z1 = px * syw + pz * cy;
     float y2 = py * cp - z1 * sp, z2 = py * sp + z1 * cp;
-    view_roll(cam, &x1, &y2);
+    world_view_roll(cam, &x1, &y2);
     *sx = (float)w * 0.5f + x1 * f / (z2 > 1e-3f ? z2 : 1e-3f);
     *sy = (float)h * 0.5f - y2 * f / (z2 > 1e-3f ? z2 : 1e-3f);
     if (z2 <= 1.0f) {   /* behind: push it off screen on its side */
@@ -1625,7 +1680,7 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
 {
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
-    float f = (float)t->w * 0.5f / tanf(cam->fov * 0.5f * PI_F / 180);
+    float f = world_focal(cam, t->h);
     g_near = w->near_z > 0 ? w->near_z : NEAR_640;
     for (int i = 0; i < t->w * t->h; i++) t->depth[i] = 0.0f;
     for (int i = 0; i < n; i++) {
@@ -1636,6 +1691,7 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
         uint32_t argb = 0xff000000u | ((uint32_t)pc[0] << 16) | ((uint32_t)pc[1] << 8) | pc[2];
         const mesh *ms = &w->meshes[in->mesh];
         vview *vv = malloc((size_t)ms->nverts * sizeof *vv);
+        if (!vv) continue;
         if (!vv) continue;
         for (int j = 0; j < ms->nverts; j++) {
             const wtb_vertex *v = &ms->v[j];
@@ -1653,6 +1709,7 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
             float x1 = px * cy - pz * sy, z1 = px * sy + pz * cy;
             memset(&vv[j], 0, sizeof vv[j]);
             vv[j].x = x1; vv[j].y = py * cp - z1 * sp; vv[j].z = py * sp + z1 * cp;
+            world_view_roll(cam, &vv[j].x, &vv[j].y);
             vv[j].lr = vv[j].lg = vv[j].lb = vv[j].f = 1.0f;
         }
         for (int j = 0; j < ms->npolys; j++) {

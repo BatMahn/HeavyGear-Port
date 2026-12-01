@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -34,14 +41,32 @@ int main(void)
     options_load(&o, "/nonexistent");
     CHECK(options_difficulty(&o) == 0 && options_internal_scale(&o) == 12.0f, "empty difficulty");
     o.sel[OPT_DI] = 2; o.sel[OPT_UA] = 1; o.sel[OPT_DS] = 4;
-    const char *dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
-    if (!options_save(&o, dir)) {
+    char dir[128];
+    snprintf(dir, sizeof dir, "test_modes_%ld_%p", (long)time(NULL), (void *)&o);
+#ifdef _WIN32
+    if (_mkdir(dir)) return 1;
+#else
+    if (mkdir(dir, 0700)) return 1;
+#endif
+    int saved = !options_save(&o, dir);
+    CHECK(saved, "saved option blocks");
+    if (saved) {
         options p;
         options_load(&p, dir);
         CHECK(p.sel[OPT_DI] == 2 && p.sel[OPT_UA] == 1 && p.sel[OPT_DS] == 4 && p.dif[5] == 2 && p.dif[0] == 1,
               "reload %d %d %d", p.sel[OPT_DI], p.sel[OPT_UA], p.sel[OPT_DS]);
         CHECK(options_internal_scale(&p) == 1.0f, "high difficulty");
     }
+    char path[160];
+    snprintf(path, sizeof path, "%s/hgdif.cfg", dir);
+    remove(path);
+    snprintf(path, sizeof path, "%s/hgsnd.cfg", dir);
+    remove(path);
+#ifdef _WIN32
+    _rmdir(dir);
+#else
+    rmdir(dir);
+#endif
     printf("test_modes: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

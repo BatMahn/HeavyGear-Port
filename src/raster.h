@@ -9,6 +9,7 @@
 
 typedef struct {
     int       w, h;
+    int       sample_scale;    /* samples per output pixel on each axis */
     uint32_t *color;    /* 0xAARRGGBB */
     float    *depth;    /* 1/w; larger = nearer */
     uint32_t  fog_rgb;  /* colour fog blends toward */
@@ -35,6 +36,8 @@ typedef struct {
 
 int  raster_init(raster_target *t, int w, int h);
 void raster_free(raster_target *t);
+/* Resolve an even-width, even-height scene of opaque pixels to half size on each axis. */
+void raster_resolve_4x(const raster_target *t, uint32_t *color);
 void raster_clear(raster_target *t, uint32_t color);
 /* tex NULL: flat colour (argb) */
 void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,

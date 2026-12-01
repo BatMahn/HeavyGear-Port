@@ -82,10 +82,7 @@ static int save_block(const char *dir, const char *name, const uint8_t *src, siz
 {
     char path[1200];
     if (fs_find_ci(dir, name, path, sizeof path)) snprintf(path, sizeof path, "%s/%s", dir, name);
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-    int ok = fwrite(src, 1, n, f) == n;
-    return fclose(f) == 0 && ok ? 0 : -1;
+    return fs_write_atomic(path, src, n);
 }
 
 int options_save(options *o, const char *game_dir)

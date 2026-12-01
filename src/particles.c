@@ -162,11 +162,7 @@ static void to_view(const camera *c, const float p[3], float out[3])
     out[0] = x1;
     out[1] = py * cp - z1 * sp;
     out[2] = py * sp + z1 * cp;
-    if (c->roll != 0.0f) {   /* the view's roll (world.c view_roll) */
-        float cz = cosf(c->roll * PI_F / 180), sz = sinf(c->roll * PI_F / 180), x0 = out[0], y0 = out[1];
-        out[0] = cz * x0 + sz * y0;
-        out[1] = -sz * x0 + cz * y0;
-    }
+    world_view_roll(c, &out[0], &out[1]);
 }
 
 /* 0x100b87f9: a point's screen position; 0 behind or off the screen */
@@ -176,7 +172,7 @@ static int project(const camera *c, int w, int h, const float p[3], float *sx, f
     to_view(c, p, v);
     *z = v[2];
     if (v[2] <= 1.0f) return 0;
-    float f = (float)w * 0.5f / tanf(c->fov * 0.5f * PI_F / 180);
+    float f = world_focal(c, h);
     *sx = (float)w * 0.5f + v[0] * f / v[2];
     *sy = (float)h * 0.5f - v[1] * f / v[2];
     return *sx >= 0 && *sy >= 0 && *sx < (float)w && *sy < (float)h;
@@ -594,7 +590,11 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
         if (sw) {
             /* SOFTWARE: the tracer's nodes are single pixels of colour +0x346 (0x100ca6c4); the others squares of size
              * 1 in it (0x10078c29 -> 0x1008bd80's flat path) */
-            plot(t, (int)q[i].x, (int)q[i].y, 1.0f / q[i].z, flat);
+            int samples = t->sample_scale;
+            int x = ((int)q[i].x / samples) * samples, y = ((int)q[i].y / samples) * samples;
+            for (int sy = 0; sy < samples; sy++)
+                for (int sx = 0; sx < samples; sx++)
+                    plot(t, x + sx, y + sy, 1.0f / q[i].z, flat);
             continue;
         }
         const raster_texture *tx = NULL;

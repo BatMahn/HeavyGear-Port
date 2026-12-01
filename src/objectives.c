@@ -1,6 +1,7 @@
 #include "objectives.h"
 
 #include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int same_ci(const char *a, const char *b)
@@ -19,7 +20,7 @@ static void reg(objectives *o, const char *tag, int scope, unsigned mask, int ty
     if (!tag[0]) return;
     for (int g = 0; g < 16; g++) {
         const mission_mtbl *t = &o->m->mtbl[g];
-        for (int k = 0; k < t->nobj && k < 64; k++) {
+        for (int k = 0; k < t->nobj; k++) {
             const mission_objective *ob = &t->obj[k];
             obj_state *s = &o->st[g][k];
             if (t->seq >= scope || !(ob->type & mask) || s->ntgt >= OBJ_MAX_TARGETS || !same_ci(tag, ob->tag)) continue;
@@ -30,11 +31,38 @@ static void reg(objectives *o, const char *tag, int scope, unsigned mask, int ty
     }
 }
 
-void objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates)
+void objectives_free(objectives *o)
+{
+    for (int g = 0; g < 16; g++) {
+        free(o->st[g]);
+        o->st[g] = NULL;
+    }
+}
+
+int objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates)
 {
     memset(o, 0, sizeof *o);
     o->m = m;
     o->mates = mates;
+    /* 0x1006998c at the start: every objective pending, its times unset; the groups running. */
+    for (int g = 0; g < 16; g++) {
+        const mission_mtbl *t = &m->mtbl[g];
+        if (t->nobj > 0) {
+            o->st[g] = calloc((size_t)t->nobj, sizeof *o->st[g]);
+            if (!o->st[g]) {
+                objectives_free(o);
+                return -1;
+            }
+        }
+        for (int k = 0; k < t->nobj; k++) {
+            obj_state *s = &o->st[g][k];
+            s->state = OBJ_PENDING;
+            s->start = s->end = -1;
+            s->visible = t->obj[k].visible;
+        }
+        o->gstate[g] = GROUP_RUNNING;
+        o->current[g] = -1;
+    }
     /* registration in the loader's order: 0x100c1152 registers each NAVP, GPS and GT as it reads the chunk (the
      * INCLuded records in place), the player's USERSTAR where it is INCLuded (the order only matters past 0x28
      * targets) */
@@ -50,17 +78,7 @@ void objectives_init(objectives *o, const mission *m, int player_gps, unsigned p
         for (int i = 0; i < m->ngps; i++) if (m->gps[i].seq == q && !m->gps[i].shell) reg(o, m->gps[i].tag, m->gps[i].scope, m->gps[i].mask, OBJT_VEHICLE, i);
         for (int i = 0; i < m->ntgt; i++) if (m->tgt[i].seq == q) reg(o, m->tgt[i].tag, m->tgt[i].scope, m->tgt[i].mask, OBJT_STRUCTURE, i);
     }
-    /* 0x1006998c at the start: every objective pending, its times unset; the groups running */
-    for (int g = 0; g < 16; g++) {
-        for (int k = 0; k < 64; k++) {
-            o->st[g][k].state = OBJ_PENDING;
-            o->st[g][k].start = o->st[g][k].end = -1;
-            if (k < m->mtbl[g].nobj) o->st[g][k].visible = m->mtbl[g].obj[k].visible;
-        }
-        o->gstate[g] = GROUP_RUNNING;
-        o->gstart[g] = 0;
-        o->current[g] = -1;
-    }
+    return 0;
 }
 
 unsigned objectives_type(const objectives *o, int g, int k)
@@ -68,7 +86,7 @@ unsigned objectives_type(const objectives *o, int g, int k)
     return o->st[g][k].called ? 0x10000u : o->m->mtbl[g].obj[k].type;
 }
 
-static int nobj(const objectives *o, int g) { return g >= 0 && g < 16 ? (o->m->mtbl[g].nobj < 64 ? o->m->mtbl[g].nobj : 64) : 0; }
+static int nobj(const objectives *o, int g) { return g >= 0 && g < 16 ? o->m->mtbl[g].nobj : 0; }
 
 static int done(int s) { return s == OBJ_DONE || s == OBJ_FAILED; }
 
@@ -82,7 +100,7 @@ static int active(const objectives *o, int g, int k)
     if (ty == 0x10 || (ty >= 0x8000 && ty <= 0x8002)) return 1;
     for (int c = 0; c < ob->ncond; c++) {
         int tg = ob->cond[c].group, tk = ob->cond[c].obj;
-        int ts = tk < nobj(o, tg) ? o->st[tg][tk].state : OBJ_PENDING;
+        int ts = tk >= 0 && tk < nobj(o, tg) ? o->st[tg][tk].state : OBJ_PENDING;
         int ok = (ob->cond[c].kind == 1 && done(ts)) || (ob->cond[c].kind == 2 && ts == OBJ_DONE) ||
                  (ob->cond[c].kind == 3 && ts == OBJ_FAILED);   /* 0x1006832c */
         if (!ob->all && ok) return 1;
@@ -98,12 +116,12 @@ static int target_dead(const obj_world *w, int type, int idx)
     return 0;   /* navs can't die (0x10066d3b) */
 }
 
-/* 0x10066f05 for a nav target: is the group's leader inside it? (marks it visited for the player's group) */
-static int at_nav(objectives *o, const obj_world *w, int nav, int g, int player_group)
+/* 0x10066f05 for a nav target: 1 inside, 0 outside, -1 when there is no nav or leader to measure. */
+static int nav_position(objectives *o, const obj_world *w, int nav, int g, int player_group)
 {
     float x, y, z;
     int flat;
-    if (nav < 0 || nav >= o->m->nnav || !w->leader(w->ctx, g, &x, &y, &z, &flat)) return 0;
+    if (nav < 0 || nav >= o->m->nnav || !w->leader(w->ctx, g, &x, &y, &z, &flat)) return -1;
     const mission_nav *v = &o->m->nav[nav];
     float r = v->radius > 0 ? v->radius : 20000.0f;   /* 0x10101444 / 20000 */
     float dx = x - v->x, dy = flat ? 0.0f : y - v->y, dz = z - v->z;
@@ -182,11 +200,11 @@ static void step(objectives *o, const obj_world *w, int g, int k, int player_gro
     } else if (t == 0x100) {
         if (g != player_group && o->current[g] != k) ok = 0;
         for (int i = 0; i < s->ntgt; i++)
-            if (s->tgt[i].type == OBJT_NAV) ok = ok && at_nav(o, w, s->tgt[i].idx, g, player_group);
+            if (s->tgt[i].type == OBJT_NAV) ok = ok && nav_position(o, w, s->tgt[i].idx, g, player_group) == 1;
             else ok = ok && at_target(w, s->tgt[i].type, s->tgt[i].idx, g);
     } else if (t == 0x2000) {
         for (int i = 0; i < s->ntgt; i++)
-            if (s->tgt[i].type == OBJT_NAV) ok = ok && !at_nav(o, w, s->tgt[i].idx, g, player_group);
+            if (s->tgt[i].type == OBJT_NAV) ok = ok && nav_position(o, w, s->tgt[i].idx, g, player_group) == 0;
     } else if (t == 0x4000) {
         ok = 0;
         for (int i = 0; i < s->ntgt; i++)

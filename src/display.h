@@ -1,0 +1,30 @@
+#ifndef HG_DISPLAY_H
+#define HG_DISPLAY_H
+
+#include <SDL3/SDL_events.h>
+
+enum {
+    DISPLAY_4_3          = 1u << 0,
+    DISPLAY_ORIGINAL_HUD = 1u << 1,
+    DISPLAY_AA4          = 1u << 2,
+    DISPLAY_VSYNC        = 1u << 3,
+    DISPLAY_HEIGHT_MASK  = 3u << 4
+};
+
+enum { DISPLAY_OPTION_COUNT = 5 };
+
+/* Parse a key=value setting. Invalid options leave the previous value intact. */
+int display_option(unsigned *settings, const char *option);
+int display_height(unsigned settings);
+const char *display_label(int option);
+const char *display_choice(unsigned settings, int option);
+unsigned display_cycle(unsigned settings, int option, int direction);
+unsigned display_load(const char *game_dir);
+/* Save the changed fields alongside any existing choices in hgport.cfg. */
+int display_save(const char *game_dir, unsigned settings, unsigned changed);
+
+void display_confine_pointer(SDL_Window *win);
+/* Handle fullscreen keys and window size changes from the main event loop. */
+int display_handle_event(SDL_Window *win, const SDL_Event *event);
+
+#endif

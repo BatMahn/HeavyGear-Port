@@ -81,7 +81,9 @@ static int bt_build(bits *b, bigtree *t, const tree8 *lo, const tree8 *hi, const
         t->node[me] = NODE | right;
         if (bt_build(b, t, lo, hi, esc, depth + 1) < 0) return -1;
     } else {
-        int v = t8_get(b, lo) | t8_get(b, hi) << 8;
+        /* Both lookups consume the same bitstream. The low byte comes first. */
+        int v = t8_get(b, lo);
+        v |= t8_get(b, hi) << 8;
         for (int i = 0; i < 3; i++)
             if (v == esc[i]) { t->last[i] = me; v = 0; }
         t->node[me] = v;
@@ -102,9 +104,7 @@ static int bt_read(bits *b, bigtree *t)
         t->last[0] = t->last[1] = t->last[2] = 1;
         return 0;
     }
-    static tree8 lo, hi;
-    memset(&lo, 0, sizeof lo);
-    memset(&hi, 0, sizeof hi);
+    tree8 lo = {0}, hi = {0};
     if (b1(b)) { lo.present = 1; if (t8_build(b, &lo, 0) < 0) return -1; b1(b); }
     if (b1(b)) { hi.present = 1; if (t8_build(b, &hi, 0) < 0) return -1; b1(b); }
     int esc[3];
@@ -174,15 +174,18 @@ smk *smk_open(uint8_t *data, size_t len)
     smk *s = calloc(1, sizeof *s);
     if (!s) { free(data); return NULL; }
     s->data = data; s->len = len;
-    s->w = (int)le32(data + 4); s->h = (int)le32(data + 8); s->frames = (int)le32(data + 12);
+    uint32_t frames = le32(data + 12);
+    if (!frames || frames > 100000) goto bad;
+    s->w = (int)le32(data + 4); s->h = (int)le32(data + 8); s->frames = (int)frames;
     int32_t rate = (int32_t)le32(data + 16);
-    s->ms = rate > 0 ? rate : rate < 0 ? -rate / 100.0 : 100.0;
+    s->ms = rate > 0 ? rate : rate < 0 ? -(double)rate / 100.0 : 100.0;
     s->flags = (int)le32(data + 20);
     uint32_t trees = le32(data + 52);
     int nf = s->frames + (s->flags & 1);
     if (s->w <= 0 || s->h <= 0 || s->w > 4096 || s->h > 4096 || nf <= 0 || nf > 100000) goto bad;
     size_t at = 104;
-    if (at + (size_t)nf * 5 + trees > len) goto bad;
+    size_t table = (size_t)nf * 5;
+    if (table > len - at || trees > len - at - table) goto bad;
     s->size = malloc((size_t)nf * sizeof *s->size);
     s->type = malloc((size_t)nf);
     s->off = malloc((size_t)nf * sizeof *s->off);
@@ -197,8 +200,9 @@ smk *smk_open(uint8_t *data, size_t len)
     at += trees;
     for (int i = 0; i < nf; i++) {
         s->off[i] = at;
-        at += s->size[i] & ~3u;
-        if (at > len) goto bad;
+        size_t frame_size = s->size[i] & ~3u;
+        if (frame_size > len - at) goto bad;
+        at += frame_size;
     }
     return s;
 bad:
@@ -252,14 +256,14 @@ static int decode(smk *s, int n)
     if (s->type[n] & 1) {
         if (!len) return -1;
         size_t pl = (size_t)p[0] * 4;
-        if (pl > len || palette(s, p + 1, pl - 1)) return -1;
+        if (!pl || pl > len || palette(s, p + 1, pl - 1)) return -1;
         p += pl; len -= pl;
     }
     for (int t = 0; t < 7; t++)
         if (s->type[n] & (2 << t)) {
             if (len < 4) return -1;
             size_t al = le32(p);
-            if (al > len) return -1;
+            if (al < 4 || al > len) return -1;
             p += al; len -= al;
         }
     bits b = {p, len, 0};

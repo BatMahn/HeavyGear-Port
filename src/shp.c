@@ -10,12 +10,14 @@ int shp_parse(const uint8_t *d, size_t len, int index, hg_shape *s)
     memset(s, 0, sizeof *s);
     if (len < 16 || memcmp(d, "1.10", 4)) return -1;
     uint32_t n = rd_u32(d + 4);
-    if (index < 0 || (uint32_t)index >= n || 8 + (size_t)(index + 1) * 8 > len) return -1;
+    if (index < 0 || (uint32_t)index >= n || (size_t)index >= (len - 8) / 8) return -1;
     size_t o = rd_u32(d + 8 + (size_t)index * 8);
-    if (o + 24 > len) return -1;
+    if (o > len || len - o < 24) return -1;
     int32_t x0 = rd_i32(d + o + 8), y0 = rd_i32(d + o + 12), x1 = rd_i32(d + o + 16), y1 = rd_i32(d + o + 20);
-    int w = x1 - x0 + 1, h = y1 - y0 + 1;
-    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return -1;   /* empty shapes */
+    /* Empty shipped shapes use extreme signed coordinates to describe an inverted rectangle. */
+    int64_t width = (int64_t)x1 - x0 + 1, height = (int64_t)y1 - y0 + 1;
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return -1;
+    int w = (int)width, h = (int)height;
     s->w = w; s->h = h; s->x0 = x0; s->y0 = y0;
     s->px = calloc((size_t)w * h, 1);
     s->mask = calloc((size_t)w * h, 1);
@@ -24,16 +26,29 @@ int shp_parse(const uint8_t *d, size_t len, int index, hg_shape *s)
     int x = 0, y = 0;
     while (y < h && p < len) {
         uint8_t c = d[p++];
-        if (c == 0) { y++; x = 0; }
-        else if (c == 1) { if (p < len) x += d[p++]; }
-        else if (!(c & 1)) {
-            if (p >= len) break;
-            uint8_t col = d[p++];
-            for (int k = 0; k < c >> 1; k++, x++)
-                if (x < w) { s->px[(size_t)y * w + x] = col; s->mask[(size_t)y * w + x] = 1; }
+        if (c == 0) { y++; x = 0; continue; }
+        if (c == 1) {
+            if (p < len) {
+                x += d[p++];
+                if (x > w) x = w;
+            }
+            continue;
+        }
+        int run = c >> 1;
+        size_t pos = (size_t)y * w + x;
+        if (c & 1) {
+            if ((size_t)run > len - p) run = (int)(len - p);
+            int draw = run < w - x ? run : w - x;
+            memcpy(s->px + pos, d + p, (size_t)draw);
+            memset(s->mask + pos, 1, (size_t)draw);
+            p += (size_t)run;
+            x += draw;
         } else {
-            for (int k = 0; k < c >> 1 && p < len; k++, x++, p++)
-                if (x < w) { s->px[(size_t)y * w + x] = d[p]; s->mask[(size_t)y * w + x] = 1; }
+            if (p >= len) break;
+            int draw = run < w - x ? run : w - x;
+            memset(s->px + pos, d[p++], (size_t)draw);
+            memset(s->mask + pos, 1, (size_t)draw);
+            x += draw;
         }
     }
     return 0;

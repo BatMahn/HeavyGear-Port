@@ -77,7 +77,7 @@ static void load_skygnd(world *w, const char *game)
  * the ground */
 #define STRUCT_ID 10000
 #define STATIC_ID 20000   /* another mission object (rocks, walls ...): it stops the shot, like the ground */
-typedef struct { world *w; units *us; structures *st; } battle;
+typedef struct { world *w; units *us; structures *st; objectives *obj; } battle;
 
 static int snd_cockpit = 1, snd_player = -1;
 static int struct_down = -1;   /* the structure the shot just brought down (for its explosion) */
@@ -379,6 +379,13 @@ static Uint64 hud_msg_at;
 static long *g_sim_ticks;     /* the sim's clock for the radio's texts */
 static long hud_msg_until;    /* a radio text shows until this tick (0x10016f28: 0x712 ticks) */
 
+static void display_message(const char *message)
+{
+    snprintf(hud_msg, sizeof hud_msg, "%s", message);
+    hud_msg_at = SDL_GetTicks();
+    hud_msg_until = 0;
+}
+
 /* the voices off (0x10016f28: the voices' level 0, hgsnd flag 2): the radio shows its texts in the message bar */
 static int radio_voices_off(void *ctx) { (void)ctx; return audio_level(SNDCFG_VOICE) <= 0; }
 static int radio_clock(void *ctx) { (void)ctx; return g_sim_ticks ? (int)*g_sim_ticks : 0; }
@@ -390,15 +397,15 @@ static void radio_show(void *ctx, const char *text, int ticks)
     hud_msg_until = (g_sim_ticks ? *g_sim_ticks : 0) + ticks;
 }
 static radio *ob_radio;
-static unsigned char ob_said[64];
 
 static void ob_announce(void *ctx, int group, int k, int state)
 {
     battle *b = ctx;
     const mission *m = world_mission(b->w);
-    if (group != 0 || k >= m->mtbl[0].nobj || k >= 64 || ob_said[k]) return;
-    if (state != OBJ_DONE && state != OBJ_FAILED) return;
-    ob_said[k] = 1;
+    if (group != 0 || k < 0 || k >= m->mtbl[0].nobj) return;
+    obj_state *entry = &b->obj->st[0][k];
+    if (entry->announced || (state != OBJ_DONE && state != OBJ_FAILED)) return;
+    entry->announced = 1;
     const mission_objective *o = &m->mtbl[0].obj[k];
     if (o->visible && o->text[0] && o->text[0] != ' ') {
         fprintf(stderr, "%s %s\n", o->text, state == OBJ_DONE ? "completed" : "failed");
@@ -795,12 +802,89 @@ static void net_auto(units *us, int pi, sim_gear *pg, float *throttle, float *tu
     *trig = SDL_fabsf(e) < 10 && bd < 9000 ? (SDL_GetTicks() / 300) & 1 : 0;
 }
 
-static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const char *game, const char *scene,
+enum { SIM_WIDTH = 640, SIM_HEIGHT = 480, SIM_MAX_WIDTH = 1920 };
+enum { MISSION_ERROR = -2, MISSION_EXIT = -1 };
+
+typedef struct {
+    raster_target scene;
+    SDL_Texture *texture;
+    uint32_t *resolved;
+    int width, height;
+    int hud_width;   /* viewport width in the HUD's 480-line coordinates */
+} sim_frame;
+
+static void sim_frame_free(sim_frame *frame)
+{
+    if (frame->texture) SDL_DestroyTexture(frame->texture);
+    raster_free(&frame->scene);
+    free(frame->resolved);
+}
+
+static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned display)
+{
+    int hud_width = SIM_WIDTH, pw, ph;
+    if (!(display & DISPLAY_4_3)) {
+        if (SDL_GetRenderOutputSize(ren, &pw, &ph) && pw > 0 && ph > 0) {
+            /* Use 480 lines and keep the centre of the 4:3 layout on a pixel boundary. */
+            double half = (double)pw / ph * (SIM_HEIGHT / 2);
+            hud_width = 2 * (int)(SDL_clamp(half, SIM_WIDTH / 2, SIM_MAX_WIDTH / 2) + 0.5);
+        } else if (frame->width) {
+            hud_width = frame->hud_width;
+        }
+    }
+    int height = display_height(display), width = hud_width * height / SIM_HEIGHT;
+    int scale = display & DISPLAY_AA4 ? 2 : 1;
+    if (width == frame->width && height == frame->height && scale == frame->scene.sample_scale) return 0;
+
+    sim_frame next = {.width = width, .height = height, .hud_width = hud_width};
+    if (raster_init(&next.scene, width * scale, height * scale)) {
+        SDL_OutOfMemory();
+        return -1;
+    }
+    next.scene.sample_scale = scale;
+    if (scale == 2) {
+        next.resolved = malloc((size_t)width * height * sizeof *next.resolved);
+        if (!next.resolved) { SDL_OutOfMemory(); goto failed; }
+    }
+    next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!next.texture || !SDL_SetTextureScaleMode(next.texture, SDL_SCALEMODE_NEAREST) ||
+        !SDL_SetRenderLogicalPresentation(ren, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+        goto failed;
+
+    sim_frame_free(frame);
+    *frame = next;
+    display_confine_pointer(SDL_GetRenderWindow(ren));
+    return 0;
+
+failed:
+    sim_frame_free(&next);
+    return -1;
+}
+
+static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, const char *game, const char *scene,
                        const squad *sq, const char *player_gdf)
 {
+    SDL_Window *win = SDL_GetRenderWindow(ren);
     char err[256];
     world *w = world_load(a, scene, err, sizeof err);
-    if (!w) { fprintf(stderr, "%s\n", err); return 0; }
+    if (!w) { fprintf(stderr, "%s\n", err); return MISSION_ERROR; }
+    /* the objectives; the player's GPS record would be USERSTAR's, flags 0x4006 (the shell's, 0x100ff1e6) */
+    objectives obj;
+    int mates = 0;   /* the wingmen the launch writes into USERSTAR (registered there as targets, 0x100ff1e6) */
+    for (int i = 0; sq && i < 2; i++) if (sq->pilot[i] >= 0 && sq->gear[i][0]) mates |= 1 << i;
+    if (objectives_init(&obj, world_mission(w), -1, 0x4007, mates)) {
+        fprintf(stderr, "Could not allocate mission objectives.\n");
+        world_free(w);
+        return MISSION_ERROR;
+    }
+    sim_frame video = {0};
+    if (sim_frame_update(&video, ren, *display)) {
+        fprintf(stderr, "Could not create the mission framebuffer: %s\n", SDL_GetError());
+        objectives_free(&obj);
+        world_free(w);
+        return MISSION_ERROR;
+    }
+    raster_target *rt = &video.scene;
     cover_world = w;
     load_skygnd(w, game);
     /* the mission's CD track, looping (HGSIM 0x10015cdc / 0x10015e1a) */
@@ -817,7 +901,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
     structures_init(&sts, w);
     /* the structures have their own test; the rest of the mission's objects stop shells by their polygons */
     for (int i = 0; i < sts.n; i++) { world_set_solid(w, sts.s[i].inst, 0); world_set_solid(w, sts.s[i].wreck, 0); }
-    battle bt = {w, &us, &sts};
+    battle bt = {w, &us, &sts, &obj};
     units_aimd aimd;
     memset(&aimd, 0, sizeof aimd);
     fx_battle = &bt;
@@ -826,13 +910,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
         effects_init(&fx, &fo, (const char (*)[17])world_mission(w)->fx_model, world_mission(w)->fx_count);
     }
     combat_world cw = {&bt, battle_hit, battle_ground, battle_victim, battle_hit_other, battle_hit_vehicle, battle_target_pos, battle_beam_ray};
-    /* the objectives; the player's GPS record would be USERSTAR's, flags 0x4006 (the shell's, 0x100ff1e6) */
-    static objectives obj;
-    int mates = 0;   /* the wingmen the launch writes into USERSTAR (registered there as targets, 0x100ff1e6) */
-    for (int i = 0; sq && i < 2; i++) if (sq->pilot[i] >= 0 && sq->gear[i][0]) mates |= 1 << i;
-    objectives_init(&obj, world_mission(w), -1, 0x4007, mates);
     hud_msg[0] = 0;
-    memset(ob_said, 0, sizeof ob_said);
     static voices vo;
     vo.a = a;
     sfx_init(a);
@@ -840,10 +918,16 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
     static hg_sndcfg sc;
     audio_cfg_load(game, &sc);
     audio_cfg_apply(&sc);
-    int sc_dirty = 0;
+    int sc_dirty = 0, mission_error = 0, fled = 0, quit = 0, result = 0;
+    hud *hd = NULL;
     /* the escape screen's values (src/escmenu.h): as committed, and as being edited */
-    escmenu_vals evc = {escmenu_value(sc.v[0x44 / 4]), sc.v[SNDCFG_MUSIC], sc.v[SNDCFG_FX], sc.v[SNDCFG_VOICE], 0,
-                        sc.v[0x28 / 4] != 0, sc.v[0x30 / 4] != 0, sc.v[0x2c / 4] != 0, sc.v[0x64 / 4] != 0, 0};
+    escmenu_vals evc = {
+        .bright = escmenu_value(sc.v[0x44 / 4]),
+        .music = sc.v[SNDCFG_MUSIC], .fx = sc.v[SNDCFG_FX], .voice = sc.v[SNDCFG_VOICE],
+        .particles = sc.v[0x28 / 4] != 0, .shadows = sc.v[0x30 / 4] != 0,
+        .lights = sc.v[0x2c / 4] != 0, .joycenter = sc.v[0x64 / 4] != 0,
+        .display = *display
+    };
     escmenu_vals ev = evc;
     unsigned char gamma6[64];   /* the palette's gamma row (0x1003cd04) for the brightness level in force */
     escmenu_gamma(sc.v[0x44 / 4] >= 0 && sc.v[0x44 / 4] < 16 ? sc.v[0x44 / 4] : 8, gamma6);
@@ -945,7 +1029,14 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
         world_set_dynamic_lights(w, options_snd_i32(&opts, 0x2c) != 0);   /* 0x10086a8e -> 0x1004b2c4 */
     }
     int pi = units_add_player(&us, w, a, pgdf, world_mission(w)->group_side[0], options_internal_scale(&opts), &pg);
-    if (mpg && pi >= 0) {
+    if (pi < 0) {
+        fprintf(stderr, "Could not add player gear %s to %s\n", pgdf, scene);
+        mission_error = 1;
+        goto release_mission;
+    }
+    /* The shell's USERSTAR makes the campaign player the group leader. The port spawns that record here. */
+    if (!mpg && us.lead[us.pgroup] == -1) us.lead[us.pgroup] = pi;
+    if (mpg) {
         us.u[pi].group = 15 - mp_slot(mpg);   /* each player its own team (the port's) */
         mp_set_local(mpg, pi);
         mp_add_remotes(mpg, pgdf, &pg);
@@ -957,23 +1048,19 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
         if (sq->pilot[i] >= 0 && sq->gear[i][0] && units_add_mate(&us, w, a, sq->gear[i], i + 1, sq->voice[i]) < 0)
             fprintf(stderr, "wingman %d: gear %s not loaded\n", i + 1, sq->gear[i]);
     /* the design's top speed (0x1004e6a0: speed points x 47.1744; the Hunter's 7 give the MEASURED 330.22) */
-    if (pi >= 0 && us.u[pi].cb.gr.speed_points > 0) pg.top_speed = us.u[pi].s.top_speed = us.u[pi].cb.gr.speed_points * 47.1744f;
-    if (pi >= 0) sim_gear_jets(&pg, us.u[pi].cb.gr.jump_jets, us.u[pi].cb.gr.torso_id);
-    static combatant nobody;
-    combatant *pcp = pi >= 0 ? &us.u[pi].cb : &nobody;
+    if (us.u[pi].cb.gr.speed_points > 0) pg.top_speed = us.u[pi].s.top_speed = us.u[pi].cb.gr.speed_points * 47.1744f;
+    sim_gear_jets(&pg, us.u[pi].cb.gr.jump_jets, us.u[pi].cb.gr.torso_id);
+    combatant *pcp = &us.u[pi].cb;
     /* B64's Invulnerability / Unlimited Ammo (hgdif +1 / +0): the player's only (0x1005c1f8, 0x10059e9d, 0x100bb425) */
     pcp->invulnerable = options_invulnerable(&opts);
     pcp->unlimited_ammo = options_unlimited_ammo(&opts);
-    mount_ctx mc = {pi >= 0 ? &us.u[pi].gm : NULL, &pg};
+    mount_ctx mc = {&us.u[pi].gm, &pg};
     /* the HUD's set by the player gear's faction (0x10020d48(+0x613), 0x10053435): North H N.., South H S.. */
-    player_faction = pi >= 0 && us.u[pi].gm.faction == 1 ? 1 : 0;
-    hud *hd = hud_load(a, player_faction);
+    player_faction = us.u[pi].gm.faction == 1;
+    hd = hud_load(a, player_faction);
     gear g;
     if (hd && !gear_load(a, pgdf, &g)) hud_set_gear(hd, a, &g, 0);
-    raster_target rt;
-    raster_init(&rt, 640, 480);
-    int fled = 0;
-    int quit = 0, sw = 0, show_hud = 1, result = 0, free_cam = 0, trig_was = 0, started = 0, menu = 0, show_obj = 0;
+    int sw = 0, show_hud = 1, free_cam = 0, trig_was = 0, started = 0, menu = 0, show_obj = 0;
     /* B64's Graphics Type (hgsnd +0x58): a software item starts the SOFTWARE look, a Direct3D device the 3D look;
      * without hgsnd.cfg the 3D look (the port's default). L still switches */
     if (options_graphics_3d(&opts) == 0) sw = world_set_software(w, 1);
@@ -1005,9 +1092,16 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
     float aim_pt[3] = {0, 0, 0};
     Uint64 last = SDL_GetTicks(), start = last;
     long end_at = 0;
+    /* Shot serials restart with the combat state at each launch. */
+    unsigned last_missile_serial = 0;
+    unsigned trail_serial[COMBAT_MAX_SHOTS] = {0}, beam_serial[COMBAT_MAX_SHOTS] = {0};
+    float trail_at[COMBAT_MAX_SHOTS][3] = {{0}};
+    int shot_age[COMBAT_MAX_SHOTS], shot_was[COMBAT_MAX_SHOTS] = {0};
+    float shot_m[COMBAT_MAX_SHOTS][9];
     for (int run = 1; run;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (display_handle_event(win, &e)) continue;
             if (e.type == SDL_EVENT_QUIT) { run = 0; quit = 1; }
             if (e.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode kc = e.key.key;
@@ -1016,6 +1110,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                  * its menu (AFXHDMSB) or closes it; F2.. with no such squad mate beeps (AFXHDWPS). While a menu is open
                  * the digits pick its items and Esc closes it (0x10063231: keys '0'..'9', Esc 0x1b) */
                 if (kc >= SDLK_F1 && kc <= SDLK_F7 && !ctrl) {
+                    if (menu < 0) continue;
                     int want = 1 + (int)(kc - SDLK_F1);
                     if (menu == want) menu = 0;
                     else if (want == 1 || squad_mate(&us, want - 1) >= 0) { menu = want; sfx_flat("AFXHDMSB", 0, 0, 0x32); }
@@ -1033,14 +1128,41 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 }
                 /* MAIN_MENU Esc (command 0x4b -> 0x10062aba(5)): the sim's main menu (src/escmenu.h) */
                 if (!menu && kc == SDLK_ESCAPE) { menu = ESCMENU_MAIN; sfx_flat("AFXHDMSB", 0, 0, 0x32); continue; }
-                if (menu < 0 && kc >= SDLK_0 && kc <= SDLK_9) {
-                    int act = escmenu_pick(menu, (int)(kc - SDLK_0), &ev);
+                if (menu < 0) {
+                    int act = ESCMENU_NONE;
+                    if (kc >= SDLK_0 && kc <= SDLK_9) act = escmenu_pick(menu, (int)(kc - SDLK_0), &ev);
+                    else if (kc == SDLK_UP || kc == SDLK_DOWN) escmenu_move(menu, kc == SDLK_UP ? -1 : 1, &ev);
+                    else if (kc == SDLK_LEFT || kc == SDLK_RIGHT) act = escmenu_adjust(menu, kc == SDLK_LEFT ? -1 : 1, &ev);
+                    else if ((kc == SDLK_RETURN || kc == SDLK_KP_ENTER) && !e.key.repeat && !(e.key.mod & SDL_KMOD_ALT))
+                        act = escmenu_activate(menu, &ev);
                     if (act == ESCMENU_NONE || act == ESCMENU_UNSUPPORTED) continue;
                     sfx_flat("AFXHDWPS", 0, 0, 0x32);
                     if (act == ESCMENU_STEP) {
                         /* the sliders' previews (0x1001550d: the level in force; 0x10018608: the gamma row) */
                         if (menu == ESCMENU_AUDIO) audio_set_levels(ev.fx, ev.voice, ev.music);
                         if (menu == ESCMENU_BRIGHT) escmenu_gamma(escmenu_level(ev.bright), gamma6);
+                        continue;
+                    }
+                    if (act == ESCMENU_COMMIT && menu == ESCMENU_DISPLAY) {
+                        if (sim_frame_update(&video, ren, ev.display)) {
+                            fprintf(stderr, "Could not apply display settings: %s\n", SDL_GetError());
+                            display_message("Could not apply display settings");
+                            continue;
+                        }
+                        if (((ev.display ^ *display) & DISPLAY_VSYNC) &&
+                            !SDL_SetRenderVSync(ren, (ev.display & DISPLAY_VSYNC) != 0)) {
+                            fprintf(stderr, "Could not change VSync: %s\n", SDL_GetError());
+                            ev.display ^= DISPLAY_VSYNC;
+                            display_message("VSync change unavailable");
+                        }
+                        if (display_save(game, ev.display, ev.display ^ *display)) {
+                            fprintf(stderr, "Could not save hgport.cfg in %s\n", game);
+                            display_message("Display settings could not be saved");
+                        }
+                        *display = ev.display;
+                        ev.sel = 0;
+                        evc = ev;
+                        menu = ESCMENU_MAIN;
                         continue;
                     }
                     if (act == ESCMENU_COMMIT) {
@@ -1068,6 +1190,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                     else if (act == ESCMENU_OPEN_BRIGHT) menu = ESCMENU_BRIGHT;
                     else if (act == ESCMENU_OPEN_AUDIO) menu = ESCMENU_AUDIO;
                     else if (act == ESCMENU_OPEN_COMBAT) menu = ESCMENU_COMBAT;
+                    else if (act == ESCMENU_OPEN_DISPLAY) menu = ESCMENU_DISPLAY;
                     else menu = 0;
                     if (act == ESCMENU_DO_ABORT) { pcp->invulnerable = 0; run = 0; result = 0; }
                     if (act == ESCMENU_DO_FLEE && pi >= 0 && !pcp->dead) {
@@ -1162,7 +1285,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 if (kc == SDLK_EQUALS || kc == SDLK_KP_PLUS) throttle = SDL_min(1.0f, throttle + 1.0f / 9.0f);
                 if (kc == SDLK_MINUS || kc == SDLK_KP_MINUS) throttle = SDL_max(0.0f, throttle - 1.0f / 9.0f);
             }
-            if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
+            if (!menu && e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
                 if (free_cam) {
                     cam.yaw += e.motion.xrel * 0.25f;
                     pitch -= e.motion.yrel * 0.25f;
@@ -1176,10 +1299,17 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 }
             }
         }
+        if (!run) break;
+        if (sim_frame_update(&video, ren, *display)) {
+            fprintf(stderr, "Could not resize the mission framebuffer: %s\n", SDL_GetError());
+            mission_error = 1;
+            break;
+        }
         Uint64 now = SDL_GetTicks();
         float dt = (float)(now - last) / 1000.0f;
         last = now;
-        const bool *k = SDL_GetKeyboardState(NULL);
+        static const bool no_keys[SDL_SCANCODE_COUNT];
+        const bool *k = menu ? no_keys : SDL_GetKeyboardState(NULL);
         if (free_cam) {
             float sp = 3000.0f * dt, fx = SDL_sinf(cam.yaw * rad), fz = SDL_cosf(cam.yaw * rad);
             if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) { cam.x += fx * sp; cam.z += fz * sp; }
@@ -1326,12 +1456,11 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 combat_shots_tick(&shots, &cw);
                 /* the ordinance view's missile (0x100bb425: the player's last shot of kind 0x3e, 0x41 or 0x3f) */
                 {
-                    static unsigned seen = 0;
                     for (int q = 0; q < COMBAT_MAX_SHOTS; q++) {
                         const combat_shot *ms = &shots.shot[q];
                         int kd = ms->active ? gear_weapon_stat[ms->type].kind : 0;
-                        if (ms->active && ms->owner == pi && (kd == 0x3e || kd == 0x41 || kd == 0x3f) && ms->serial > seen) {
-                            seen = ms->serial;
+                        if (ms->active && ms->owner == pi && (kd == 0x3e || kd == 0x41 || kd == 0x3f) && ms->serial > last_missile_serial) {
+                            last_missile_serial = ms->serial;
                             if (vw.view != VIEW_ORDINANCE) vw.missile = q;
                         }
                     }
@@ -1391,13 +1520,11 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                  * bouncing shells) the smoke trail when the weapon's +0x86 has 0x40, else the missile's; 0x3f both;
                  * 0x40, 0x41 (and 0x46..0x48 for the others) the smoke; 0x45 the missile's), the beams' points
                  * (0x100baf31 / 0x10018a9c), then the update (0x10079dfa) */
-                static float trail_at[COMBAT_MAX_SHOTS][3];
-                static unsigned trail_serial[COMBAT_MAX_SHOTS], beam_serial[COMBAT_MAX_SHOTS];
                 part_clock = sim_ticks;
                 part_view pv;
                 memset(&pv, 0, sizeof pv);
                 pv.cam = cam;
-                pv.w = rt.w; pv.h = rt.h;
+                pv.w = video.hud_width; pv.h = SIM_HEIGHT;
                 pv.far = world_far(w);
                 pv.camdist = stand * 5.0f * 4.0f;   /* 0x101316dc = the gear's +0x53c x 5 (0x100eb74c) x 4 */
                 pv.outside = free_cam;
@@ -1522,8 +1649,6 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             /* shots in flight: projectiles as their kind's model (world_set_shots: turned as fired, a guided one
              * along its motion each tick); the beams and the trails are the particle engine's (particles_draw) */
             static world_shot ws[COMBAT_MAX_SHOTS];
-            static float shot_m[COMBAT_MAX_SHOTS][9];
-            static int shot_age[COMBAT_MAX_SHOTS], shot_was[COMBAT_MAX_SHOTS];
             int nw = 0;
             for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
                 const combat_shot *p = &shots.shot[i];
@@ -1561,14 +1686,14 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 int vd = mm->view_distance;
                 mm->view_distance = (int)((float)radar_range(&rdr) / 2.5f);
                 world_set_nofog(1);
-                world_draw(w, &rt, &mc);
+                world_draw(w, rt, &mc);
                 world_set_nofog(0);
                 mm->view_distance = vd;
                 map_cam = mc;
             } else {
-                world_draw(w, &rt, &cam);
-                units_set_view(&us, &cam, rt.w, rt.h, world_far(w));
-                if (parts) particles_draw(parts, &rt, &cam, world_palette(w), sw ? NULL : part_texture, w);
+                world_draw(w, rt, &cam);
+                units_set_view(&us, &cam, video.hud_width, SIM_HEIGHT, world_far(w));
+                if (parts) particles_draw(parts, rt, &cam, world_palette(w), sw ? NULL : part_texture, w);
                 /* the target display (window 11's draw 0x100ad8cb, with the HUD's windows: 0x10118e90 on, the gear
                  * running, 0x107f2398 == 2): a vehicle or a standing structure targeted is drawn again alone, flat
                  * (0x10026610 mode 4: the target vehicle's parts, flag 0x100 with a 0 nibble, colour 0x10; a
@@ -1583,11 +1708,16 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                     } else if (stgt >= 0 && stgt < sts.n && !sts.s[stgt].dead && sts.s[stgt].inst >= 0) {
                         ids[n] = sts.s[stgt].inst; col[n++] = 0x17;
                     }
-                    if (n) world_draw_flat(w, &rt, &cam, ids, col, n);
+                    if (n) world_draw_flat(w, rt, &cam, ids, col, n);
                 }
             }
         }
-        if (show_hud && hd) {
+        uint32_t *pixels = rt->color;
+        if (video.resolved) {
+            raster_resolve_4x(rt, video.resolved);
+            pixels = video.resolved;
+        }
+        if (hd && (show_hud || menu < 0)) {
             static hud_state hs;
             const mission *msn = world_mission(w);
             hud_state_simple(&hs, free_cam ? cam.yaw : pg.heading, 0);
@@ -1595,7 +1725,8 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             hs.kph = (float)abs(sim_gear_kph(&pg));
             hs.backward = pg.speed < 0;
             hs.throttle = throttle;
-            hs.frame = frame++;
+            hs.frame = frame;
+            hs.hud_original = (*display & DISPLAY_ORIGINAL_HUD) != 0;
             hs.armor = pcp->armor; hs.internal = pcp->internal; hs.ztotal = pcp->ztotal;
             hs.selected = pcp->sel;
             for (int i = 0; i < GEAR_MAX_WEAPONS; i++) {
@@ -1607,7 +1738,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             /* the message box: the player's group's first shown, open, mandatory objective (0x100b1c8f); its label by
              * the objective's order byte: 1 "Primary: ", 8 "Return: ", else "Secondary: " */
             if (has_mtbl)
-                for (int k = 0; k < msn->mtbl[0].nobj && k < 64; k++) {
+                for (int k = 0; k < msn->mtbl[0].nobj; k++) {
                     const mission_objective *ob = &msn->mtbl[0].obj[k];
                     int stt = obj.st[0][k].state;
                     if (!obj.st[0][k].visible || stt == OBJ_DONE || stt == OBJ_FAILED || !ob->must) continue;
@@ -1646,7 +1777,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             if (show_obj && has_mtbl && !menu) {
                 hs.objlist = 1;
                 hs.nobjl = 0;
-                for (int k = 0; k < msn->mtbl[0].nobj && k < 64; k++) {
+                for (int k = 0; k < msn->mtbl[0].nobj && hs.nobjl < HUD_MAX_OBJECTIVES; k++) {
                     const mission_objective *ob = &msn->mtbl[0].obj[k];
                     unsigned ty = objectives_type(&obj, 0, k);
                     if (!obj.st[0][k].visible || (ty >= 0x8000 && ty <= 0x8002)) continue;
@@ -1675,7 +1806,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             }
             /* the reticle at the aim point (0x10055de4), its shape by the selected weapon (0x1005413c) */
             float sx = 0, sy = 0;
-            hs.ret_on = !free_cam && world_project(&cam, 640, 480, aim_pt[0], aim_pt[1], aim_pt[2], &sx, &sy);
+            hs.ret_on = !free_cam && world_project(&cam, video.hud_width, SIM_HEIGHT, aim_pt[0], aim_pt[1], aim_pt[2], &sx, &sy);
             hs.ret_x = sx; hs.ret_y = sy;
             if (tgt >= 0 && (tgt >= us.n || us.u[tgt].cb.dead)) tgt = -1;
             {
@@ -1703,6 +1834,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 }
             }
             /* the target: a structure (0x400 | k) at its object */
+            float focal = world_focal(&cam, SIM_HEIGHT);
             if (stgt >= 0 && !target_ok_s(&us, pi, stgt, -1)) stgt = -1;
             if (stgt >= 0) {
                 float x, y, z, sn2, cs2;
@@ -1713,11 +1845,11 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 hs.tgt_side = sd == us.u[pi].side ? 0 : sd >= 2 ? 2 : 1;
                 hs.tgt_bearing = bearing(pg.x, pg.z, x, z, pg.heading);
                 float cx, cy;
-                hs.tgt_in_view = world_project(&cam, 640, 480, x, y, z, &cx, &cy);
+                hs.tgt_in_view = world_project(&cam, video.hud_width, SIM_HEIGHT, x, y, z, &cx, &cy);
                 hs.tgt_x = cx; hs.tgt_y = cy;
                 float r = world_object_radius(w, sts.s[stgt].inst, NULL);
                 float dx = x - cam.x, dz = z - cam.z, depth = SDL_sqrtf(dx * dx + dz * dz);
-                hs.tgt_size = depth > 1 ? 320.0f * r / depth : 12.0f;
+                hs.tgt_size = depth > 1 ? focal * r / depth : 12.0f;
                 if (hs.tgt_size < 12.0f) hs.tgt_size = 12.0f;
             }
             if (tgt >= 0) {
@@ -1726,11 +1858,11 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 hs.tgt_side = t->side == us.u[pi].side ? 0 : t->side >= 2 ? 2 : 1;
                 hs.tgt_bearing = bearing(pg.x, pg.z, t->s.x, t->s.z, pg.heading);
                 float cx, cy;
-                hs.tgt_in_view = world_project(&cam, 640, 480, t->s.x, t->s.y, t->s.z, &cx, &cy);
+                hs.tgt_in_view = world_project(&cam, video.hud_width, SIM_HEIGHT, t->s.x, t->s.y, t->s.z, &cx, &cy);
                 hs.tgt_x = cx; hs.tgt_y = cy;
                 /* the box's half size: the view's focal length x the target's standing height / its depth */
                 float dx = t->s.x - cam.x, dz = t->s.z - cam.z, depth = SDL_sqrtf(dx * dx + dz * dz);
-                hs.tgt_size = depth > 1 ? 320.0f * t->s.stand / depth : 12.0f;
+                hs.tgt_size = depth > 1 ? focal * t->s.stand / depth : 12.0f;
                 if (hs.tgt_size < 12.0f) hs.tgt_size = 12.0f;
             }
             /* the nav */
@@ -1745,7 +1877,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                 float dx = v->x - pg.x, dz = v->z - pg.z;
                 hs.nav_range = SDL_sqrtf(dx * dx + dz * dz) / 100.0f;   /* 100 units a metre (0x10101204) */
                 float nx, ny;
-                hs.nav_in_view = world_project(&cam, 640, 480, v->x, gy, v->z, &nx, &ny);
+                hs.nav_in_view = world_project(&cam, video.hud_width, SIM_HEIGHT, v->x, gy, v->z, &nx, &ny);
                 hs.nav_x = nx; hs.nav_y = ny;
             }
             /* the radar's contacts, turned into the gear's frame (0x10088037): the player's group's shown navs
@@ -1803,7 +1935,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
             /* the radar's mode and range, the HUD's state (src/radar.h); on the map the contacts at their projections */
             hs.radar_mode = rdr.mode;
             hs.radar_range = (float)radar_range(&rdr);
-            hs.hud_off = rdr.hud == 0;
+            hs.hud_off = !show_hud || rdr.hud == 0;
             hs.warn = rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
             if (rdr.mode == 4) {
                 float hr = pg.heading * rad, c = SDL_cosf(hr), sn = SDL_sinf(hr);
@@ -1811,39 +1943,35 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
                     float x = hs.contact[i].x, z = hs.contact[i].z, dx = x * c + z * sn, dz = -x * sn + z * c, px, py;
                     int found;
                     float gy = world_ground_height(w, pg.x + dx, pg.z + dz, &found);
-                    if (!world_project(&map_cam, 640, 480, pg.x + dx, gy, pg.z + dz, &px, &py)) px = py = -1000;
+                    if (!world_project(&map_cam, video.hud_width, SIM_HEIGHT, pg.x + dx, gy, pg.z + dz, &px, &py)) px = py = -1000;
                     hs.contact[i].x = px; hs.contact[i].z = py;
                 }
             }
-            hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs);
+            hud_draw(hd, pixels, video.width, video.height, world_palette(w), &hs);
         }
         /* HG_SHOT=<file.ppm>:<frame> writes that frame (a test aid) */
-        if (getenv("HG_SHOT")) {
-            char sp[512]; int at = 0;
-            const char *c = strrchr(getenv("HG_SHOT"), ':');
-            if (c) { snprintf(sp, sizeof sp, "%.*s", (int)(c - getenv("HG_SHOT")), getenv("HG_SHOT")); at = atoi(c + 1); }
-            if (c && frame == at + 1) {
-                FILE *o = fopen(sp, "wb");
-                if (o) {
-                    fprintf(o, "P6 %d %d 255\n", rt.w, rt.h);
-                    for (int i = 0; i < rt.w * rt.h; i++) { uint32_t q = rt.color[i]; fputc(q >> 16 & 255, o); fputc(q >> 8 & 255, o); fputc(q & 255, o); }
-                    fclose(o);
-                }
-            }
+        const char *shot = getenv("HG_SHOT");
+        const char *separator = shot ? strrchr(shot, ':') : NULL;
+        if (separator && frame == atoi(separator + 1)) {
+            char path[512];
+            snprintf(path, sizeof path, "%.*s", (int)(separator - shot), shot);
+            write_ppm(path, pixels, video.width, video.height);
         }
+        frame++;
         if (sw) {
             /* the palette through the brightness's gamma row (0x1003cd04, the 8-bit renderer's palette set) */
-            for (int i = 0; i < rt.w * rt.h; i++) {
-                uint32_t c = rt.color[i], o = c & 0xff000000u;
+            for (int i = 0; i < video.width * video.height; i++) {
+                uint32_t c = pixels[i], o = c & 0xff000000u;
                 for (int sh = 0; sh < 24; sh += 8) {
                     unsigned g = gamma6[((c >> sh) & 255) >> 2];
                     o |= (uint32_t)((g << 2) | (g >> 4)) << sh;
                 }
-                rt.color[i] = o;
+                pixels[i] = o;
             }
         }
-        SDL_UpdateTexture(tx, NULL, rt.color, rt.w * 4);
-        SDL_RenderTexture(ren, tx, NULL, NULL);
+        SDL_UpdateTexture(video.texture, NULL, pixels, video.width * 4);
+        SDL_RenderClear(ren);
+        SDL_RenderTexture(ren, video.texture, NULL, NULL);
         SDL_RenderPresent(ren);
     }
     /* the objectives for the debriefing (0x1006977c: the player's group's shown ones, done and order byte) */
@@ -1851,7 +1979,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
     stat_result.kills = stat.kills;
     stat_result.crit_zones = pcp->crit_zones;
     stat_result.valid = 1;
-    for (int k = 0; has_mtbl && k < world_mission(w)->mtbl[0].nobj && k < 64 && stat_result.n < DEBRIEF_MAX; k++) {
+    for (int k = 0; has_mtbl && k < world_mission(w)->mtbl[0].nobj && stat_result.n < DEBRIEF_MAX; k++) {
         const mission_objective *ob = &world_mission(w)->mtbl[0].obj[k];
         if (!obj.st[0][k].visible) continue;
         debrief_obj *d = &stat_result.o[stat_result.n++];
@@ -1861,7 +1989,7 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
     }
     stat_objectives[0] = 0;
     if (has_mtbl)
-        for (int k = 0; k < world_mission(w)->mtbl[0].nobj && k < 64; k++) {
+        for (int k = 0; k < world_mission(w)->mtbl[0].nobj; k++) {
             const mission_objective *ob = &world_mission(w)->mtbl[0].obj[k];
             unsigned ty = objectives_type(&obj, 0, k);
             if (!obj.st[0][k].visible || !ob->order || !ob->text[0] || (ty >= 0x8000 && ty <= 0x8002)) continue;
@@ -1882,58 +2010,52 @@ static int run_mission(SDL_Renderer *ren, SDL_Texture *tx, hg_archive *a, const 
         mp_close(mpg);
         mpg = NULL;
     }
+release_mission:
+    if (mpg) {
+        mp_close(mpg);
+        mpg = NULL;
+    }
     audio_music_stop();
     audio_stop(vo.voice);
     vo.voice = 0;
     wave_free(&vo.wave);
     sfx_free();
     ob_radio = NULL;
-    raster_free(&rt);
+    sim_frame_free(&video);
+    SDL_SetRenderLogicalPresentation(ren, SIM_WIDTH, SIM_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    display_confine_pointer(SDL_GetRenderWindow(ren));
     particles_free(parts);
     parts = NULL;
     hud_free(hd);
+    objectives_free(&obj);
     world_free(w);
     cover_world = NULL;
+    tgt_w = NULL;
+    tgt_msn = NULL;
+    tgt_sts = NULL;
+    fx_battle = NULL;
+    g_sim_ticks = NULL;
     if (sc_dirty) audio_cfg_save(game, &sc);   /* 0x100397ec at the sim's end */
-    return quit || fled ? -1 : result;
-}
-
-/* Alt+Enter: borderless full screen (SDL3's desktop-mode fullscreen, no border or title bar) <-> a window; the cursor
- * stays the system's (the shell's screens use it) */
-/* in full screen the pointer is kept on the 4:3 picture, not in the side bars (the shell's screens read it there) */
-static void confine_pointer(SDL_Window *win)
-{
-    SDL_Renderer *ren = SDL_GetRenderer(win);
-    int ww, wh, pw, ph;
-    SDL_FRect r;
-    if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) || !ren || !SDL_GetRenderLogicalPresentationRect(ren, &r) ||
-        !SDL_GetWindowSize(win, &ww, &wh) || !SDL_GetCurrentRenderOutputSize(ren, &pw, &ph) || pw <= 0 || ph <= 0) {
-        SDL_SetWindowMouseRect(win, NULL);
-        return;
-    }
-    float sx = (float)ww / (float)pw, sy = (float)wh / (float)ph;   /* output pixels -> window points (Retina) */
-    SDL_Rect m = {(int)(r.x * sx + 0.5f), (int)(r.y * sy + 0.5f), (int)(r.w * sx), (int)(r.h * sy)};
-    SDL_SetWindowMouseRect(win, &m);
-}
-
-static bool SDLCALL fullscreen_toggle(void *ud, SDL_Event *e)
-{
-    SDL_Window *win = ud;
-    if (e->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e->type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN ||
-        e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
-        confine_pointer(win);
-    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && (e->key.key == SDLK_RETURN || e->key.key == SDLK_KP_ENTER) &&
-        (e->key.mod & SDL_KMOD_ALT)) {
-        int fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
-        SDL_SetWindowFullscreenMode(win, NULL);
-        SDL_SetWindowFullscreen(win, !fs);
-    }
-    return true;
+    return mission_error ? MISSION_ERROR : quit || fled ? MISSION_EXIT : result;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: heavygear <game folder>\n"); return 2; }
+    if (argc < 2 || (argc == 2 && !strcmp(argv[1], "--help"))) {
+        fprintf(argc < 2 ? stderr : stdout,
+                "usage: heavygear <game folder> [-w] [--aspect=auto|4:3] [--hud=wide|original] [--aa=0|4] [--vsync=0|1] [--resolution=480|720|960]\n");
+        return argc < 2 ? 2 : 0;
+    }
+    unsigned display = display_load(argv[1]);
+    int windowed = getenv("HG_WINDOWED") && strcmp(getenv("HG_WINDOWED"), "0");
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "-w") || !strcmp(argv[i], "--windowed")) {
+            windowed = 1;
+        } else if (strncmp(argv[i], "--", 2) || display_option(&display, argv[i] + 2)) {
+            fprintf(stderr, "Unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
     char err[256];
     hg_archive *a = hga_open(argv[1], err, sizeof err);
     if (!a) { fprintf(stderr, "%s\n", err); return 1; }
@@ -1944,12 +2066,29 @@ int main(int argc, char **argv)
         if (hga_set_patch_fallback(a, p)) hga_set_patch_fallback(a, "gamedata/patch12/Patch");
     }
     const char *script = getenv("HG_SCRIPT");
+    const char *mission_override = getenv("HG_MISSION");
+    front *fe = NULL;
+    SDL_Window *win = NULL;
+    SDL_Renderer *ren = NULL;
+    SDL_Texture *tx = NULL;
+    int exit_code = 0;
     if (!script) {
-        if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            fprintf(stderr, "SDL: %s\n", SDL_GetError());
+            hga_close(a);
+            return 1;
+        }
         if (audio_open()) fprintf(stderr, "no sound: %s\n", SDL_GetError());
     }
-    front *fe = front_open(a, argv[1]);
-    static uint32_t frame[640 * 480];
+    if (script || !mission_override) {
+        fe = front_open(a, argv[1]);
+        if (!fe) {
+            fprintf(stderr, "Could not initialize the front end.\n");
+            exit_code = 1;
+            goto done;
+        }
+    }
+    static uint32_t frame[SIM_WIDTH * SIM_HEIGHT];
     if (script) {
         char buf[4096];
         snprintf(buf, sizeof buf, "%s", script);
@@ -1986,34 +2125,36 @@ int main(int argc, char **argv)
             if (r == FRONT_QUIT) printf("quit\n");
             printf("%s: %s\n", step, front_screen(fe));
         }
-        front_close(fe);
-        return 0;
+        goto done;
     }
-    /* borderless full screen on the desktop's mode by default (the picture letterboxed to 4:3); `-w` / --windowed or
-     * HG_WINDOWED=1 starts in a window; Alt+Enter switches at any time */
-    int windowed = getenv("HG_WINDOWED") && strcmp(getenv("HG_WINDOWED"), "0");
-    for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "-w") || !strcmp(argv[i], "--windowed")) windowed = 1;
-    SDL_Window *win;
-    SDL_Renderer *ren;
-    if (!SDL_CreateWindowAndRenderer("Heavy Gear", 1280, 960, SDL_WINDOW_RESIZABLE | (windowed ? 0 : SDL_WINDOW_FULLSCREEN),
-                                     &win, &ren)) return 1;
-    SDL_AddEventWatch(fullscreen_toggle, win);
-    SDL_SetRenderLogicalPresentation(ren, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-    confine_pointer(win);
-    SDL_Texture *tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 480);
-    SDL_SetTextureScaleMode(tx, SDL_SCALEMODE_NEAREST);
-    SDL_StartTextInput(win);
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (!windowed) flags |= SDL_WINDOW_FULLSCREEN;
+    if (!SDL_CreateWindowAndRenderer("Heavy Gear", 1280, 960, flags, &win, &ren)) {
+        fprintf(stderr, "Could not create the game window: %s\n", SDL_GetError());
+        exit_code = 1;
+        goto done;
+    }
+    if ((display & DISPLAY_VSYNC) && !SDL_SetRenderVSync(ren, 1)) {
+        fprintf(stderr, "Could not enable VSync: %s\n", SDL_GetError());
+        display &= ~DISPLAY_VSYNC;
+    }
+    SDL_SetRenderLogicalPresentation(ren, SIM_WIDTH, SIM_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    display_confine_pointer(win);
     /* HG_MOVIE=<name> (e.g. ZL_CUT01) plays that cutscene first, for testing */
-    if (getenv("HG_MOVIE")) printf("movie %s: %d\n", getenv("HG_MOVIE"), movie_play(ren, argv[1], getenv("HG_MOVIE")));
+    const char *movie_override = getenv("HG_MOVIE");
+    if (movie_override) {
+        int ret = movie_play(ren, argv[1], movie_override);
+        printf("movie %s: %d\n", movie_override, ret);
+        if (ret == 1) goto done;
+    }
     /* HG_MISSION=<scene record> (e.g. m01_scn1) goes straight into that mission, for testing */
-    if (getenv("HG_MISSION")) {
+    if (mission_override) {
         /* the wingmen the mission's BRF (mXX_brf1) offers, every pilot alive */
         squad sq;
         int alive[10] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, mask = 0;
         {
             char bn[16];
-            const char *sc = getenv("HG_MISSION");
-            snprintf(bn, sizeof bn, "%.3s_brf1", sc);
+            snprintf(bn, sizeof bn, "%.3s_brf1", mission_override);
             size_t bl;
             uint8_t *bd = hga_load(a, bn, "BRF", &bl, NULL);
             static hg_brf hb;
@@ -2035,7 +2176,7 @@ int main(int argc, char **argv)
                 if (c) { *c = 0; port = atoi(c + 1); }
                 netg = net_join(h, port, nm, nerr, sizeof nerr);
             }
-            if (!netg) { fprintf(stderr, "net: %s\n", nerr); return 1; }
+            if (!netg) { fprintf(stderr, "net: %s\n", nerr); exit_code = 1; goto done; }
             int want = getenv("HG_NET_PLAYERS") ? atoi(getenv("HG_NET_PLAYERS")) : 2;
             Uint64 t0 = SDL_GetTicks();
             while (!net_started(netg) && SDL_GetTicks() - t0 < 60000) {
@@ -2043,21 +2184,25 @@ int main(int argc, char **argv)
                 if (net_is_host(netg) && net_players(netg, NULL) >= want) net_start(netg);
                 SDL_Delay(10);
             }
-            if (net_started(netg) <= 0) { fprintf(stderr, "net: no session\n"); net_close(netg); return 1; }
+            if (net_started(netg) <= 0) { fprintf(stderr, "net: no session\n"); exit_code = 1; goto done; }
             fprintf(stderr, "net: player %d of %d\n", net_me(netg), net_players(netg, NULL));
         }
-        int res = run_mission(ren, tx, a, argv[1], getenv("HG_MISSION"), netg ? NULL : &sq, getenv("HG_GEAR"));
-        if (netg) net_close(netg);
-        front_close(fe);
-        audio_close();
-        SDL_Quit();
-        (void)res;
-        return 0;
+        int res = run_mission(ren, &display, a, argv[1], mission_override, netg ? NULL : &sq, getenv("HG_GEAR"));
+        exit_code = res == MISSION_ERROR ? 1 : 0;
+        goto done;
     }
+    tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, SIM_WIDTH, SIM_HEIGHT);
+    if (!tx || !SDL_SetTextureScaleMode(tx, SDL_SCALEMODE_NEAREST)) {
+        fprintf(stderr, "Could not create the front end framebuffer: %s\n", SDL_GetError());
+        exit_code = 1;
+        goto done;
+    }
+    SDL_StartTextInput(win);
     int down = 0;
     for (int run = 1; run;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (display_handle_event(win, &e)) continue;
             if (e.type == SDL_EVENT_QUIT) run = 0;
             if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 SDL_ConvertEventToRenderCoordinates(ren, &e);
@@ -2097,10 +2242,12 @@ int main(int argc, char **argv)
             front_sound_pause(fe);
             net *fn = front_net(fe);   /* a multiplayer game (src/mpscreens.h): the sim takes the session over */
             if (fn) netg = fn;
-            int res = run_mission(ren, tx, a, argv[1], scn, fn ? NULL : front_squad(fe), front_player_gear(fe));
+            int res = run_mission(ren, &display, a, argv[1], scn, fn ? NULL : front_squad(fe), front_player_gear(fe));
             SDL_StartTextInput(win);
-            if (fn) { netg = NULL; front_mp_over(fe, mp_results); }
-            else if (res < 0) run = 0;
+            if (fn) netg = NULL;   /* the front end still owns the LAN session */
+            if (res == MISSION_ERROR) { exit_code = 1; break; }
+            if (fn) front_mp_over(fe, mp_results);
+            else if (res == MISSION_EXIT) run = 0;
             else {
                 front_squad_lost(fe, stat_slot_lost[1], stat_slot_lost[2]);
                 front_mission_result(fe, &stat_result);
@@ -2119,8 +2266,16 @@ int main(int argc, char **argv)
         SDL_RenderPresent(ren);
         SDL_Delay(10);
     }
+done:
+    if (netg) net_close(netg);
     front_close(fe);
-    audio_close();
-    SDL_Quit();
-    return 0;
+    if (!script) {
+        if (tx) SDL_DestroyTexture(tx);
+        if (ren) SDL_DestroyRenderer(ren);
+        if (win) SDL_DestroyWindow(win);
+        audio_close();
+        SDL_Quit();
+    }
+    hga_close(a);
+    return exit_code;
 }

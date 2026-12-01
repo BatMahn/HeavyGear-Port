@@ -63,7 +63,7 @@ void mps_close(mps *m)
 static void chat_add(mps *m, const char *line)
 {
     if (m->nchat == 8) { memmove(m->chat[0], m->chat[1], sizeof m->chat[0] * 7); m->nchat = 7; }
-    snprintf(m->chat[m->nchat++], sizeof m->chat[0], "%s", line);
+    snprintf(m->chat[m->nchat++], sizeof m->chat[0], "%.*s", (int)sizeof m->chat[0] - 1, line);
 }
 
 static const char *type_name(int t)

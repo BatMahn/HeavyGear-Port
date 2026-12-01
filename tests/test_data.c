@@ -9,7 +9,10 @@
 #include "../src/gear.h"
 #include "../src/gearmodel.h"
 #include "../src/mission.h"
+#include "../src/fsutil.h"
+#include "../src/pcx.h"
 #include "../src/shp.h"
+#include "../src/smk.h"
 #include "../src/hgprj.h"
 #include "../src/tex.h"
 #include "../src/wtb.h"
@@ -19,12 +22,107 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int check_wtb_fields(void)
+{
+    enum { VERTICES = 0x20, POLYGON = VERTICES + 3 * 44, BYTES = POLYGON + 0x38 };
+    uint8_t raw[BYTES + 3] = {0};
+    static const uint8_t qnan64[] = {0, 0, 0, 0, 0, 0, 0xf8, 0x7f};
+    static const uint8_t qnan32[] = {0, 0, 0xc0, 0x7f};
+    static const uint8_t one32[] = {0, 0, 0x80, 0x3f};
+    memcpy(raw, "WTBO", 4);
+    raw[0x18] = 3;
+    raw[0x1a] = 1;
+    memcpy(raw + VERTICES + 12, qnan64, sizeof qnan64);
+    memcpy(raw + VERTICES + 36, qnan32, sizeof qnan32);
+    memcpy(raw + VERTICES + 44, one32, sizeof one32);
+    memcpy(raw + POLYGON + 0x26, qnan64, sizeof qnan64);
+    raw[POLYGON + 0x2e] = 3;
+    raw[POLYGON + 0x32] = 1;
+    raw[POLYGON + 0x34] = 2;
+
+    wtb_model model;
+    if (wtb_parse(raw, BYTES, &model)) return -1;
+    const wtb_object *object = &model.obj[0];
+    int valid = model.count == 1 && !object->legacy &&
+                object->v[0].nx == 0.0f && object->v[0].u == 0.0f &&
+                object->v[1].x == 1.0f && object->p[0].nz == 0.0f;
+    wtb_free(&model);
+    if (!valid) return -1;
+    for (size_t extra = 1; extra <= 3; extra++) {
+        if (!wtb_parse(raw, BYTES + extra, &model)) {
+            wtb_free(&model);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int check_empty_shape(void)
+{
+    uint8_t raw[40] = {'1', '.', '1', '0', 1, 0, 0, 0, 16};
+    static const uint8_t max_i32[] = {0xff, 0xff, 0xff, 0x7f};
+    static const uint8_t min_plus_one[] = {1, 0, 0, 0x80};
+    memcpy(raw + 24, max_i32, sizeof max_i32);
+    memcpy(raw + 32, min_plus_one, sizeof min_plus_one);
+    hg_shape shape;
+    if (shp_parse(raw, sizeof raw, 0, &shape)) return 0;
+    shp_free(&shape);
+    return -1;
+}
+
+static int check_rgb_pcx(void)
+{
+    uint8_t data[128 + 9] = {0x0a, 5, 1, 8, 0, 0, 0, 0, 2};
+    static const uint8_t row[] = {0xc3, 0xe8, 0, 20, 21, 22, 0, 0xc4, 30};
+    static const uint8_t rgb[][3] = {{232, 20, 30}, {232, 21, 30}, {232, 22, 30}};
+    data[65] = 3;
+    data[66] = 4;
+    memcpy(data + 128, row, sizeof row);
+    hg_pcx p;
+    if (pcx_parse(data, sizeof data, &p)) return -1;
+    int ok = p.w == 3 && p.h == 1 && p.rgb && !p.px && !memcmp(p.rgb, rgb, sizeof rgb);
+    pcx_free(&p);
+    if (!pcx_parse(data, sizeof data - 1, &p)) {
+        pcx_free(&p);
+        return -1;
+    }
+    return ok ? 0 : -1;
+}
+
+static int check_hub_animations(const char *gamedir)
+{
+    static const char *names[] = {"B02GBSMK.SMK", "B02TOSMK.SMK", "B09GWSMK.SMK", "B15WDSMK.SMK"};
+    char dir[1200], path[1300];
+    if (fs_find_ci(gamedir, "SMK", dir, sizeof dir)) return 0;
+    int bad = 0, tested = 0;
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        if (fs_find_ci(dir, names[i], path, sizeof path)) continue;
+        tested++;
+        size_t len = 0;
+        uint8_t *data = fs_read_all(path, &len);
+        smk *s = smk_open(data, len);
+        int decoded = 0;
+        if (s) while (decoded < smk_frames(s) && !smk_frame(s, decoded)) decoded++;
+        if (!s || decoded != smk_frames(s) || smk_frame(s, 0)) {
+            fprintf(stderr, "test_data: %s failed at frame %d\n", names[i], decoded);
+            bad++;
+        }
+        smk_free(s);
+    }
+    if (tested) printf("hub animations: %d of %d decoded and rewound\n", tested - bad, tested);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
+    if (check_wtb_fields()) { fprintf(stderr, "test_data: WTB field handling failed\n"); return 1; }
+    if (check_empty_shape()) { fprintf(stderr, "test_data: an empty SHP was accepted\n"); return 1; }
+    if (check_rgb_pcx()) { fprintf(stderr, "test_data: RGB PCX decoding failed\n"); return 1; }
     if (argc < 2) { printf("test_data: no game folder given - skipped\n"); return 0; }
     char err[256];
     hg_archive *a = hga_open(argv[1], err, sizeof err);
-    if (!a) { printf("test_data: %s - skipped\n", err); return 0; }
+    if (!a) { fprintf(stderr, "test_data: %s\n", err); return 1; }
+    int animation_bad = check_hub_animations(argv[1]);
     int wtb_ok = 0, wtb_legacy = 0, wtb_bad = 0, tex_ok = 0, tex_bad = 0, xel_ok = 0, xel_bad = 0;
     int shp_ok = 0, shp_empty = 0, fnt_ok = 0, fnt_bad = 0;
     for (int i = 0; i < hga_count(a); i++) {
@@ -250,5 +348,5 @@ int main(int argc, char **argv)
         }
     }
     hga_close(a);
-    return pose_bad || wtb_bad || tex_bad || xel_bad || start_bad || fnt_bad || gear_bad || brf_bad;
+    return pose_bad || wtb_bad || tex_bad || xel_bad || start_bad || fnt_bad || gear_bad || brf_bad || animation_bad;
 }

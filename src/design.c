@@ -809,9 +809,9 @@ void design_save_name(const char *dir, const char *current, const char *name, ch
         else snprintf(out, n, "%s.GDF", current);
         return;
     }
-    for (int k = 0; k < 100000; k++) {
-        char num[8], base[16];
-        snprintf(num, sizeof num, "%d", k);
+    for (unsigned k = 0; k < 100000; k++) {
+        char num[16], base[16];
+        snprintf(num, sizeof num, "%u", k);
         int room = 8 - (int)strlen(num), m = 0;
         for (; name && name[m] && m < room; m++) base[m] = name[m];
         for (; m < room; m++) base[m] = '_';
@@ -826,9 +826,7 @@ int design_write(const design *g, const char *dir, const char *file)
 {
     if (!g->gdf) return -1;
     char path[1100];
+    if (strlen(dir) + strlen(file) + 2 > sizeof path) return -1;
     if (fs_find_ci(dir, file, path, sizeof path)) fs_join(path, sizeof path, dir, file);
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-    int ok = fwrite(g->gdf, 1, g->len, f) == g->len;
-    return fclose(f) == 0 && ok ? 0 : -1;
+    return fs_write_atomic(path, g->gdf, g->len);
 }

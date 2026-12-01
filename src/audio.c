@@ -38,7 +38,7 @@ int wave_parse(const uint8_t *d, size_t len, hg_wave *w)
             w->pcm = malloc((size_t)(w->frames ? w->frames : 1) * ch * sizeof *w->pcm);
             if (!w->pcm) return -1;
             for (int i = 0; i < w->frames * ch; i++)
-                w->pcm[i] = bits == 8 ? (int16_t)((c[i] - 128) << 8) : (int16_t)rd16(c + 2 * i);
+                w->pcm[i] = bits == 8 ? (int16_t)((c[i] - 128) * 256) : (int16_t)rd16(c + 2 * i);
             return 0;
         }
         o += 8 + n + (n & 1);
@@ -82,7 +82,7 @@ typedef struct {
 static struct {
     SDL_AudioStream *st;
     SDL_Mutex       *mx;
-    struct { const hg_wave *w; double pos, step; float vol, gl, gr; long wait; int loop, id; } v[VOICES];
+    struct { const hg_wave *w; double pos, step; float vol, gl, gr; int64_t wait; int loop, id; } v[VOICES];
     int              next_id;
     music_src        mus;
     int              mus_on;
@@ -168,13 +168,12 @@ static void SDLCALL feed(void *ud, SDL_AudioStream *st, int need, int total)
             A.v[k].wait = 0;
         }
         for (int i = i0; i < frames; i++) {
-            int p = (int)A.v[k].pos;
-            if (p >= w->frames) {
-                if (!A.v[k].loop || !w->frames) { A.v[k].w = NULL; break; }
-                A.v[k].pos -= w->frames;
-                p = (int)A.v[k].pos;
+            if (A.v[k].pos >= w->frames) {
+                if (!A.v[k].loop) { A.v[k].w = NULL; break; }
+                A.v[k].pos = fmod(A.v[k].pos, w->frames);
             }
-            float l = w->pcm[p * w->channels] / 32768.0f, r = w->channels == 2 ? w->pcm[p * 2 + 1] / 32768.0f : l;
+            size_t p = (size_t)A.v[k].pos * w->channels;
+            float l = w->pcm[p] / 32768.0f, r = w->channels == 2 ? w->pcm[p + 1] / 32768.0f : l;
             mix[2 * i] += l * g * A.v[k].gl;
             mix[2 * i + 1] += r * g * A.v[k].gr;
             A.v[k].pos += A.v[k].step;
@@ -182,7 +181,7 @@ static void SDLCALL feed(void *ud, SDL_AudioStream *st, int need, int total)
     }
     if (A.mus_on) {
         int got = mus_read(&A.mus, mus, frames);
-        if (got < frames && A.mus.frames <= 0) A.mus_on = 0;
+        if (got < frames) A.mus_on = 0;
         float mg = A.mus_vol * mus_gain(&A.mus);
         for (int i = 0; i < 2 * got; i++) mix[i] += mus[i] * mg;
     }
@@ -199,6 +198,7 @@ int audio_open(void)
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return -1;
     SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, RATE};
     A.mx = SDL_CreateMutex();
+    if (!A.mx) return -1;
     A.sfx_vol = A.mus_vol = 1.0f;
     A.lvl_fx = A.lvl_voice = A.lvl_mus = 0x10000;
     A.st = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, NULL);
@@ -209,10 +209,12 @@ int audio_open(void)
 
 void audio_close(void)
 {
+    audio_sfl_scan(NULL);
     if (!A.st) return;
     SDL_DestroyAudioStream(A.st);
     A.st = NULL;
     if (A.mus.f) fclose(A.mus.f);
+    free(A.mus.pcm);
     SDL_DestroyMutex(A.mx);
     memset(&A, 0, sizeof A);
 }
@@ -232,14 +234,21 @@ static void pan_gains(int pan, float *gl, float *gr)
 
 int audio_play_ex(const hg_wave *w, float vol, int pan, int delay_ms, int loop)
 {
-    int id = audio_play(w, vol, loop);
-    if (!id) return 0;
+    if (!A.st || !w || !w->pcm || w->frames <= 0 || w->rate <= 0 ||
+        (w->channels != 1 && w->channels != 2)) return 0;
+    float left, right;
+    pan_gains(pan, &left, &right);
     SDL_LockMutex(A.mx);
-    for (int k = 0; k < VOICES; k++)
-        if (A.v[k].w && A.v[k].id == id) {
-            pan_gains(pan, &A.v[k].gl, &A.v[k].gr);
-            A.v[k].wait = delay_ms > 0 ? (long)delay_ms * RATE / 1000 : 0;
-        }
+    int k = 0;
+    while (k < VOICES && A.v[k].w) k++;
+    int id = 0;
+    if (k < VOICES) {
+        id = ++A.next_id;
+        A.v[k].w = w; A.v[k].pos = 0; A.v[k].step = (double)w->rate / RATE; A.v[k].vol = vol; A.v[k].loop = loop;
+        A.v[k].gl = left; A.v[k].gr = right;
+        A.v[k].wait = delay_ms > 0 ? (int64_t)delay_ms * RATE / 1000 : 0;
+        A.v[k].id = id;
+    }
     SDL_UnlockMutex(A.mx);
     return id;
 }
@@ -255,19 +264,7 @@ void audio_adjust(int voice, float vol, int pan)
 
 int audio_play(const hg_wave *w, float vol, int loop)
 {
-    if (!A.st || !w || !w->pcm || !w->frames) return 0;
-    SDL_LockMutex(A.mx);
-    int k = 0;
-    while (k < VOICES && A.v[k].w) k++;
-    int id = 0;
-    if (k < VOICES) {
-        id = ++A.next_id;
-        A.v[k].w = w; A.v[k].pos = 0; A.v[k].step = (double)w->rate / RATE; A.v[k].vol = vol; A.v[k].loop = loop;
-        A.v[k].gl = A.v[k].gr = 1; A.v[k].wait = 0;
-        A.v[k].id = id;
-    }
-    SDL_UnlockMutex(A.mx);
-    return id;
+    return audio_play_ex(w, vol, 0, 0, loop);
 }
 
 void audio_stop_wave(const hg_wave *w)
@@ -333,15 +330,12 @@ int audio_cfg_save(const char *game_dir, const hg_sndcfg *c)
     char p[1200];
     if (!game_dir) return -1;
     if (fs_find_ci(game_dir, "hgsnd.cfg", p, sizeof p)) snprintf(p, sizeof p, "%s/hgsnd.cfg", game_dir);
-    FILE *f = fopen(p, "wb");
-    if (!f) return -1;
     uint8_t b[0x6c];
     for (int i = 0; i < 27; i++) {
         uint32_t v = (uint32_t)c->v[i];
         b[4 * i] = (uint8_t)v; b[4 * i + 1] = (uint8_t)(v >> 8); b[4 * i + 2] = (uint8_t)(v >> 16); b[4 * i + 3] = (uint8_t)(v >> 24);
     }
-    int ok = fwrite(b, 1, sizeof b, f) == sizeof b;
-    return fclose(f) || !ok ? -1 : 0;
+    return fs_write_atomic(p, b, sizeof b);
 }
 
 int audio_level_db(int vol, int level)

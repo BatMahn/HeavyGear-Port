@@ -915,6 +915,7 @@ front *front_open(hg_archive *a, const char *game_dir)
     if (!f) return NULL;
     f->a = a;
     f->sh = shell_open(a);
+    if (!f->sh) { free(f); return NULL; }
     /* the save, in whatever letter case the folder has it (a folder copied from Windows may say charinfo.hg1) */
     if (fs_find_ci(game_dir, "CHARINFO.HG1", f->path, sizeof f->path))
         snprintf(f->path, sizeof f->path, "%s/CHARINFO.HG1", game_dir);

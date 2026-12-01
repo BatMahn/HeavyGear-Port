@@ -1,6 +1,7 @@
 #include "movie.h"
 
 #include "audio.h"
+#include "display.h"
 #include "fsutil.h"
 
 #include <ctype.h>
@@ -308,8 +309,20 @@ static void to_rgb(const AVFrame *fr, uint32_t *out)
         }
 }
 
+static void movie_events(SDL_Window *win, int *stop, int *result)
+{
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (display_handle_event(win, &e)) continue;
+        if (e.type == SDL_EVENT_QUIT) { *stop = 1; *result = 1; }
+        if ((e.type == SDL_EVENT_KEY_DOWN && !(e.key.mod & SDL_KMOD_ALT)) ||
+            (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT)) *stop = 1;
+    }
+}
+
 int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
 {
+    SDL_Window *win = SDL_GetRenderWindow(ren);
     msrc src;
     if (!name || !name[0] || find(game_dir, name, &src)) return -1;
     hg_wave snd;
@@ -342,11 +355,7 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
                 /* shown at its time (the frame's pts on the stream's clock, from the start) */
                 double at = fr->pts != AV_NOPTS_VALUE ? (double)fr->pts * tb.num / tb.den : 0;
                 for (;;) {
-                    SDL_Event e;
-                    while (SDL_PollEvent(&e)) {
-                        if (e.type == SDL_EVENT_QUIT) { stop = 1; ret = 1; }
-                        if ((e.type == SDL_EVENT_KEY_DOWN && !(e.key.mod & SDL_KMOD_ALT)) || (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT)) stop = 1;   /* WM_KEYDOWN, WM_LBUTTONDOWN (0x10022dce) */
-                    }
+                    movie_events(win, &stop, &ret);
                     if (stop || (double)(SDL_GetTicks() - t0) / 1000.0 >= at) break;
                     SDL_Delay(2);
                 }
@@ -374,11 +383,7 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
     }
     /* the sound plays out unless skipped */
     while (!stop && voice && audio_playing(voice)) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_EVENT_QUIT) { stop = 1; ret = 1; }
-            if ((e.type == SDL_EVENT_KEY_DOWN && !(e.key.mod & SDL_KMOD_ALT)) || (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT)) stop = 1;   /* WM_KEYDOWN, WM_LBUTTONDOWN (0x10022dce) */
-        }
+        movie_events(win, &stop, &ret);
         SDL_Delay(10);
     }
     audio_stop(voice);

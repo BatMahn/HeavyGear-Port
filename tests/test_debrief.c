@@ -14,7 +14,7 @@ int main(void)
     c.type = 2;
     c.stat[10] = 1; c.stat[11] = 1; c.stat[12] = 1;
     debrief_in in = {4, {{"Destroy all enemies", 1, 1}, {"Destroy the base", 1, 1}, {"Defend your squad", 0, 2},
-                         {"Hidden helper", 1, 0}}, 3, 1, 1};
+                         {"Hidden helper", 1, 0}}, 3, 1, 1, 0};
     debrief_list l;
     /* the first win: bonus 100, the two done primaries 100 each, 3 kills over a best of 0: 150 */
     int xp = debrief_score(&c, 0, 2, &in, &l);

@@ -1,4 +1,4 @@
-/* pcx.h - 8-bit PCX (the shell's art): ZSoft header (128 bytes), RLE rows, then 0x0c and a 256 x RGB palette. */
+/* PCX shell art: RLE rows of palette indices or three RGB planes. */
 #ifndef HG_PCX_H
 #define HG_PCX_H
 #include <stddef.h>
@@ -7,6 +7,7 @@ typedef struct {
     int      w, h;
     int      bpl;           /* the file's bytes per line (w rounded up to even) */
     uint8_t *px;            /* w*h palette indices */
+    uint8_t (*rgb)[3];      /* w*h true-color pixels */
     uint8_t  pal[256][3];
     int      has_pal;
 } hg_pcx;

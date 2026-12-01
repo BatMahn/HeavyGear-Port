@@ -8,6 +8,7 @@
  *   x z yaw: start there instead of the player's start (eye HGVIEW_EYE above the ground, default the Hunter's 416.6)
  */
 #include "../src/audio.h"
+#include "../src/display.h"
 #include "../src/fsutil.h"
 #include "../src/hgprj.h"
 #include "../src/hud.h"
@@ -21,17 +22,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void write_ppm(const char *path, const raster_target *t)
+static int write_ppm(const char *path, const raster_target *t)
 {
     FILE *f = fopen(path, "wb");
-    if (!f) return;
-    fprintf(f, "P6\n%d %d\n255\n", t->w, t->h);
-    for (int i = 0; i < t->w * t->h; i++) {
+    if (!f) return -1;
+    int ok = fprintf(f, "P6\n%d %d\n255\n", t->w, t->h) > 0;
+    for (int i = 0; ok && i < t->w * t->h; i++) {
         uint32_t c = t->color[i];
         unsigned char rgb[3] = {(unsigned char)(c >> 16), (unsigned char)(c >> 8), (unsigned char)c};
-        fwrite(rgb, 1, 3, f);
+        ok = fwrite(rgb, 1, sizeof rgb, f) == sizeof rgb;
     }
-    fclose(f);
+    return fclose(f) == 0 && ok ? 0 : -1;
 }
 
 int main(int argc, char **argv)
@@ -49,7 +50,7 @@ int main(int argc, char **argv)
     }
     printf("patch 1.2 files: %s\n", hga_has_patch(a) ? "yes" : "no (1.0 data only)");
     world *w = world_load(a, argv[2], err, sizeof err);
-    if (!w) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!w) { fprintf(stderr, "%s\n", err); hga_close(a); return 1; }
     /* SKYGND.PAR: the game folder's (the sim fopens it there), or patch 1.2's when the port supplies the patch */
     {
         char p[1200];
@@ -73,8 +74,11 @@ int main(int argc, char **argv)
                    us.u[i].s.heading, us.u[i].gm.nparts, us.u[i].gm.stand);
     }
     printf("%s: %d objects, %d models, %d textures (%d missing)\n", argv[2], no, nm, nt, nmiss);
-    if (getenv("HGVIEW_LOOK") && !strcmp(getenv("HGVIEW_LOOK"), "software"))
-        printf("look: %s\n", world_set_software(w, 1) ? "SOFTWARE" : "3D (no luma table)");
+    int sw = 0;
+    if (getenv("HGVIEW_LOOK") && !strcmp(getenv("HGVIEW_LOOK"), "software")) {
+        sw = world_set_software(w, 1);
+        printf("look: %s\n", sw ? "SOFTWARE" : "3D (no luma table)");
+    }
     camera cam;
     world_start_camera(w, &cam);
     if (argc >= 6) {
@@ -83,6 +87,13 @@ int main(int argc, char **argv)
         cam.y = world_ground_height(w, cam.x, cam.z, &f) + (getenv("HGVIEW_EYE") ? (float)atof(getenv("HGVIEW_EYE")) : 416.6f);
         if (getenv("HGVIEW_PITCH")) cam.pitch = (float)atof(getenv("HGVIEW_PITCH"));
         if (getenv("HGVIEW_FOV")) cam.fov = (float)atof(getenv("HGVIEW_FOV"));
+    }
+    if (!isfinite(cam.x) || !isfinite(cam.y) || !isfinite(cam.z) || !isfinite(cam.yaw) ||
+        !isfinite(cam.pitch) || !(cam.fov > 0.0f && cam.fov < 180.0f)) {
+        fprintf(stderr, "The camera position and angles must be finite and the field of view must be between 0 and 180 degrees.\n");
+        world_free(w);
+        hga_close(a);
+        return 2;
     }
     /* the player's gear: the shell writes it into USERSTAR (USERGEAR); the viewer has no shell, so it takes
      * HGVIEW_GEAR, else the Hunter. The HUD (HGVIEW_HUD=0 hides it; H toggles it in the window) is that gear's
@@ -101,40 +112,55 @@ int main(int argc, char **argv)
     }
     int show_hud = !(getenv("HGVIEW_HUD") && !strcmp(getenv("HGVIEW_HUD"), "0"));
     const char *shot = getenv("HGVIEW_SHOT");
-    raster_target rt;
-    if (shot) {
-        raster_init(&rt, 640, 480);
-        world_draw(w, &rt, &cam);
-        if (show_hud && hd) { hud_state hs; hud_state_simple(&hs, cam.yaw, 0.0f); hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs); }
-        write_ppm(shot, &rt);
-        printf("camera %.0f %.0f %.0f yaw %.0f -> %s\n", cam.x, cam.y, cam.z, cam.yaw, shot);
-        return 0;
+    raster_target rt = {0};
+    SDL_Window *win = NULL;
+    SDL_Renderer *ren = NULL;
+    SDL_Texture *tx = NULL;
+    int status = 1;
+    if (raster_init(&rt, shot ? 640 : 960, shot ? 480 : 600)) {
+        fprintf(stderr, "Could not allocate viewer framebuffer.\n");
+        goto done;
     }
-    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    SDL_Window *win;
-    SDL_Renderer *ren;
+    if (shot) {
+        world_draw(w, &rt, &cam);
+        if (show_hud && hd) {
+            hud_state hs;
+            hud_state_simple(&hs, cam.yaw, 0.0f);
+            hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs);
+        }
+        status = write_ppm(shot, &rt) ? 1 : 0;
+        if (status) fprintf(stderr, "Could not write screenshot %s\n", shot);
+        else printf("camera %.0f %.0f %.0f yaw %.0f -> %s\n", cam.x, cam.y, cam.z, cam.yaw, shot);
+        goto done;
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); goto done; }
     /* a window by default (a viewer); HGVIEW_FULLSCREEN=1 starts in borderless full screen, Alt+Enter switches */
     int full = getenv("HGVIEW_FULLSCREEN") && strcmp(getenv("HGVIEW_FULLSCREEN"), "0");
-    if (!SDL_CreateWindowAndRenderer("Heavy Gear - hgview", 960, 600, SDL_WINDOW_RESIZABLE | (full ? SDL_WINDOW_FULLSCREEN : 0),
-                                     &win, &ren)) return 1;
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (full) flags |= SDL_WINDOW_FULLSCREEN;
+    if (!SDL_CreateWindowAndRenderer("Heavy Gear - hgview", rt.w, rt.h, flags, &win, &ren) ||
+        !SDL_SetRenderLogicalPresentation(ren, rt.w, rt.h, SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
+        fprintf(stderr, "Could not create viewer window: %s\n", SDL_GetError());
+        goto done;
+    }
+    display_confine_pointer(win);
     if (!(getenv("HGVIEW_MUSIC") && !strcmp(getenv("HGVIEW_MUSIC"), "0")) && !audio_open()) {
         int t = world_music(w);
         if (t > 0) printf("music: track %d %s\n", t, audio_music_track(argv[1], t) ? "not found (see audio.h)" : "playing");
     }
-    raster_init(&rt, 960, 600);
-    SDL_Texture *tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, rt.w, rt.h);
+    tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, rt.w, rt.h);
+    if (!tx || !SDL_SetTextureScaleMode(tx, SDL_SCALEMODE_NEAREST)) {
+        fprintf(stderr, "Could not create viewer texture: %s\n", SDL_GetError());
+        goto done;
+    }
     Uint64 last = SDL_GetTicks();
     for (int run = 1; run;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (display_handle_event(win, &e)) continue;
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) run = 0;
-            if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT) && !e.key.repeat) {
-                SDL_SetWindowFullscreenMode(win, NULL);
-                SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
-            }
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_H) show_hud = !show_hud;
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_L) {
-                static int sw = 0;
                 sw = world_set_software(w, !sw);
                 printf("look: %s\n", sw ? "SOFTWARE" : "3D");
             }
@@ -145,6 +171,7 @@ int main(int argc, char **argv)
                 if (cam.pitch < -89) cam.pitch = -89;
             }
         }
+        if (!run) break;
         Uint64 now = SDL_GetTicks();
         float dt = (float)(now - last) / 1000.0f, sp = 3000.0f * dt;
         last = now;
@@ -161,15 +188,30 @@ int main(int argc, char **argv)
         if (k[SDL_SCANCODE_E]) cam.y += sp;
         world_set_time(w, (float)SDL_GetTicks() / 1000.0f);
         world_draw(w, &rt, &cam);
-        if (show_hud && hd) { hud_state hs; hud_state_simple(&hs, cam.yaw, 0.0f); hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs); }
+        if (show_hud && hd) {
+            hud_state hs;
+            hud_state_simple(&hs, cam.yaw, 0.0f);
+            hs.ret_x = rt.w * 240.0f / rt.h;
+            hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs);
+        }
         SDL_UpdateTexture(tx, NULL, rt.color, rt.w * 4);
+        SDL_RenderClear(ren);
         SDL_RenderTexture(ren, tx, NULL, NULL);
         SDL_RenderPresent(ren);
     }
-    audio_close();
-    SDL_Quit();
+    status = 0;
+
+done:
+    if (tx) SDL_DestroyTexture(tx);
+    if (ren) SDL_DestroyRenderer(ren);
+    if (win) SDL_DestroyWindow(win);
+    if (!shot) {
+        audio_close();
+        SDL_Quit();
+    }
+    raster_free(&rt);
     hud_free(hd);
     world_free(w);
     hga_close(a);
-    return 0;
+    return status;
 }

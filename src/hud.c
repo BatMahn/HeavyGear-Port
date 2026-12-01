@@ -69,8 +69,9 @@ struct hud {
     int      cx0, cy0, cx1, cy1;   /* the current window's rectangle: drawing is clipped to it */
     const uint8_t *rm;        /* the current remap table, or NULL */
     int      tpx, tpy;        /* 0x1014cab0 / 4: the target's projection as window 12's draw last left it (0, 0 at first) */
-    uint8_t  idx[480][640];
-    uint8_t  on[480][640];
+    uint32_t *color;
+    const uint8_t (*pal)[3];
+    int      width, height, canvas_w, offset;
 };
 
 static void load_shape(hg_archive *a, const char *name, hg_shape *s)
@@ -207,13 +208,31 @@ void hud_state_simple(hud_state *st, float heading, float kph)
 
 static void put(hud *h, int x, int y, uint8_t c)
 {
-    if (x < 0 || y < 0 || x >= 640 || y >= 480) return;
     if (x < h->cx0 || y < h->cy0 || x > h->cx1 || y > h->cy1) return;
-    h->idx[y][x] = h->rm ? h->rm[c] : c;
-    h->on[y][x] = 1;
+    x += h->offset;
+    if (x < 0 || x >= h->canvas_w || y < 0 || y >= 480) return;
+    const uint8_t *p = h->pal[h->rm ? h->rm[c] : c];
+    uint32_t rgb = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    if (h->height == 480) {
+        h->color[(size_t)y * h->width + x] = rgb;
+        return;
+    }
+    int x0 = (x * h->width + h->canvas_w - 1) / h->canvas_w;
+    int x1 = ((x + 1) * h->width + h->canvas_w - 1) / h->canvas_w;
+    int y0 = (y * h->height + 479) / 480;
+    int y1 = ((y + 1) * h->height + 479) / 480;
+    for (int row = y0; row < y1; row++)
+        for (int col = x0; col < x1; col++)
+            h->color[(size_t)row * h->width + col] = rgb;
 }
 
 static void window(hud *h, int x0, int y0, int x1, int y1) { h->cx0 = x0; h->cy0 = y0; h->cx1 = x1; h->cy1 = y1; }
+
+static void screen_window(hud *h, int offset)
+{
+    h->offset = offset;
+    window(h, -offset, 0, h->canvas_w - 1 - offset, 479);
+}
 
 /* a shape with its hot spot at (x, y) (0x100cb3b0: the shape's own x0 / y0 place it) */
 static void blit(hud *h, const hg_shape *s, int x, int y)
@@ -435,7 +454,8 @@ static void escape_menu(hud *h, const hud_state *st)
         window(h, 0, 0, 639, 479);
         blit(h, &h->esc, bx0, by0);
     }
-    const int rows = 6, fh = h->font.height, ww = wx1 - wx0, wh = wy1 - wy0;
+    const int rows = st->nmenu > 6 ? st->nmenu : 6;
+    const int fh = h->font.height, ww = wx1 - wx0, wh = wy1 - wy0;
     int rowf = 0x10000 / (rows + 2);
     int rowh = frac_of(wh, rowf);
     int tx = wx0 + frac_of(ww, 0x2e14), ty = wy0 + frac_of(wh, (int)(((int64_t)rowf << 16) / 0x20000));
@@ -483,12 +503,18 @@ static void message_bar(hud *h, const char *msg)
     window(h, 0, 0, 639, 479);
 }
 
-void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal)[3], const hud_state *st)
+void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3], const hud_state *st)
 {
-    hud *h = (hud *)hc;
-    memset(h->on, 0, sizeof h->on);
+    h->color = color;
+    h->pal = pal;
+    h->width = w;
+    h->height = height;
+    h->canvas_w = w * 480 / height;
     h->rm = NULL;
-    window(h, 0, 0, 639, 479);
+    int center = (h->canvas_w - 640) / 2;
+    int left = st->hud_original ? center : 0;
+    int right = st->hud_original ? center : h->canvas_w - 640;
+    screen_window(h, 0);
     /* the windows draw before the nav marker (0x10021519: the windows' +0x13c, then 0x100538b0 -> 0x10054ae9); window
      * 12's (0x100acc00) keeps the target's projection, in or out of view, whenever it has a target; without one the
      * last stays */
@@ -511,7 +537,6 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
      * height; the map (mode 4, 0x1011f4d8): the navs and the target / nav marks at their projections */
     int big[4] = {frac_of(640, 0x2148), 0, frac_of(640, 0xdeb8), 479};
     if (st->radar_mode == 4) {
-        window(h, 0, 0, 639, 479);
         for (int i = 0; i < st->ncontacts; i++) {
             int k = st->contact[i].kind, hl = i == st->tgt_contact || i == st->nav_contact;
             if (!hl && k != HUD_RADAR_NAV && k != HUD_RADAR_NAV_SEEN) continue;   /* 0x100889c9, 0x100885f3 */
@@ -520,6 +545,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
             blit(h, s, (int)st->contact[i].x, (int)st->contact[i].z);
         }
     } else if (!st->hud_off && (st->radar_mode == 1 || st->radar_mode == 2)) {
+        screen_window(h, st->radar_mode == 2 ? center : left);
         const int *r = st->radar_mode == 2 ? big : h->wr[0];
         int cx = (r[0] + 1 + r[2]) >> 1, cy = (r[1] + 1 + r[3]) >> 1;
         const int rclip = (r[2] - r[0] + 1) / 2 - 1, rline = rclip - 1;
@@ -543,6 +569,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
     }
 
     if (!st->hud_off) {
+    screen_window(h, left);
     /* compass, window 24 at (26, 0), hot spot (94, 94) (0x10055924): the ring HNCOMPS1 turned clockwise by that reading
      * (so the letter of the direction faced is at the top), the frame HNCOMPS0, the selected nav's marker HCMPSWPT
      * and the target's (HCMPSTGT for an enemy, HCMPSFRN otherwise) turned to their bearings, then the heading in
@@ -559,6 +586,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         text(h, x0 + frac_of(w, h->faction ? 0x11ec : 0xcccd), y0 + frac_of(ht, h->faction ? 0xa3d : 0xf5c), buf, 0x0c);
     }
 
+    screen_window(h, center);
     /* message box (0x100b26e6): HNMSGBX1 in window 15 at (244, 31), slid up to y -195 while closed (DAT_1014cb04; it
      * slides down to half that while a radio menu is open, 0x1014cb0c), then HNMSGBX0 at window 14's corner (244, 0);
      * the current objective at the window's text position (0x10040bd1: +0xb4 / +0xb8 = 0xa3d / 0xccd of the window's
@@ -574,6 +602,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
     if (st->box_open) { if (st->menu_style == 1) escape_menu(h, st); else radio_menu(h, st); }
 
     if (st->objlist) objectives_list(h, st);
+    screen_window(h, 0);
 
     /* the nav marker (0x100545f7): the selected nav's point, if in view, as HWAYPNT0..6 in turn (one frame a draw),
      * remap 5 (as drawn), 7 once visited; its label "Way Point:<name>" (colour 0x1c) and "Range:<m>m" or "<km>k"
@@ -607,6 +636,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
             line(h, tx - 2, ty - 2 + bh, tx - 2, ty - 2, 0x0c);
             line(h, tx - 2, ty - 2 + bh, x, y - 10, 0x0c);
         } else {
+            screen_window(h, left);
             const int *r = h->wr[20];
             window(h, r[0], r[1], r[2], r[3]);
             text(h, r[0], r[1], l1, 0x0f);
@@ -615,6 +645,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         }
     }
 
+    screen_window(h, 0);
     /* the target (0x10055e60): in view, the four corners HNTARGT1..4 above, left, right and below its middle at
      * the projected standing height (no less than 0x51f / 65536 of the view), through remap 0 / 1 / 2 by side (enemy
      * red, friend green, neutral blue); out of view an arrow at the screen's edge toward it (HOFFLEFT / HOFFRIGH /
@@ -631,7 +662,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         } else {
             int x = (int)st->tgt_x, y = (int)st->tgt_y, sh;
             if (x < 0) { x = 0; sh = 73; }
-            else if (x > 639) { x = 639; sh = 74; }
+            else if (x >= h->canvas_w) { x = h->canvas_w - 1; sh = 74; }
             else if (y < 0) { y = 0; sh = 75; }
             else { y = 479; sh = 72; }
             if (y < 0) y = 0;
@@ -645,6 +676,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
     /* the reticle (0x1005413c) at the aim point's projection (0x10055de4), its shape by the selected weapon */
     if (st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) blit(h, &h->s[st->ret_shape], (int)st->ret_x, (int)st->ret_y);
 
+    screen_window(h, right);
     /* damage display, window 1 at (519, 0), hot spot (29, 7) (0x1009f290): the grid, then the seven parts, each
      * through a remap by its zone's damage level, 15 - (int)((internal / 2 + armor / 2) x 3 / zone +0x38): 0 -> table
      * 5 (as drawn), 1-7 -> 7, 8-14 -> 4, 15 -> 8 (a 15 with internal points left reads 14). Parts: backpack 7, head 1,
@@ -666,6 +698,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         h->rm = NULL;
     }
 
+    screen_window(h, left);
     /* speed, window 18 at (0, 2) (0x100b336b -> 0x10041c28): HNSPED00, then the level shape for the throttle
      * setting, (int)(control +8 x 11 / (1/128)) = throttle x 22 (0..21); the speed "%3d" = |velocity| x 6 x 1.38
      * in colour 0x0c (0x14 going backward) at the window's hot spot, "Kph" below */
@@ -683,6 +716,7 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         text(h, tx, ty + h->font.height, "Kph", c);
     }
 
+    screen_window(h, right);
     /* weapon panels, windows 3..10 at (523, 135 + 29k): one per weapon slot (0x100b9e60). HNWEPNBX at the corner, the
      * weapon's icon at the hot spot (39, 4) (high resolution only; its damaged icon once its zone is destroyed), the
      * ammunition (when above 0) at (8, 0) and the short name at (8, 10) in colour 0x0f (a slot of kind 1, subkind 0);
@@ -704,20 +738,15 @@ void hud_draw(const hud *hc, uint32_t *color, int w, int h_, const uint8_t (*pal
         }
     }
     }
-    window(h, 0, 0, 639, 479);
+    if (st->hud_off && st->box_open && st->menu_style == 1) {
+        screen_window(h, center);
+        escape_menu(h, st);
+    }
+    screen_window(h, left);
     if (st->msg && st->msg[0]) message_bar(h, st->msg);
+    screen_window(h, center);
     /* 0x10056944: the line centred (half the screen's width less half its width), three font heights above the
      * screen's bottom, colour 7 (the colour table's 0x0e) */
     if (st->warn && st->warn[0])
         text(h, 320 - (int)(text_width(h, st->warn) * 0.5), 479 - 3 * h->font.height, st->warn, 7);
-    /* composite, scaled from 640 x 480 */
-    for (int y = 0; y < h_; y++) {
-        int sy = y * 480 / h_;
-        for (int x = 0; x < w; x++) {
-            int sx = x * 640 / w;
-            if (!h->on[sy][sx]) continue;
-            const uint8_t *p = pal[h->idx[sy][sx]];
-            color[(size_t)y * w + x] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
-        }
-    }
 }

@@ -3,6 +3,7 @@
 #include "../src/audio.h"
 #include "../src/codecs.h"
 
+#include <SDL3/SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,17 @@ int main(int argc, char **argv)
     CHECK(!wave_raw8(rec, sizeof rec, 22050, &w));
     CHECK(w.frames == 48 && w.channels == 1 && w.rate == 22050);
     CHECK(w.pcm[0] == (int16_t)(('R' - 128) * 256) && w.pcm[47] == (int16_t)((235 - 128) << 8));
+    wave_free(&w);
+
+    /* Unsigned PCM samples on both sides of the midpoint. */
+    const uint8_t wav[] = {
+        'R','I','F','F', 40,0,0,0, 'W','A','V','E',
+        'f','m','t',' ', 16,0,0,0, 1,0, 1,0, 0x22,0x56,0,0, 0x22,0x56,0,0, 1,0, 8,0,
+        'd','a','t','a', 4,0,0,0, 0,127,128,255
+    };
+    CHECK(!wave_parse(wav, sizeof wav, &w));
+    CHECK(w.frames == 4 && w.channels == 1 && w.rate == 22050);
+    CHECK(w.pcm && w.pcm[0] == -32768 && w.pcm[1] == -256 && w.pcm[2] == 0 && w.pcm[3] == 32512);
     wave_free(&w);
 
     /* 0x1000825f: full level keeps the volume (within a unit), 0 sends 0 dB to -10000, half halves towards it */
@@ -82,6 +94,19 @@ int main(int argc, char **argv)
     snprintf(p, sizeof p, "%s/hgsnd.cfg", dir);
     remove(p);
     rmdir(dir);
+
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    CHECK(!audio_open());
+    int16_t samples[] = {-100, 100};
+    hg_wave loop = {.pcm = samples, .frames = 2, .channels = 1, .rate = 192000};
+    int voice = audio_play_ex(&loop, 1.0f, 1500, 20, 1);
+    CHECK(voice > 0);
+    SDL_Delay(120);
+    CHECK(audio_playing(voice));
+    audio_stop(voice);
+    CHECK(!audio_playing(voice));
+    audio_close();
+    SDL_Quit();
 
     printf("test_audio: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

@@ -65,6 +65,15 @@ int main(void)
     CHECK(escmenu_adjust(ESCMENU_BRIGHT, -1, &vals) == ESCMENU_STEP && vals.bright < 0x8000);
     for (int i = 0; i < 10; i++) escmenu_adjust(ESCMENU_BRIGHT, -1, &vals);
     CHECK(vals.bright == 0);
+    unsigned char gamma[256];
+    escmenu_gamma(8, 0, gamma);
+    for (int i = 0; i < 256; i++) CHECK(gamma[i] == i);
+    escmenu_gamma(0, 0, gamma);
+    CHECK(gamma[0] == 0 && gamma[128] < 128 && gamma[255] == 255);
+    escmenu_gamma(15, 0, gamma);
+    CHECK(gamma[0] == 0 && gamma[128] > 128 && gamma[255] == 255);
+    escmenu_gamma(8, 1, gamma);
+    CHECK(gamma[0] == 0 && gamma[128] == 130 && gamma[131] == 130 && gamma[255] == 255);
     CHECK(SDL_RemovePath(path));
     CHECK(SDL_RemovePath(dir));
 

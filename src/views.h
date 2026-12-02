@@ -22,6 +22,7 @@
 enum { VIEW_COCKPIT = 0, VIEW_TRACK = 1, VIEW_FREE = 2, VIEW_ORDINANCE = 3, VIEW_RISE = 4 };
 
 typedef struct { int last; float target, cur, time, period; } view_filter;
+typedef struct { int slot; unsigned serial; } view_missile;
 
 typedef struct {
     int   view, was, before;      /* 0x101316ec, the last frame's (0x1011040c), the view before the ordinance one */
@@ -34,7 +35,7 @@ typedef struct {
     float pilot_pan, pilot_tilt;            /* 0x1013353c / 0x10133538: the pilot's pan and tilt (their axes) */
     int   noglance;                         /* 0x10131714: the last frame had no glance */
     int   rise_start; float rise_v;         /* view 4: its start (0x10131710) and rising speed (0x1013170c) */
-    int   missile;                          /* the shot followed (its index), -1 none */
+    view_missile last_missile, followed_missile;
 } views;
 
 void views_init(views *v, int now);
@@ -58,6 +59,10 @@ void views_track(views *v, int now, const float eye[3], float heading, float sta
                  float d_dist, float d_height, float tilt, float d_pan, camera *cam);
 /* the ordinance view (0x1003754a / 0x100191d7): the camera at the shot's place looking along its motion, level */
 void views_ordinance(const float pos[3], const float vel[3], camera *cam);
+/* Remember the last player missile, open its camera while it flies, and return to the previous view on impact. */
+void views_note_missiles(views *v, const combat_shots *shots, int player);
+void views_open_missile(views *v, const combat_shots *shots);
+const combat_shot *views_follow_missile(views *v, const combat_shots *shots);
 /* the camera's horizontal field for its zoom (+0x18 scales the focal length) */
 float views_fov(float fov1, float zoom);
 

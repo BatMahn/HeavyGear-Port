@@ -26,6 +26,7 @@ enum { FRONT_RUN, FRONT_QUIT, FRONT_LAUNCH, FRONT_MOVIE };
 front *front_open(hg_archive *a, const char *game_dir);
 void   front_close(front *f);
 void   front_mouse(front *f, int x, int y, int down);
+void   front_cancel_mouse(front *f);
 /* the arrow keys held now (the gear editor turns the design while one is, FUN_100f1516) */
 void   front_keys(front *f, int left, int right);
 void   front_key(front *f, int vk);     /* Windows key codes: 8 Backspace, 0x25 / 0x27 Left / Right, 0x2e Delete */

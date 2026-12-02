@@ -77,7 +77,7 @@ static void load_skygnd(world *w, const char *game)
  * the ground */
 #define STRUCT_ID 10000
 #define STATIC_ID 20000   /* another mission object (rocks, walls ...): it stops the shot, like the ground */
-typedef struct { world *w; units *us; structures *st; objectives *obj; } battle;
+typedef struct { world *w; units *us; structures *st; objectives *obj; const float *player_aim; } battle;
 
 static int snd_cockpit = 1, snd_player = -1;
 static int struct_down = -1;   /* the structure the shot just brought down (for its explosion) */
@@ -379,10 +379,10 @@ static Uint64 hud_msg_at;
 static long *g_sim_ticks;     /* the sim's clock for the radio's texts */
 static long hud_msg_until;    /* a radio text shows until this tick (0x10016f28: 0x712 ticks) */
 
-static void display_message(const char *message)
+static void display_message(const char *message, Uint64 frame_time)
 {
     snprintf(hud_msg, sizeof hud_msg, "%s", message);
-    hud_msg_at = SDL_GetTicks();
+    hud_msg_at = frame_time;
     hud_msg_until = 0;
 }
 
@@ -570,16 +570,15 @@ static void gear_mount(void *ctx, int kind, float from[3])
 }
 
 /* a beam's ray each frame (0x10018a9c): from the owner's mount */
-static int battle_beam_ray(void *ctx, int owner, int type, float from[3], float dir[3])
+static int battle_beam_ray(void *ctx, int owner, int mount_kind, float from[3], float dir[3])
 {
     battle *b = ctx;
     if (owner < 0 || owner >= b->us->n || b->us->u[owner].cb.dead) return 0;
     const unit *u = &b->us->u[owner];
-    int kind = 0;
-    for (int k = 0; k < u->cb.gr.nweapons; k++) if (u->cb.gr.weapon[k].type == type) { kind = u->cb.gr.weapon[k].kind; break; }
     from[0] = u->s.x; from[1] = u->s.y; from[2] = u->s.z;
-    gearmodel_mount(&u->gm, u->s.x, u->s.y, u->s.z, u->s.heading, kind, from);
-    dir[0] = dir[1] = dir[2] = 0;   /* the aim as fired (the aim isn't kept per vehicle) */
+    gearmodel_mount(&u->gm, u->s.x, u->s.y, u->s.z, u->s.heading, mount_kind, from);
+    /* The local beam follows the aim ray as the torso turns (0x10018a9c -> 0x100bcf44). */
+    for (int i = 0; i < 3; i++) dir[i] = u->player ? b->player_aim[i] - from[i] : 0.0f;
     return 1;
 }
 
@@ -899,7 +898,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     structures_init(&sts, w);
     /* the structures have their own test; the rest of the mission's objects stop shells by their polygons */
     for (int i = 0; i < sts.n; i++) { world_set_solid(w, sts.s[i].inst, 0); world_set_solid(w, sts.s[i].wreck, 0); }
-    battle bt = {w, &us, &sts, &obj};
+    float aim_pt[3] = {0, 0, 0};
+    battle bt = {w, &us, &sts, &obj, aim_pt};
     units_aimd aimd;
     memset(&aimd, 0, sizeof aimd);
     fx_battle = &bt;
@@ -916,18 +916,21 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     hg_sndcfg sc = opts.snd;
     audio_cfg_apply(&sc);
     int mission_error = 0, fled = 0, quit = 0, result = 0;
+    bool paused = false, background = false, audio_paused = false;
     hud *hd = NULL;
+    int brightness = sc.v[0x44 / 4];
+    if (brightness < 0 || brightness > 15) brightness = 8;
     /* the escape screen's values (src/escmenu.h): as committed, and as being edited */
     escmenu_vals evc = {
-        .bright = escmenu_value(sc.v[0x44 / 4]),
+        .bright = escmenu_value(brightness),
         .music = sc.v[SNDCFG_MUSIC], .fx = sc.v[SNDCFG_FX], .voice = sc.v[SNDCFG_VOICE],
         .particles = sc.v[0x28 / 4] != 0, .shadows = sc.v[0x30 / 4] != 0,
         .lights = sc.v[0x2c / 4] != 0, .joycenter = sc.v[0x64 / 4] != 0,
         .display = *display
     };
     escmenu_vals ev = evc;
-    unsigned char gamma6[64];   /* the palette's gamma row (0x1003cd04) for the brightness level in force */
-    escmenu_gamma(sc.v[0x44 / 4] >= 0 && sc.v[0x44 / 4] < 16 ? sc.v[0x44 / 4] : 8, gamma6);
+    unsigned char gamma[2][256];
+    int gamma_level = -1;
     shots.ev.ctx = &bt;
     shots.beams_by_frame = 1;
     shots.ev.fire = snd_fire;
@@ -1080,23 +1083,49 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     if (getenv("HG_MAP")) { rdr.req = 1; rdr.mode = 1; radar_map_key(&rdr, 1, 1, 0); }   /* a test aid: the map open */
     int ax_reset = 0;
     tgt_msn = world_mission(w);
-    float aim_pt[3] = {0, 0, 0};
     Uint64 last = SDL_GetTicks(), start = last;
+    SDL_Scancode resume_key = SDL_SCANCODE_UNKNOWN;
+    bool fire_pressed = false;
+    int hud_frame = 0;
     long end_at = 0;
     /* Shot serials restart with the combat state at each launch. */
-    unsigned last_missile_serial = 0;
     unsigned trail_serial[COMBAT_MAX_SHOTS] = {0}, beam_serial[COMBAT_MAX_SHOTS] = {0};
     float trail_at[COMBAT_MAX_SHOTS][3] = {{0}};
-    int shot_age[COMBAT_MAX_SHOTS], shot_was[COMBAT_MAX_SHOTS] = {0};
+    unsigned shot_model_serial[COMBAT_MAX_SHOTS] = {0};
     float shot_m[COMBAT_MAX_SHOTS][9];
     for (int run = 1; run;) {
+        bool was_paused = paused || background || (!mpg && menu < 0);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (display_handle_event(win, &e)) continue;
             if (e.type == SDL_EVENT_QUIT) { run = 0; quit = 1; }
+            /* WM_ACTIVATEAPP in the original (0x1007144e) uses the same single-player pause timer. */
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MINIMIZED) {
+                background = !mpg;
+                fire_pressed = false;
+                resume_key = SDL_SCANCODE_UNKNOWN;
+            } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) background = false;
+            if (e.type == SDL_EVENT_KEY_UP && e.key.scancode == resume_key) resume_key = SDL_SCANCODE_UNKNOWN;
             if (e.type == SDL_EVENT_KEY_DOWN) {
+                if (background) continue;
                 SDL_Keycode kc = e.key.key;
                 int shift = (e.key.mod & SDL_KMOD_SHIFT) != 0, ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
+                if (paused) {
+                    if (!e.key.repeat && !(kc >= SDLK_LCTRL && kc <= SDLK_RGUI) && kc != SDLK_MODE) {
+                        paused = false;
+                        resume_key = e.key.scancode;
+                    }
+                    continue;
+                }
+                if (resume_key != SDL_SCANCODE_UNKNOWN && e.key.scancode == resume_key) continue;
+                /* HGSIM's PAUSE_GAME (0x1003c7b2), with a fresh key press to leave it (0x10071831). */
+                if (kc == SDLK_PAUSE || (kc == SDLK_P && (e.key.mod & SDL_KMOD_ALT) && !ctrl)) {
+                    if (!mpg && menu >= 0 && !e.key.repeat) {
+                        paused = true;
+                        fire_pressed = false;
+                    }
+                    continue;
+                }
                 if (e.key.repeat) {
                     /* Menu navigation and continuous adjustments may repeat. Confirmations and toggles fire once. */
                     if (menu && kc != SDLK_LEFT && kc != SDLK_RIGHT && kc != SDLK_UP && kc != SDLK_DOWN) continue;
@@ -1120,13 +1149,17 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (menu <= ESCMENU_BRIGHT) {   /* a submenu left (list state 5: the cancels): back as committed */
                         ev = evc;
                         audio_set_levels(evc.fx, evc.voice, evc.music);
-                        escmenu_gamma(escmenu_level(evc.bright), gamma6);
                     }
                     menu = 0;
                     continue;
                 }
                 /* MAIN_MENU Esc (command 0x4b -> 0x10062aba(5)): the sim's main menu (src/escmenu.h) */
-                if (!menu && kc == SDLK_ESCAPE) { menu = ESCMENU_MAIN; sfx_flat("AFXHDMSB", 0, 0, 0x32); continue; }
+                if (!menu && kc == SDLK_ESCAPE) {
+                    menu = ESCMENU_MAIN;
+                    fire_pressed = false;
+                    sfx_flat("AFXHDMSB", 0, 0, 0x32);
+                    continue;
+                }
                 if (menu < 0) {
                     int act = ESCMENU_NONE;
                     if (kc >= SDLK_0 && kc <= SDLK_9) act = escmenu_pick(menu, (int)(kc - SDLK_0), &ev);
@@ -1137,26 +1170,25 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (act == ESCMENU_NONE || act == ESCMENU_UNSUPPORTED) continue;
                     sfx_flat("AFXHDWPS", 0, 0, 0x32);
                     if (act == ESCMENU_STEP) {
-                        /* the sliders' previews (0x1001550d: the level in force; 0x10018608: the gamma row) */
+                        /* Brightness is previewed when the frame is presented. Audio updates immediately. */
                         if (menu == ESCMENU_AUDIO) audio_set_levels(ev.fx, ev.voice, ev.music);
-                        if (menu == ESCMENU_BRIGHT) escmenu_gamma(escmenu_level(ev.bright), gamma6);
                         continue;
                     }
                     if (act == ESCMENU_COMMIT && menu == ESCMENU_DISPLAY) {
                         if (sim_frame_update(&video, ren, ev.display)) {
                             fprintf(stderr, "Could not apply display settings: %s\n", SDL_GetError());
-                            display_message("Could not apply display settings");
+                            display_message("Could not apply display settings", last);
                             continue;
                         }
                         if (((ev.display ^ *display) & DISPLAY_VSYNC) &&
                             !SDL_SetRenderVSync(ren, (ev.display & DISPLAY_VSYNC) != 0)) {
                             fprintf(stderr, "Could not change VSync: %s\n", SDL_GetError());
                             ev.display ^= DISPLAY_VSYNC;
-                            display_message("VSync change unavailable");
+                            display_message("VSync change unavailable", last);
                         }
                         if (display_save(game, ev.display, ev.display ^ *display)) {
                             fprintf(stderr, "Could not save hgport.cfg in %s\n", game);
-                            display_message("Display settings could not be saved");
+                            display_message("Display settings could not be saved", last);
                         }
                         *display = ev.display;
                         ev.sel = 0;
@@ -1227,6 +1259,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (kc == SDLK_L) sw = world_set_software(w, !sw);
                 if (kc == SDLK_H) show_hud = !show_hud;
                 if (kc == SDLK_GRAVE && ctrl) free_cam = !free_cam;   /* the port's free camera */
+                if (!menu && !free_cam && kc == SDLK_SPACE && !e.key.repeat) fire_pressed = true;
                 /* INPUTW.MAP: skate *W, standup *S, crouch Tab, jumpjet_enabled J, reverse_direction *Backspace /
                  * *BackQuote, feet_to_torso *M, torso_pan_reset / torso_tilt_reset Keypad5 */
                 if (kc == SDLK_W && !ctrl) pctl.skate = 1;
@@ -1264,10 +1297,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
                 if (kc == SDLK_F8 && !ctrl) radar_map_key(&rdr, (pcp->gr.head_flags & 0x80) != 0, started == 2, (int)sim_ticks);
                 if (kc == SDLK_X && !ctrl && !(e.key.mod & SDL_KMOD_ALT)) radar_zoom(&rdr, shift ? 2 : 1, opts.dif[9]);
-                if (kc == SDLK_F10 && vw.missile >= 0 && shots.shot[vw.missile].active && vw.view != VIEW_ORDINANCE) {
-                    vw.before = vw.view;
-                    vw.view = VIEW_ORDINANCE;
-                }
+                if (kc == SDLK_F10 && !free_cam) views_open_missile(&vw, &shots);
                 if (kc == SDLK_Q && !free_cam) {
                     /* Use the hit behind the displayed reticle, including scenery that can block it. */
                     if (reticle_hit >= 0 && reticle_hit < us.n && target_ok(&us, pi, reticle_hit, -1)) {
@@ -1295,7 +1325,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (kc == SDLK_EQUALS || kc == SDLK_KP_PLUS) throttle = SDL_min(1.0f, throttle + 1.0f / 9.0f);
                 if (kc == SDLK_MINUS || kc == SDLK_KP_MINUS) throttle = SDL_max(0.0f, throttle - 1.0f / 9.0f);
             }
-            if (!menu && e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
+            if (!paused && !background && !menu && e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK)) {
                 if (free_cam) {
                     cam.yaw += e.motion.xrel * 0.25f;
                     pitch -= e.motion.yrel * 0.25f;
@@ -1316,13 +1346,32 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             break;
         }
         Uint64 now = SDL_GetTicks();
+        Uint64 elapsed = now - last;
+        bool pause_audio = paused || background;
+        if (pause_audio != audio_paused) {
+            audio_set_paused(pause_audio);
+            audio_paused = pause_audio;
+        }
+        const bool sim_paused = pause_audio || (!mpg && menu < 0);
+        if (sim_paused || menu || free_cam || started != 2) fire_pressed = false;
+        if (was_paused || sim_paused) {
+            start += elapsed;
+            if (hud_msg_at) hud_msg_at += elapsed;
+            elapsed = 0;
+        }
         /* Limit one frame's simulation catch-up after a stall or system suspend. */
-        int elapsed_ms = (int)SDL_min(now - last, 250u);
+        int elapsed_ms = (int)SDL_min(elapsed, 250u);
         float dt = elapsed_ms / 1000.0f;
         last = now;
         static const bool no_keys[SDL_SCANCODE_COUNT];
-        const bool *k = menu ? no_keys : SDL_GetKeyboardState(NULL);
-        if (free_cam) {
+        const bool *k = menu || sim_paused ? no_keys : SDL_GetKeyboardState(NULL);
+        bool resume_keys[SDL_SCANCODE_COUNT];
+        if (!menu && !sim_paused && resume_key != SDL_SCANCODE_UNKNOWN) {
+            memcpy(resume_keys, k, sizeof resume_keys);
+            resume_keys[resume_key] = false;
+            k = resume_keys;
+        }
+        if (!sim_paused && free_cam) {
             float sp = 3000.0f * dt, fx = SDL_sinf(cam.yaw * rad), fz = SDL_cosf(cam.yaw * rad);
             if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) { cam.x += fx * sp; cam.z += fz * sp; }
             if (k[SDL_SCANCODE_S] || k[SDL_SCANCODE_DOWN]) { cam.x -= fx * sp; cam.z -= fz * sp; }
@@ -1331,7 +1380,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (k[SDL_SCANCODE_Q]) cam.y -= sp;
             if (k[SDL_SCANCODE_E]) cam.y += sp;
             cam.pitch = pitch;
-        } else {
+        } else if (!sim_paused) {
             /* legs_pan: the arrows (INPUTW.MAP GreyLeft / GreyRight; with Ctrl held they glance, glance_left /
              * glance_right); torso_pan: Comma / Period; torso_tilt: Up / Down (held: 90 / 60 degrees a second, the port's
              * rates); crouch Tab, standup S held */
@@ -1354,9 +1403,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
              * the 150000 ray of 0x100bcf44 striking a vehicle or a structure; src/units.h units_aim_dist) */
             int trig = k[SDL_SCANCODE_SPACE];
             if (mpg) net_auto(&us, pi, &pg, &throttle, &turn, &trig, pcp, &tgt);
-            /* the trigger on an empty weapon (0x100ba550): AFXWPMTY at -10 dB */
-            if (trig && !trig_was && pcp->state[pcp->sel] < 0 && !pcp->dead) sfx_flat("AFXWPMTY", -1000, 0, 0x32);
-            trig_was = trig;
+            if (started != 2) trig = 0;   /* 0x100ba550 only runs in the powered-up state */
             /* the effects' harm once a frame, for the frame's ticks (0x1001c40d: dt x power, truncated) */
             int frame_ticks = tick_ms / SIM_TICK_MS;
             /* the analog controls once a frame with its ticks (0x10048c58; INPUTW.MAP: zoom_factor Z / Shift+Z /
@@ -1397,7 +1444,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 mp_frame(mpg, (int)sim_ticks, &clk);
                 if (clk >= 0 && !net_is_host(netg)) sim_ticks = clk;   /* a joiner runs on the master's clock */
                 const char *mm = mp_message(mpg);
-                if (mm) { snprintf(hud_msg, sizeof hud_msg, "%s", mm); hud_msg_at = SDL_GetTicks(); }
+                if (mm) { snprintf(hud_msg, sizeof hud_msg, "%s", mm); hud_msg_at = now; }
                 if (!mp_started(mpg)) { tick_ms = 0; frame_ticks = 0; }
                 if (mp_ended(mpg) && !end_at) end_at = sim_ticks + 0x16a;
             }
@@ -1417,7 +1464,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (frame_ticks) effects_splash(&fx, frame_ticks);
             for (; tick_ms >= SIM_TICK_MS; tick_ms -= SIM_TICK_MS) {
                 /* the gear moves once its engine runs (0x10060491 zeroes the speeds below state 2) */
-                float hr = sim_gear_view_yaw(&pg) * rad, pr = pitch * rad;
+                float aim_yaw = sim_gear_view_yaw(&pg);
+                float hr = aim_yaw * rad, pr = pitch * rad;
                 float eye[3] = {pg.x + eye_fwd * SDL_sinf(hr), pg.y + eye_up, pg.z + eye_fwd * SDL_cosf(hr)};
                 float dir[3] = {SDL_sinf(hr) * SDL_cosf(pr), SDL_sinf(pr), SDL_cosf(hr) * SDL_cosf(pr)};
                 float far_[3] = {eye[0] + dir[0] * 150000, eye[1] + dir[1] * 150000, eye[2] + dir[2] * 150000};
@@ -1441,7 +1489,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         const unit *t = &us.u[tgt];
                         float dx = t->s.x - pg.x, dy = t->s.y - pg.y, dz = t->s.z - pg.z;
                         d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
-                        ye = bearing(pg.x, pg.z, t->s.x, t->s.z, pg.heading);
+                        ye = bearing(pg.x, pg.z, t->s.x, t->s.z, aim_yaw);
                         pe = SDL_atan2f(dy - eye_up, SDL_sqrtf(dx * dx + dz * dz)) * 180.0f / 3.14159265f - pitch;
                     }
                     combat_seeker_tick(&seeker, ty, has, d, ye, pe, 0, 1);
@@ -1455,7 +1503,17 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         sfx_flat("AFXHDMLG", 0, 5000, 0x32);
                     }
                 }
-                combat_weapons_tick(pcp, pi, trig, eye, aim, mc.gm ? gear_mount : NULL, &mc, &shots);
+                /* Treat a complete tap between frames as a one-tick pull. */
+                int trigger = trig || fire_pressed;
+                if (fire_pressed) pcp->trigger_was = 0;
+                if (trigger && (fire_pressed || !trig_was) && pcp->state[pcp->sel] < 0 && !pcp->dead)
+                    sfx_flat("AFXWPMTY", -1000, 0, 0x32);
+                trig_was = trigger;
+                fire_pressed = false;
+                unsigned serial_before = shots.serial;
+                combat_weapons_tick(pcp, pi, trigger, eye, aim, mc.gm ? gear_mount : NULL, &mc, &shots);
+                /* Register the shot before it can hit, including missiles that hit on their first tick. */
+                if (shots.serial != serial_before) views_note_missiles(&vw, &shots, pi);
                 if (mpg) mp_tick(mpg, &shots);
                 if (pcp->ammo[pcp->sel] != before && hd) {
                     for (int i = 0; i < g.nweapons; i++) g.weapon[i].ammo = pcp->ammo[i];
@@ -1467,17 +1525,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 units_ai_tick(&us, w, goals, &shots);
                 for (int ru, rc; units_take_reply(&us, &ru, &rc);) squad_code(&us, ru, rc);
                 combat_shots_tick(&shots, &cw);
-                /* the ordinance view's missile (0x100bb425: the player's last shot of kind 0x3e, 0x41 or 0x3f) */
-                {
-                    for (int q = 0; q < COMBAT_MAX_SHOTS; q++) {
-                        const combat_shot *ms = &shots.shot[q];
-                        int kd = ms->active ? gear_weapon_stat[ms->type].kind : 0;
-                        if (ms->active && ms->owner == pi && (kd == 0x3e || kd == 0x41 || kd == 0x3f) && ms->serial > last_missile_serial) {
-                            last_missile_serial = ms->serial;
-                            if (vw.view != VIEW_ORDINANCE) vw.missile = q;
-                        }
-                    }
-                }
                 effects_tick(&fx, 1);
                 sim_ticks++;
                 /* a multiplayer template (start navs, no player record): its objectives don't end the session (the
@@ -1551,8 +1598,9 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (p->beam) {
                         if (!p->serial) continue;
                         float pts[16][3];
+                        const float from[3] = {p->x, p->y, p->z};
                         for (int k = 0; k < 16; k++)
-                            for (int c = 0; c < 3; c++) pts[k][c] = (&p->x)[c] + (p->end[c] - (&p->x)[c]) * (float)k / 15.0f;
+                            for (int c = 0; c < 3; c++) pts[k][c] = from[c] + (p->end[c] - from[c]) * (float)k / 15.0f;
                         if (beam_serial[i] != p->serial) {
                             beam_serial[i] = p->serial;
                             particles_beam(parts, (int)sim_ticks, i, gear_weapon_stat[p->type].kind,
@@ -1598,7 +1646,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             radio_tick(&rd);
             if (end_at) {
                 snprintf(hud_msg, sizeof hud_msg, "Exiting Mission Area...");
-                hud_msg_at = SDL_GetTicks();
+                hud_msg_at = now;
                 if (sim_ticks >= end_at && !radio_active(&rd)) run = 0;
             }
             /* the view (0x10036ea6) */
@@ -1606,15 +1654,10 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 /* the eye (0x100373fc): the heading plus the twist, the gear's pitch plus half the tilt */
                 float vyaw = sim_gear_view_yaw(&pg);
                 float eye[3] = {pg.x + eye_fwd * SDL_sinf(vyaw * rad), pg.y + eye_up, pg.z + eye_fwd * SDL_cosf(vyaw * rad)};
-                if (vw.view == VIEW_ORDINANCE && (vw.missile < 0 || !shots.shot[vw.missile].active)) {
-                    /* 0x1003754a: the missile gone (0x1001ca55), back to the view before */
-                    vw.view = vw.before;
-                    vw.missile = -1;
-                }
+                const combat_shot *ms = views_follow_missile(&vw, &shots);
                 if (vw.view == VIEW_RISE) {
                     views_rise(&vw, (int)sim_ticks, frame_ticks, eye, pg.heading, &cam);
-                } else if (vw.view == VIEW_ORDINANCE) {
-                    const combat_shot *ms = &shots.shot[vw.missile];
+                } else if (ms) {
                     float mp[3] = {ms->x, ms->y, ms->z}, mv[3] = {ms->vx, ms->vy, ms->vz};
                     views_ordinance(mp, mv, &cam);
                     if (vw.was != VIEW_ORDINANCE) vw.zoom2 = 2.0f;   /* 0x1003754a: 0x10110408 = 2 */
@@ -1665,21 +1708,20 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             int nw = 0;
             for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
                 const combat_shot *p = &shots.shot[i];
-                if (!p->active) { shot_was[i] = 0; continue; }
+                if (!p->active) continue;
                 int kind = gear_weapon_stat[p->type].kind;
                 if (world_has_shot_model(w, kind)) {
                     int guided = p->target >= 0;
                     if (guided) {
                         float d[3] = {p->vx, p->vy, p->vz};
                         world_shot_matrix(d, 1, shot_m[i]);
-                    } else if (!shot_was[i] || p->age < shot_age[i]) {
+                    } else if (p->serial != shot_model_serial[i]) {
                         /* the direction it was fired in: its velocity less the gravity of the ticks flown */
                         float d[3] = {p->vx - p->ax * (float)p->age, p->vy - p->ay * (float)p->age,
                                       p->vz - p->az * (float)p->age};
                         world_shot_matrix(d, 0, shot_m[i]);
                     }
-                    shot_was[i] = 1;
-                    shot_age[i] = p->age;
+                    shot_model_serial[i] = p->serial;
                     ws[nw].kind = kind;
                     ws[nw].x = p->x; ws[nw].y = p->y; ws[nw].z = p->z;
                     memcpy(ws[nw].m, shot_m[i], sizeof ws[nw].m);
@@ -1717,7 +1759,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             raster_resolve_4x(rt, video.resolved);
             pixels = video.resolved;
         }
-        if (hd && (show_hud || menu < 0)) {
+        if (hd && (show_hud || menu < 0 || paused)) {
             static hud_state hs;
             const mission *msn = world_mission(w);
             hud_state_simple(&hs, free_cam ? cam.yaw : pg.heading, 0);
@@ -1725,7 +1767,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hs.kph = (float)abs(sim_gear_kph(&pg));
             hs.backward = pg.speed < 0;
             hs.throttle = throttle;
-            hs.frame = frame;
+            hs.frame = hud_frame;
             hs.hud_original = (*display & DISPLAY_ORIGINAL_HUD) != 0;
             hs.armor = pcp->armor; hs.internal = pcp->internal; hs.ztotal = pcp->ztotal;
             hs.selected = pcp->sel;
@@ -1823,7 +1865,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                             const unit *t = &us.u[tgt];
                             float dx = t->s.x - pg.x, dy = t->s.y - (pg.y + eye_up), dz = t->s.z - pg.z;
                             float d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
-                            float yaw = bearing(pg.x, pg.z, t->s.x, t->s.z, pg.heading);
+                            float yaw = bearing(pg.x, pg.z, t->s.x, t->s.z, sim_gear_view_yaw(&pg));
                             float pit = SDL_atan2f(dy, SDL_sqrtf(dx * dx + dz * dz)) * 180.0f / 3.14159265f - pitch;
                             locked = d > gear_weapon_min_range(ty) && d < gear_weapon_max_range(ty) &&
                                      SDL_fabsf(yaw) < 3.0f && SDL_fabsf(pit) < 3.0f;
@@ -1940,6 +1982,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hs.radar_mode = rdr.mode;
             hs.radar_range = (float)radar_range(&rdr);
             hs.hud_off = !show_hud || rdr.hud == 0;
+            hs.paused = paused;
             hs.warn = rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
             if (rdr.mode == 4) {
                 for (int i = 0; i < hs.ncontacts; i++) {
@@ -1960,21 +2003,26 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             write_ppm(path, pixels, video.width, video.height);
         }
         frame++;
-        if (sw) {
-            /* the palette through the brightness's gamma row (0x1003cd04, the 8-bit renderer's palette set) */
+        if (!sim_paused) hud_frame++;
+        int level = escmenu_level(ev.bright);
+        if (gamma_level != level) {
+            escmenu_gamma(level, 0, gamma[0]);
+            escmenu_gamma(level, 1, gamma[1]);
+            gamma_level = level;
+        }
+        if (sw || level != 8) {
+            const unsigned char *lut = gamma[!!sw];
             for (int i = 0; i < video.width * video.height; i++) {
-                uint32_t c = pixels[i], o = c & 0xff000000u;
-                for (int sh = 0; sh < 24; sh += 8) {
-                    unsigned g = gamma6[((c >> sh) & 255) >> 2];
-                    o |= (uint32_t)((g << 2) | (g >> 4)) << sh;
-                }
-                pixels[i] = o;
+                uint32_t c = pixels[i];
+                pixels[i] = (c & 0xff000000u) | (uint32_t)lut[c >> 16 & 255] << 16 |
+                            (uint32_t)lut[c >> 8 & 255] << 8 | lut[c & 255];
             }
         }
         SDL_UpdateTexture(video.texture, NULL, pixels, video.width * 4);
         SDL_RenderClear(ren);
         SDL_RenderTexture(ren, video.texture, NULL, NULL);
         SDL_RenderPresent(ren);
+        if (sim_paused) SDL_Delay(10);
     }
     /* the objectives for the debriefing (0x1006977c: the player's group's shown ones, done and order byte) */
     stat_result.n = 0;
@@ -2022,6 +2070,7 @@ release_mission:
     vo.voice = 0;
     wave_free(&vo.wave);
     sfx_free();
+    if (audio_paused) audio_set_paused(0);
     ob_radio = NULL;
     sim_frame_free(&video);
     SDL_SetRenderLogicalPresentation(ren, SIM_WIDTH, SIM_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
@@ -2212,6 +2261,10 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&e)) {
             if (display_handle_event(win, &e)) continue;
             if (e.type == SDL_EVENT_QUIT) run = 0;
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                down = 0;
+                front_cancel_mouse(fe);
+            }
             if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 SDL_ConvertEventToRenderCoordinates(ren, &e);
                 float fx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x;
@@ -2238,8 +2291,12 @@ int main(int argc, char **argv)
         front_tick(fe, SDL_GetTicks());
         int r = front_poll(fe);
         if (r == FRONT_QUIT) run = 0;
-        if (r == FRONT_MOVIE) {
+        if (r == FRONT_MOVIE || r == FRONT_LAUNCH) {
+            down = 0;
+            front_cancel_mouse(fe);
             front_sound_pause(fe);
+        }
+        if (r == FRONT_MOVIE) {
             if (movie_play(ren, argv[1], front_movie(fe)) == 1) run = 0;
         }
         if (r == FRONT_LAUNCH) {
@@ -2247,7 +2304,6 @@ int main(int argc, char **argv)
             snprintf(scn, sizeof scn, "%s", front_scenario(fe));
             for (char *c = scn; *c; c++) *c = (char)tolower((unsigned char)*c);
             SDL_StopTextInput(win);
-            front_sound_pause(fe);
             net *fn = front_net(fe);   /* a multiplayer game (src/mpscreens.h): the sim takes the session over */
             if (fn) netg = fn;
             int res = run_mission(ren, &display, a, argv[1], scn, fn ? NULL : front_squad(fe), front_player_gear(fe));

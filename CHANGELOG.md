@@ -2,6 +2,21 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.1.3 (2026-12-02)
+
+- **Single-player pause.** Alt+P and Pause freeze the mission and audio. The Esc menu and switching away also pause
+  the simulation. LAN missions keep running.
+- **Weapons and cameras.** Quick Space taps register once the gear has powered up. F10 follows the correct missile
+  until it expires. Missile locks follow torso aim, and active lasers follow aim from the mount that fired them.
+- **Display.** Monitor Brightness previews and saves in both Software and Direct3D. Display save failures show a
+  notice while the mission is paused.
+- **Briefings and generated missions.** Moving the pointer leaves the Situation screen open. The mission loader
+  keeps names within their records, and generated enemy placements load correctly. Tour of Duty and LAN handle
+  generation failures in their menus.
+- **Careers.** The pilot creation popup shows the selected allegiance and unit. New multiplayer pilots appear in
+  the multiplayer list, and the career screen opens or deletes the selected pilot. Pilots misfiled by older builds
+  still appear under Tour of Duty.
+
 ## v1.1.2 (2026-12-01)
 
 - **Squad radio.** F2–F7 keep their assigned squad slots after a wingman is lost. An open channel for a lost

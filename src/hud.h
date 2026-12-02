@@ -65,6 +65,7 @@ typedef struct {
     int   hud_original;         /* keep the instruments in the centred 4:3 layout */
     int   hud_off;              /* 0x10118e90 == 0 (F11, or the map): no window draws, the message bar and warn do */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
+    int paused;                 /* draw the manual pause overlay even with the instruments hidden */
     int   frame;                /* animation counter (the nav marker's frames) */
     /* the message box opened (0x1014cb0c: a radio menu is open, 0x10062afd) */
     int   box_open;

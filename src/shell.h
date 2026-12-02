@@ -25,6 +25,7 @@ const char *shell_screen(const shell *s);
 /* mouse at (x, y) in 640 x 480; down: button state. Returns the stem of a button released over itself ("B00STRY"),
  * else NULL. */
 const char *shell_mouse(shell *s, int x, int y, int down);
+void   shell_cancel_mouse(shell *s);
 /* the campaign table entry (0x101ace60; 1..32 the story's missions, 35..38 training) the briefing screens show;
  * loads its BRF. 0 on success. */
 int    shell_set_mission(shell *s, int entry);

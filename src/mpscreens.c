@@ -205,7 +205,12 @@ int mps_tick(mps *m, shell *sh, int state)
     }
     show(m, sh, state);
     if (state == 0x2f && net_started(m->n) > 0 && m->have_ms) {
-        if (!generate(m, m->ms_type, m->ms_seed)) { chat_add(m, "The mission couldn't be generated."); return -1; }
+        if (!generate(m, m->ms_type, m->ms_seed)) {
+            m->have_ms = 0;
+            chat_add(m, "The mission couldn't be generated.");
+            show(m, sh, state);
+            return -1;
+        }
         m->launched = 1;
         return -2;
     }

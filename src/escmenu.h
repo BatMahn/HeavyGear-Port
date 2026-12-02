@@ -57,7 +57,7 @@ int  escmenu_activate(int m, escmenu_vals *v);
 /* the brightness level (0 .. 15) of a slider value (0x10018650: ftol(value x 15), rounded) and back (0x100185e0) */
 int  escmenu_level(int value);
 int  escmenu_value(int level);
-/* the gamma table row for a level (0x1003cc10), 64 entries of 6-bit colour */
-void escmenu_gamma(int level, unsigned char out[64]);
+/* Brightness lookup for one 8-bit colour channel. Software uses the original 6-bit palette curve (0x1003cc10). */
+void escmenu_gamma(int level, int software, unsigned char out[256]);
 
 #endif

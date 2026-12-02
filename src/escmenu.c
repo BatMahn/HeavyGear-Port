@@ -179,8 +179,14 @@ int escmenu_value(int level)
     return (int)((float)level / 15.0f * 65536.0f + 0.5f);
 }
 
-void escmenu_gamma(int level, unsigned char out[64])
+void escmenu_gamma(int level, int software, unsigned char out[256])
 {
     double e = 1.0 / ((double)level * 0.0625 + 0.5);
-    for (int c = 0; c < 64; c++) out[c] = (unsigned char)(int)(pow((double)c / 63.0, e) * 63.0);
+    int max = software ? 63 : 255;
+    int stride = software ? 4 : 1;
+    for (int c = 0; c <= max; c++) {
+        int g = level == 8 ? c : (int)(pow((double)c / max, e) * max);
+        if (software) g = (g << 2) | (g >> 4);
+        for (int i = 0; i < stride; i++) out[c * stride + i] = (unsigned char)g;
+    }
 }

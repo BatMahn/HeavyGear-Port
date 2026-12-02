@@ -206,6 +206,7 @@ heavygear <game folder>                  the front end and the game; in a missio
                                          friend (Shift back), E nearest enemy, Q under the reticle, N nav; C cockpit /
                                          outside, F10 missile view, F9 target display, F8 map, F11 HUD, Z zoom, X radar
                                          zoom; F1 mission channel, F2-F7 squad mates, F12 objectives; Esc the menu;
+                                         Alt+P / Pause to pause a single-player mission, any key to resume;
                                          Ctrl + ` free camera; L the look
 heavygear <game folder> -w              in a window (it starts in borderless full screen; Alt+Enter switches at any
                                          time; HG_WINDOWED=1 does the same as -w)
@@ -223,6 +224,8 @@ ratios from 4:3 to 4:1. The menus and cutscenes use their original 4:3 presentat
 
 In a mission, press Esc and then 6 for Display. Keys 1–5 change the aspect ratio, HUD layout, antialiasing,
 VSync and render resolution. Press 0 to apply and save changes to `hgport.cfg` in the game folder, or Esc to discard them.
+The Esc menu and switching away from the game window pause the simulation in single-player missions.
+Monitor Brightness previews changes in both the Software and Direct3D looks.
 Command-line options override the saved choices for that session.
 The arrow keys also work in the in-mission menu. Up and Down select an item, Left and Right adjust it, and Enter activates it.
 

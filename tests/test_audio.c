@@ -105,6 +105,16 @@ int main(int argc, char **argv)
     CHECK(audio_playing(voice));
     audio_stop(voice);
     CHECK(!audio_playing(voice));
+
+    audio_set_paused(1);
+    voice = audio_play_ex(&loop, 1.0f, 0, 20, 0);
+    CHECK(voice > 0);
+    SDL_Delay(120);
+    CHECK(audio_playing(voice));
+    audio_set_paused(0);
+    Uint64 deadline = SDL_GetTicks() + 1000;
+    while (audio_playing(voice) && SDL_GetTicks() < deadline) SDL_Delay(10);
+    CHECK(!audio_playing(voice));
     audio_close();
     SDL_Quit();
 

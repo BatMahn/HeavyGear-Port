@@ -2638,15 +2638,17 @@ int units_animate(units *us, hg_archive *a, int ticks, const sim_control *pc)
 
 float units_aim_dist(units_aimd *a, int now, float hit)
 {
-    if (!a->init) { a->init = 1; a->last = now; a->target = 50000; a->cur = 50000; a->T = 36; a->c0 = 0; }
+    if (!a->init) {
+        a->init = 1;
+        a->last = now;
+        a->cur = a->c0 = 50000;   /* keep the first aim point ahead of the weapon until a hit sets the range */
+        a->T = 36;
+    }
     if (hit >= 0) a->c0 = hit <= 2000.0f ? 2000 : (int)hit;
     a->target = a->c0;
-    int d = a->target - a->cur;
-    if (d != 0) {
-        int step = d * (now - a->last) / a->T;
-        if ((d < 0 && step <= d) || (d > 0 && step >= d)) a->cur = a->target;
-        else a->cur += step;
-    }
+    int64_t ticks = (int64_t)now - a->last;
+    if (ticks >= a->T) a->cur = a->target;
+    else if (ticks > 0) a->cur += (int)((a->target - a->cur) * ticks / a->T);
     a->last = now;
     return (float)a->cur;
 }

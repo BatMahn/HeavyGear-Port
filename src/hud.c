@@ -107,7 +107,7 @@ static const char *shape_name(int i)
         [61] = "H%cRMISLK", [63] = "HWAYPNT0", [64] = "HWAYPNT1", [65] = "HWAYPNT2", [66] = "HWAYPNT3",
         [67] = "HWAYPNT4", [68] = "HWAYPNT5", [69] = "HWAYPNT6", [70] = "HWAYPNT7", [71] = "HWAYPNT8",
         [72] = "HOFFDOWN", [73] = "HOFFLEFT", [74] = "HOFFRIGH", [75] = "HOFFUPWD", [76] = "H%cTARGT1",
-        [77] = "H%cTARGT2", [78] = "H%cTARGT3", [79] = "H%cTARGT4", [82] = "HCMPSFRN",
+        [77] = "H%cTARGT2", [78] = "H%cTARGT3", [79] = "H%cTARGT4", [81] = "PAUSELGE", [82] = "HCMPSFRN",
     };
     return fixed[i];
 }
@@ -749,4 +749,9 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
      * screen's bottom, colour 7 (the colour table's 0x0e) */
     if (st->warn && st->warn[0])
         text(h, 320 - (int)(text_width(h, st->warn) * 0.5), 479 - 3 * h->font.height, st->warn, 7);
+    if (st->paused) {
+        const hg_shape *pause = &h->s[81];
+        if (pause->px) blit(h, pause, (640 - pause->w) / 2 - pause->x0, (480 - pause->h) / 2 - pause->y0);
+        else text(h, (640 - text_width(h, "PAUSED")) / 2, 240, "PAUSED", 7);
+    }
 }

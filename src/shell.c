@@ -89,7 +89,7 @@ struct shell {
     int         nlist;
     struct { int on, x0, y0, x1, y1, max, cursor; char text[64]; } edit;
     struct { int on, x0, y0, x1, y1; char text[512]; } box;
-    struct { int on, x0, y0, x1, y1; char text[64]; } tbox[SHELL_TBOXES];   /* more FUN_100140a7 boxes */
+    struct { int layer, x0, y0, x1, y1; char text[64]; } tbox[SHELL_TBOXES];   /* more FUN_100140a7 boxes */
     struct { int on, x0, y0, x1, y1, colour; char text[1024]; } area[SHELL_AREAS];   /* shell_area_set */
     char        hidden[16][9];   /* buttons not shown (FUN_1000fdec: the button's +0x88) */
     int         nhidden;
@@ -844,7 +844,7 @@ void shell_popup_close(shell *s)
     s->nlay = 1;
     s->edit.on = 0;
     s->box.on = 0;
-    memset(s->tbox, 0, sizeof s->tbox);
+    for (int i = 0; i < SHELL_TBOXES; i++) if (s->tbox[i].layer == 2) s->tbox[i].layer = 0;
 }
 
 const char *shell_screen(const shell *s)
@@ -960,7 +960,7 @@ void shell_char(shell *s, int ch)
 int shell_tbox_set(shell *s, int k, int x0, int y0, int x1, int y1, const char *text)
 {
     if (k < 0 || k >= SHELL_TBOXES) return -1;
-    s->tbox[k].on = text != NULL;
+    s->tbox[k].layer = text ? s->nlay : 0;
     s->tbox[k].x0 = x0; s->tbox[k].y0 = y0; s->tbox[k].x1 = x1; s->tbox[k].y1 = y1;
     snprintf(s->tbox[k].text, sizeof s->tbox[k].text, "%s", text ? text : "");
     return 0;
@@ -1054,6 +1054,12 @@ const char *shell_mouse(shell *s, int x, int y, int down)
     }
     s->down = down;
     return ret;
+}
+
+void shell_cancel_mouse(shell *s)
+{
+    s->down = 0;
+    s->pressed[0] = 0;
 }
 
 static void blit_idx(uint32_t *out, const uint8_t (*pal)[3], const uint8_t *px, const uint8_t *mask, int w, int h,
@@ -1406,6 +1412,13 @@ static void draw_modes(shell *s, uint32_t *out, const char *scr)
     }
 }
 
+static void draw_text_boxes(shell *s, uint32_t *out, int layer)
+{
+    for (int i = 0; i < SHELL_TBOXES; i++)
+        if (s->tbox[i].layer == layer)
+            text_left(s, out, 9, 0xfe, s->tbox[i].x0, s->tbox[i].y0, s->tbox[i].x1, s->tbox[i].y1, s->tbox[i].text);
+}
+
 void shell_draw(shell *s, uint32_t *out)
 {
     for (int i = 0; i < 640 * 480; i++) out[i] = 0xff000000u;
@@ -1573,6 +1586,7 @@ void shell_draw(shell *s, uint32_t *out)
         if (s->stats[0]) text_left(s, out, 9, 0xfe, 28, 344, 320, 420, s->stats);
     }
     for (int i = 0; i < s->nlist; i++) draw_list(s, out, &s->list[i]);
+    draw_text_boxes(s, out, 1);
     if (s->nlay > 1) draw_layer(s, out, &s->lay[1], hover, 0);
     if (s->edit.on) {
         /* FUN_10013d9d: the text with '|' at the cursor */
@@ -1581,8 +1595,7 @@ void shell_draw(shell *s, uint32_t *out)
         text_left(s, out, 9, 0xfe, s->edit.x0, s->edit.y0, s->edit.x1, s->edit.y1, t);
     }
     if (s->box.on) text_left(s, out, 9, 0xfe, s->box.x0, s->box.y0, s->box.x1, s->box.y1, s->box.text);
-    for (int k = 0; k < SHELL_TBOXES; k++)
-        if (s->tbox[k].on) text_left(s, out, 9, 0xfe, s->tbox[k].x0, s->tbox[k].y0, s->tbox[k].x1, s->tbox[k].y1, s->tbox[k].text);
+    if (s->nlay > 1) draw_text_boxes(s, out, 2);
     for (int i = 0; i < SHELL_AREAS; i++)
         if (s->area[i].on)
             text_left(s, out, 9, (uint8_t)s->area[i].colour, s->area[i].x0, s->area[i].y0, s->area[i].x1, s->area[i].y1,

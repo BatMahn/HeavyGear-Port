@@ -37,6 +37,11 @@ int main(void)
     barracks_build(&c, &b);
     CHECK(b.nunit == 2 && b.unit[1] == 12 && b.unit_sel == 1 && b.rank_pic == 0x87, "south units %d", b.nunit);
     CHECK(!strcmp(barracks_priority_name(0), "C9") && !strcmp(barracks_priority_name(26), "A1"), "priority names");
+    career_char pilots[] = {{.type = 0}, {.type = 3}, {.type = 2}};
+    career careers = {.c = pilots, .count = 3, .last = {0, 1, 2}};
+    career_delete(&careers, 1);
+    CHECK(careers.count == 2 && careers.c[1].type == 2 && careers.last[0] == 0 && careers.last[1] == -1 &&
+          careers.last[2] == 1, "deleting a multiplayer pilot should preserve the other career selections");
     /* the option blocks round trip */
     options o;
     options_load(&o, "/nonexistent", 0);

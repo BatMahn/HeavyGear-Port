@@ -60,7 +60,7 @@ void views_init(views *v, int now)
     v->before = VIEW_COCKPIT;
     v->orbit = 180.0f;   /* 0x10110400 */
     v->zoom = v->zoom1 = v->zoom2 = 1.0f;
-    v->missile = -1;
+    v->last_missile.slot = v->followed_missile.slot = -1;
     /* 0x10036cf0 */
     filt_set(&v->fx, now, 0, 0.5f, 0);
     filt_set(&v->fz, now, 0, 0.5f, 0);
@@ -192,6 +192,42 @@ void views_ordinance(const float pos[3], const float vel[3], camera *cam)
     cam->roll = 0;
     cam->yaw = atan2f(vel[0], vel[2]) * 180.0f / PI_F;
     cam->pitch = 0;
+}
+
+static const combat_shot *view_missile_at(const combat_shots *shots, view_missile missile)
+{
+    if (missile.slot < 0) return NULL;
+    const combat_shot *shot = &shots->shot[missile.slot];
+    return shot->active && shot->serial == missile.serial ? shot : NULL;
+}
+
+void views_note_missiles(views *v, const combat_shots *shots, int player)
+{
+    for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
+        const combat_shot *shot = &shots->shot[i];
+        if (!shot->active || shot->owner != player || shot->serial <= v->last_missile.serial) continue;
+        int kind = gear_weapon_kind(shot->type);
+        if (kind == 0x3e || kind == 0x3f || kind == 0x41) v->last_missile = (view_missile){i, shot->serial};
+    }
+}
+
+void views_open_missile(views *v, const combat_shots *shots)
+{
+    if (v->view == VIEW_ORDINANCE || !view_missile_at(shots, v->last_missile)) return;
+    v->followed_missile = v->last_missile;
+    v->before = v->view;
+    v->view = VIEW_ORDINANCE;
+}
+
+const combat_shot *views_follow_missile(views *v, const combat_shots *shots)
+{
+    if (v->view != VIEW_ORDINANCE) return NULL;
+    const combat_shot *shot = view_missile_at(shots, v->followed_missile);
+    if (!shot) {
+        v->followed_missile.slot = -1;
+        v->view = v->before;
+    }
+    return shot;
 }
 
 /* the record named dum_rash, else rash (0x100c4c8e: two 0x1004dfa3 lookups; the tag is the name's characters 4..7) */

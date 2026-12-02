@@ -62,7 +62,8 @@ static int weapon_motion(int type)
     return type == 0x1c || type == 0x26 || type == 0x27 ? 3 : 0;
 }
 
-static void spawn(combat_shots *s, int owner, int type, int power, const float from[3], const float to[3], int lock)
+static void spawn(combat_shots *s, int owner, int type, int power, const float from[3], const float to[3], int lock,
+                  int mount_kind)
 {
     const gear_weapon_stats *st = &gear_weapon_stat[type];
     float dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
@@ -107,11 +108,13 @@ static void spawn(combat_shots *s, int owner, int type, int power, const float f
         p->ay = -GRAVITY * (float)st->gravity;
         p->life = st->life;
         p->beam = st->beam;
+        p->mount_kind = mount_kind;
         if (st->beam) {
             /* a beam (0x100baf31): it takes a slot of the beam pool, its life the weapon's +0x5c less the weapon
              * slot's +0x10 (0 here: that field isn't traced), its ray the vehicle's mount along its aim; the tests
              * are combat_beams_frame's */
             p->dir[0] = dx / l; p->dir[1] = dy / l; p->dir[2] = dz / l;
+            p->end[0] = p->x; p->end[1] = p->y; p->end[2] = p->z;
             p->vx = p->vy = p->vz = p->ay = 0;
         }
         p->target = (st->sflags & 1) ? lock : -1;   /* 0x100bb425: a guided weapon takes the slot's target */
@@ -147,8 +150,9 @@ int combat_weapons_tick(combatant *c, int owner, int trigger, const float from[3
             c->timer[k] = 0;
             {
                 float f[3] = {from[0], from[1], from[2]};
-                if (mount) mount(mctx, c->gr.weapon[k].kind, f);
-                spawn(s, owner, t, st->power + c->gr.weapon[k].power_bonus, f, to, c->lock);
+                int kind = c->gr.weapon[k].kind;
+                if (mount) mount(mctx, kind, f);
+                spawn(s, owner, t, st->power + c->gr.weapon[k].power_bonus, f, to, c->lock, kind);
                 fired++;
             }
             if (!c->unlimited_ammo && --c->ammo[k] <= 0) { c->state[k] = -1; break; }
@@ -494,7 +498,7 @@ int combat_beams_frame(combat_shots *s, const combat_world *w, int ticks)
         if (st->kind == 4 || st->kind == 6) p->active = 0;   /* one test */
         if (w->beam_ray) {
             float f[3], d[3];
-            if (!w->beam_ray(w->ctx, p->owner, p->type, f, d)) { p->active = 0; continue; }
+            if (!w->beam_ray(w->ctx, p->owner, p->mount_kind, f, d)) { p->active = 0; continue; }
             float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             p->x = f[0]; p->y = f[1]; p->z = f[2];
             if (l > 1e-6f) { p->dir[0] = d[0] / l; p->dir[1] = d[1] / l; p->dir[2] = d[2] / l; }

@@ -21,6 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 static int check_wtb_fields(void)
 {
@@ -89,6 +95,66 @@ static int check_rgb_pcx(void)
     return ok ? 0 : -1;
 }
 
+static int check_mission_strings(void)
+{
+    static const uint8_t map[16] = {0};
+    static const uint8_t scene[] = {
+        'B','W','D',0, 0,0,0,0, 0,0,0,0,
+        'I','N','C','L',15,0,0,0, 0,0,'c','h','i','l','d',
+        'B','T','A','G',12,0,0,0, 'E','C','H','O',
+        'N','A','V','P',40,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 'G','a','t','e',
+        'N','A','V','P',36,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+        'M','U','S','I',12,0,0,0, 0,0,'0','2',
+        'L','T','B','L',14,0,0,0, 0,0,'L','U','M','A',
+        'E','T','A','G',8,0,0,0,
+    };
+    static const uint8_t child[] = {
+        'B','W','D',0, 0,0,0,0, 0,0,0,0,
+        'V','I','E','W',16,0,0,0, 0,0,0,0, 0x34,0x12,0,0,
+    };
+    const struct { const char *name; const uint8_t *data; size_t size; } files[] = {
+        {"HEAVYG.MAP", map, sizeof map}, {"HEAVYG.PRJ", map, 0},
+        {"test_scn1.bwd", scene, sizeof scene}, {"child.bwd", child, sizeof child},
+    };
+    char path[80], err[100];
+#ifdef _WIN32
+    char dir[40];
+    snprintf(dir, sizeof dir, "test_mission_%d", _getpid());
+    if (_mkdir(dir)) return -1;
+#else
+    char dir[] = "test_mission_XXXXXX";
+    if (!mkdtemp(dir)) return -1;
+#endif
+    int result = -1;
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        fs_join(path, sizeof path, dir, files[i].name);
+        if (fs_write_atomic(path, files[i].data, files[i].size)) goto cleanup;
+    }
+    hg_archive *a = hga_open(dir, err, sizeof err);
+    if (a) {
+        mission m;
+        if (!mission_load(&m, a, "test", err, sizeof err)) {
+            if (m.view_distance == 0x1234 && m.nnav == 2 && !strcmp(m.nav[0].tag, "ECHO") &&
+                !strcmp(m.nav[0].name, "Gate") && !m.nav[1].name[0] &&
+                !strcmp(m.music, "02") && !strcmp(m.luma, "LUMA")) result = 0;
+            mission_free(&m);
+        }
+        hga_close(a);
+    }
+
+cleanup:
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        fs_join(path, sizeof path, dir, files[i].name);
+        remove(path);
+    }
+#ifdef _WIN32
+    _rmdir(dir);
+#else
+    rmdir(dir);
+#endif
+    return result;
+}
+
 static int check_hub_animations(const char *gamedir)
 {
     static const char *names[] = {"B02GBSMK.SMK", "B02TOSMK.SMK", "B09GWSMK.SMK", "B15WDSMK.SMK"};
@@ -118,6 +184,7 @@ int main(int argc, char **argv)
     if (check_wtb_fields()) { fprintf(stderr, "test_data: WTB field handling failed\n"); return 1; }
     if (check_empty_shape()) { fprintf(stderr, "test_data: an empty SHP was accepted\n"); return 1; }
     if (check_rgb_pcx()) { fprintf(stderr, "test_data: RGB PCX decoding failed\n"); return 1; }
+    if (check_mission_strings()) { fprintf(stderr, "test_data: mission strings crossed a chunk boundary\n"); return 1; }
     if (argc < 2) { printf("test_data: no game folder given - skipped\n"); return 0; }
     char err[256];
     hg_archive *a = hga_open(argv[1], err, sizeof err);

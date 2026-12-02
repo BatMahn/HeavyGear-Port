@@ -28,6 +28,8 @@ void wave_free(hg_wave *w);
 /* 0 on success; without an audio device everything below does nothing */
 int  audio_open(void);
 void audio_close(void);
+/* Stop advancing the mixer until playback resumes. */
+void audio_set_paused(int paused);
 /* play a sample (the wave must outlive the voice); vol 0..1. Returns a voice id (> 0), 0 if none. */
 int  audio_play(const hg_wave *w, float vol, int loop);
 /* pan in DirectSound's hundredths of a dB (-10000 left .. 10000 right), the start delayed by delay_ms */

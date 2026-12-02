@@ -226,6 +226,7 @@ struct front {
     int         g_root;                /* the equipment id the view's root object was made from, -1 none */
     int         g_list_key;            /* the skeleton and side the list was filled for */
     int         g_mouse;               /* the mouse button is held on the view (+0x9e) */
+    int         mouse_down, mouse_ignored;
     int         key_left, key_right;   /* the arrow keys held (GetKeyboardState, FUN_100f1516) */
     char        b_gear[32];            /* the gear the briefing's view shows */
     int         b_dark, b_nolaunch;    /* its tech over the game's level; the launch disabled (0x100fcb39) */
@@ -247,7 +248,7 @@ struct front {
     int         t_faction, t_unit;   /* B08's spinners */
     int         t_types[16], t_ntypes, t_sel;   /* B04's mission types */
     rmg         t_rmg;          /* the last generated mission */
-    int         t_ok;       /* the launch is training's (string 2's scenario, no squad, no career update) */
+    int         t_ok;           /* the selected Tour of Duty mission generated successfully */
     shell_barracks bar;          /* the barracks' contents (src/barracks.h) */
     options     opt;             /* hgdif.cfg / hgsnd.cfg (src/options.h) */
     char        dir[1100];       /* the game folder */
@@ -259,10 +260,11 @@ struct front {
 #define GARAGE_VY0 88
 #define GARAGE_VX1 469
 #define GARAGE_VY1 461
+enum { B08_X = 159, B08_Y = 33 };   /* B08LOCXY */
 
 static int is_popup(int state)
 {
-    return state == 0x13 || state == 0x48 || state == 0x3f || state == 0x15 || state == 0x31;   /* B21 / B49: SHP popups */
+    return state == 0x08 || state == 0x13 || state == 0x48 || state == 0x3f || state == 0x15 || state == 0x31;
 }
 
 static const char *screen_of(int state)
@@ -283,6 +285,12 @@ static void save(front *f)
 static int game_class(const front *f)
 {
     return f->cur >= 0 && f->cur < f->k.count ? career_class(f->k.c[f->cur].type) : 0;
+}
+
+static int selected_game(front *f)
+{
+    int row = shell_list_selected(f->sh, f->state == 0x01 ? "B01CLIST" : "B20CLIST");
+    return row >= 0 && row < f->nlist_game ? f->list_game[row] : -1;
 }
 
 /* B20's lists: the games of the kind chosen in the main menu (FUN_100ea1b2), the current one selected; the
@@ -308,8 +316,10 @@ static void fill_missions(front *f)
  * with no game selected */
 static void b01_info(front *f)
 {
-    int g = shell_list_selected(f->sh, "B01CLIST");
-    const career_char *c = g >= 0 && g < f->nlist_game ? &f->k.c[f->list_game[g]] : NULL;
+    int g = selected_game(f);
+    const career_char *c = g >= 0 ? &f->k.c[g] : NULL;
+    shell_disable(f->sh, "B01ACCT", !c);
+    shell_disable(f->sh, "B01DEL_", !c);
     char m[16], k[16];
     if (c) { snprintf(m, sizeof m, "%d", c->stat[3]); snprintf(k, sizeof k, "%d", c->stat[6]); }
     shell_tbox_set(f->sh, 0, 314, 135, 410, 158, c ? m : "");
@@ -493,14 +503,13 @@ static void set_cur(front *f, int i)
     if (i >= 0 && i < f->k.count) f->k.last[last_slot(career_class(f->k.c[i].type))] = i;
 }
 
-/* leaving the main menu (FUN_101391b8's screen event 1, FUN_100eabb6 -> FUN_10136f6d): the current game becomes the
- * last one selected of the class var 0x29 names; FUN_10136e50 walks the list that many places, so -1 (none yet)
- * lands on the first game, and a place past the end leaves the current game as it is */
+/* Select the remembered career if it belongs to this screen, otherwise start on this class's first career. */
 static void last_game(front *f)
 {
-    int c = f->var[0x29], i = f->k.last[last_slot(c < 0 || c > 2 ? 0 : c)];
-    if (i < 0) i = 0;
-    if (i < f->k.count) f->cur = i;
+    int cls = f->var[0x29], i = f->k.last[last_slot(cls)];
+    if (i >= 0 && i < f->k.count && career_class(f->k.c[i].type) == cls) { f->cur = i; return; }
+    f->cur = -1;
+    for (i = 0; i < f->k.count; i++) if (career_class(f->k.c[i].type) == cls) { f->cur = i; break; }
 }
 
 static void spinners_show(front *f)
@@ -524,6 +533,10 @@ static int mp_state(int st) { return st == 0x15 || st == 0x24 || st == 0x31 || s
 static void enter(front *f, int state)
 {
     if (state == 0x3a) state = 0x24;   /* B58 (FUN_1015e872): the session layer opened, then B36 */
+    if (state == 0x15 && f->state == 0x01 && f->mp && !mps_net(f->mp)) {
+        mps_close(f->mp);
+        f->mp = NULL;
+    }
     if (mp_state(state) && !f->mp)
         f->mp = mps_open(f->a, f->cur >= 0 && f->cur < f->k.count ? f->k.c[f->cur].name : "Player");
     if (f->narr_on) narration_stop(f);
@@ -533,6 +546,13 @@ static void enter(front *f, int state)
         if (!is_popup(f->state)) f->under = f->state;
         f->state = state;
         shell_popup(f->sh, screen_of(state));
+        if (state == 0x08) {
+            /* B08's name entry is relative to the career creation popup (B08LOCXY). */
+            shell_edit_set(f->sh, B08_X + 72, B08_Y + 43, B08_X + 245, B08_Y + 65, 0xf, "");
+            f->t_faction = 1;
+            f->t_unit = tour_units(f->t_faction, NULL);
+            tour_b08(f);
+        }
         /* the builders' rectangles: B19's entry at (72, 53) in the popup at (159, 163), its text area 173 x 22,
          * 16 characters (FUN_101490b5); B72's text at (28, 20) in the popup at (192, 152), 193 x 90 (FUN_1016aae2) */
         if (state == 0x13) shell_edit_set(f->sh, 159 + 72, 163 + 53, 159 + 72 + 173, 163 + 53 + 22, 0x10, "");
@@ -559,16 +579,6 @@ static void enter(front *f, int state)
     if (state == 0x14) { fill_games(f); b20_controls(f); }
     if (mp_state(state)) mps_enter(f->mp, f->sh, state);
     if (state == 0x01) fill_games(f);
-    if (state == 0x08) {
-        /* B08: the name (FUN_1000fe8f in B08_TEXT's place), the allegiance and the unit */
-        /* FUN_10145504: the entry (FUN_10013137) at (72, 43), 173 x 22, 15 characters; the allegiance spinner
-         * (FUN_100edc85 -> FUN_100edcdd, var 0x29 non-zero: North (1), South (0)) starts on North, the unit spinner
-         * (FUN_100edd82 -> FUN_100edde3) on its faction's default */
-        shell_edit_set(f->sh, 72, 43, 72 + 173, 43 + 22, 0xf, "");
-        f->t_faction = 1;
-        f->t_unit = tour_units(f->t_faction, NULL);
-        tour_b08(f);
-    }
     if (state == 0x04) {
         /* B04 on entering: var 0x16 = 0, var 0x1a = 0x22 (the random mission), the list filled (0x100fcfcf) and
          * the generator run for its first entry */
@@ -644,11 +654,9 @@ static void pop(front *f)
         run(f, a);
         return;
     }
-    /* B20 back from its confirmation: delete the selected game when accepted */
-    if (was == 0x48 && f->state == 0x14 && f->var[0x2a] == 1) {
-        int g = shell_list_selected(f->sh, "B20CLIST");
-        if (g >= 0 && g < f->nlist_game) {
-            int i = f->list_game[g];
+    if (was == 0x48 && (f->state == 0x01 || f->state == 0x14) && f->var[0x2a] == 1) {
+        int i = selected_game(f);
+        if (i >= 0) {
             career_delete(&f->k, i);
             if (f->cur == i) f->cur = -1;
             else if (f->cur > i) f->cur--;
@@ -668,7 +676,14 @@ static void tour_run_gen(front *f)
     int level = squad_tech_level(c->type, c->stat[0], c->a8c[tour_faction(c->type) == 1 ? 2 : 6], c->stat[7]);
     int alone = 0;
     f->t_ok = tour_generate(f->a, c, level, f->var[0x15], f->var[0x16], f->var[0x17], &f->t_rmg, &alone);
-    if (!f->t_ok) { fprintf(stderr, "tour: the mission generator failed (type %d)\n", f->var[0x17]); return; }
+    shell_area_set(f->sh, 0, 370, 338, 604, 397, 0xfe,
+                   f->t_ok ? NULL : "Could not generate this mission. Select another mission or try again.");
+    if (!f->t_ok) {
+        f->str[2][0] = 0;
+        f->str[3][0] = 0;
+        fprintf(stderr, "tour: the mission generator failed (type %d)\n", f->var[0x17]);
+        return;
+    }
     /* 0x100fcc3f's results: string var 2 the scenario, string var 3 the type's name, var 0x19 the region, stats
      * 14 / 15 the region and local_24 */
     snprintf(f->str[2], sizeof f->str[2], "%s", f->t_rmg.scenario);
@@ -694,12 +709,9 @@ static void tour_types(front *f)
 
 static void tour_b08(front *f)
 {
-    static char line[64];
-    snprintf(line, sizeof line, "%s", f->t_faction == 1 ? "North" : "South");
-    const char *items[1] = {line};
-    shell_list_set(f->sh, "B08ALLEG", items, 1, 0);
-    const char *u[1] = {barracks_unit_name(f->t_unit)};
-    shell_list_set(f->sh, "B08ULIST", u, 1, 0);
+    shell_tbox_set(f->sh, 4, B08_X + 105, B08_Y + 100, B08_X + 211, B08_Y + 120,
+                   f->t_faction == 1 ? "North" : "South");
+    shell_tbox_set(f->sh, 5, B08_X + 49, B08_Y + 163, B08_X + 269, B08_Y + 185, barracks_unit_name(f->t_unit));
 }
 
 static void run(front *f, const action *act)
@@ -738,8 +750,9 @@ static void run(front *f, const action *act)
             break;
         }
         case OP_SELECT_GAME: {
-            int g = shell_list_selected(f->sh, "B20CLIST");
-            if (g >= 0 && g < f->nlist_game) set_cur(f, f->list_game[g]);
+            int i = selected_game(f);
+            if (i < 0) return;
+            set_cur(f, i);
             break;
         }
         case OP_LIST_VAR: {
@@ -759,8 +772,8 @@ static void run(front *f, const action *act)
             f->training = 0;
             if (f->cur >= 0) {
                 int m = f->var[x->a];
-                if (m == 0x22) m = f->var[x->b];
-                if (m > 0) f->k.c[f->cur].stat[CAREER_MISSION] = m;
+                if (m == 0x22) f->k.c[f->cur].stat[CAREER_MISSION] = f->var[x->b];
+                else if (m > 0) f->k.c[f->cur].stat[CAREER_MISSION] = m;
             }
             break;
         case OP_MISSION_VAR:
@@ -864,10 +877,12 @@ static void run(front *f, const action *act)
         }
         case OP_TOUR_NEW: {
             const char *name = shell_edit_text(f->sh);
-            if (name[0]) {
-                int i = tour_new_game(&f->k, name, f->t_faction, f->t_unit);
-                if (i >= 0) set_cur(f, i);
-            }
+            if (!name[0]) return;
+            int i = tour_new_game(&f->k, name, f->t_faction, f->t_unit);
+            if (i < 0) return;
+            /* Multiplayer careers use types 3 and 4 for North and South. */
+            if (f->var[0x29] == 2) f->k.c[i].type += 3;
+            set_cur(f, i);
             break;
         }
         case OP_TOUR_PICK:
@@ -887,7 +902,10 @@ static void run(front *f, const action *act)
             if (i >= 0 && i < f->t_ntypes) f->var[0x17] = f->t_types[i];
             break;
         }
-        case OP_TOUR_GEN: tour_run_gen(f); break;
+        case OP_TOUR_GEN:
+            tour_run_gen(f);
+            if (!f->t_ok) return;
+            break;
         case OP_MP: {
             if (!f->mp) f->mp = mps_open(f->a, f->cur >= 0 && f->cur < f->k.count ? f->k.c[f->cur].name : "Player");
             int to = mps_action(f->mp, f->sh, x->a, x->b, shell_edit_text(f->sh));
@@ -1016,12 +1034,19 @@ void front_close(front *f)
 
 void front_mouse(front *f, int x, int y, int down)
 {
-    if (f->pending) return;     /* the shell plays the animation; clicks wait */
+    if (f->pending || f->mouse_ignored) {   /* finish an animation-time press without dispatching it */
+        front_cancel_mouse(f);
+        f->mouse_ignored = down;
+        return;
+    }
+    int pressed = down && !f->mouse_down;
+    int released = !down && f->mouse_down;
+    f->mouse_down = down;
     const char *b = shell_mouse(f->sh, x, y, down);
     if (f->state == 0x14) b20_controls(f);   /* after every event (event 0x21) */
     if (f->state == 0x01) b01_info(f);       /* FUN_100ebbde: the boxes follow the list's selection */
     /* the situation screen: a click anywhere returns to the state in var 1 */
-    if (f->state == 0x3e && !down && !b) { enter(f, f->var[1]); return; }
+    if (f->state == 0x3e && released && !b) { enter(f, f->var[1]); return; }
     if (f->state == 0x07) {
         /* the view's rectangle (0x101e175a, FUN_1013fa9f's FUN_100a6bb5): a drag from the list entering it is event 0xf
          * (FUN_10027bea: the mouse captured by another control), which deselects and sets +0x9e (no turning); leaving
@@ -1034,7 +1059,7 @@ void front_mouse(front *f, int x, int y, int down)
     if (f->state == 0x07 && !b) {
         /* the gear editor: an item dragged from the list (FUN_100b2dac) and dropped on the model (FUN_100c515d) */
         int in_view = x >= GARAGE_VX0 && x <= GARAGE_VX1 && y >= GARAGE_VY0 && y <= GARAGE_VY1;
-        if (down && f->g_drag < 0) {
+        if (pressed && f->g_drag < 0) {
             int i = shell_garage_pick(f->sh, x, y);
             if (i >= 0 && f->g_top + i < f->g_n) f->g_drag = f->g_ids[f->g_top + i];
             else if (in_view) {
@@ -1082,6 +1107,13 @@ void front_mouse(front *f, int x, int y, int down)
         if (buttons[i].state == f->state && !strcmp(buttons[i].stem, stem)) { run(f, buttons[i].act); return; }
 }
 
+void front_cancel_mouse(front *f)
+{
+    shell_cancel_mouse(f->sh);
+    f->mouse_down = f->mouse_ignored = f->g_mouse = 0;
+    f->g_drag = -1;
+}
+
 void front_key(front *f, int vk)
 {
     if (vk == 0x1b) {
@@ -1119,7 +1151,8 @@ int front_poll(front *f)
         snprintf(f->scenario, sizeof f->scenario, "%.15s", f->str[2][0] ? f->str[2] : "M33_SCN1");
         return r;
     }
-    if (r == FRONT_LAUNCH && f->var[0x1a] == 0x22 && game_class(f) == 1 && f->t_ok) {
+    if (r == FRONT_LAUNCH && f->var[0x1a] == 0x22 && game_class(f) == 1) {
+        if (!f->t_ok) return FRONT_RUN;
         snprintf(f->scenario, sizeof f->scenario, "%.15s", f->t_rmg.scenario);   /* string var 2 */
         return r;
     }

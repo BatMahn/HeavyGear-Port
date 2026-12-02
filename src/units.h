@@ -182,8 +182,9 @@ void units_ai_tick(units *us, world *w, const units_goal goal[16], combat_shots 
 
 /* The aim distance (the vehicle record's lag at +0xa8: +0xac its target, +0xb0 the distance, 0.2 s; 0x1001fa46
  * starts it at 50000; 0x100bcd98 each move): the 150000 ray from the eye along the aim (0x100bcf44) striking a
- * vehicle (0x100) or a structure (0x200) first sets +0xc0 to its distance (2000 at least), kept otherwise (0 at the
- * start); the target is +0xc0, stepped by 0x10039bd2 (integer: (target - cur) x ticks / T, T = 36). The shots and
+ * vehicle (0x100) or a structure (0x200) first sets +0xc0 to its distance (2000 at least), kept otherwise. The port
+ * starts the stored distance at 50000 so shots converge ahead of the muzzle before the first hit. The target is
+ * +0xc0, stepped by 0x10039bd2 (integer: (target - cur) x ticks / T, T = 36). The shots and
  * the reticle aim at that distance along the ray (0x10055de4, 0x100bcec7). */
 typedef struct { int last, target, cur, T, c0, init; } units_aimd;
 /* hit: the struck vehicle's / structure's distance, or -1; now: sim ticks. Returns the aim distance. */

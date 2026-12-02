@@ -185,4 +185,8 @@ void career_delete(career *k, int i)
     if (i < 0 || i >= k->count) return;
     memmove(&k->c[i], &k->c[i + 1], (size_t)(k->count - i - 1) * sizeof *k->c);
     k->count--;
+    for (int j = 0; j < 3; j++) {
+        if (k->last[j] == i) k->last[j] = -1;
+        else if (k->last[j] > i) k->last[j]--;
+    }
 }

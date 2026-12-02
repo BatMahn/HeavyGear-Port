@@ -33,9 +33,11 @@ static void m3mul(const float *a, const float *b, float *o)
 typedef struct { float r[9], t[3]; } blk_xf;
 
 /* idxmap: OBJ index -> obj slot within the current record (-1 none). blk: the enclosing block's matrix, or NULL. */
-static void add_obj(mission *m, const uint8_t *c, int ground, const blk_xf *blk, int *idxmap)
+static int add_obj(mission *m, const uint8_t *c, int ground, const blk_xf *blk, int *idxmap)
 {
-    m->obj = realloc(m->obj, (size_t)(m->nobj + 1) * sizeof *m->obj);
+    mission_obj *objects = realloc(m->obj, (size_t)(m->nobj + 1) * sizeof *objects);
+    if (!objects) return -1;
+    m->obj = objects;
     mission_obj *o = &m->obj[m->nobj++];
     memset(o, 0, sizeof *o);
     int k;
@@ -74,6 +76,7 @@ static void add_obj(mission *m, const uint8_t *c, int ground, const blk_xf *blk,
     }
     o->ground = ground;
     if (index >= 0 && index < 4096) idxmap[index] = m->nobj - 1;
+    return 0;
 }
 
 /* 0x100c1120 */
@@ -91,6 +94,12 @@ static void cpy(char *d, size_t n, const uint8_t *s, size_t max)
     d[k] = 0;
 }
 
+static void chunk_string(char *dst, size_t size, const bwd_chunk *chunk, size_t offset, size_t max)
+{
+    size_t left = chunk->size - offset;   /* callers have already checked for the fixed fields before offset */
+    cpy(dst, size, chunk->data + offset, left < max ? left : max);
+}
+
 static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char *err, size_t errlen)
 {
     if (depth > MAX_DEPTH) return 0;
@@ -104,11 +113,13 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
     int n = bwd_chunks(d, len, c, MAX_CHUNKS);
     if (n < 0) { snprintf(err, errlen, "%s.BWD is malformed", name); free(d); return -1; }
     if (n > MAX_CHUNKS) n = MAX_CHUNKS;
-    bwd_chunk *cc = malloc((size_t)n * sizeof *cc);   /* recursion reuses the static array */
-    memcpy(cc, c, (size_t)n * sizeof *cc);
+    bwd_chunk *cc = malloc((size_t)(n ? n : 1) * sizeof *cc);   /* recursion reuses the static array */
     /* the ground tiles' records: Mnn_GRND, and RANDMESH, the random mission generator's copy of one (0x10067752) */
     int is_grnd = strstr(name, "grnd") != NULL || strstr(name, "randmesh") != NULL;
     int *idxmap = malloc(4096 * sizeof *idxmap);
+    int status = -1;
+    if (!cc || !idxmap) goto out_of_memory;
+    memcpy(cc, c, (size_t)n * sizeof *cc);
     for (int k = 0; k < 4096; k++) idxmap[k] = -1;
     /* the tag the chunks register under (0x100c1152 / 0x1006663a): the record's name, a BTAG's name to its ETAG
      * (then the record's again), "$" after an MTBL chunk (0x101245ec); each opening is a scope */
@@ -124,11 +135,10 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
         const char *t = cc[i].tag;
         if (!strcmp(t, "INCL") && cc[i].size >= 3) {
             char inc[16];
-            int k;
-            for (k = 0; k < 10 && cc[i].data[2 + k]; k++) inc[k] = (char)tolower(cc[i].data[2 + k]);
-            inc[k] = 0;
+            chunk_string(inc, sizeof inc, &cc[i], 2, 10);
+            for (char *p = inc; *p; p++) *p = (char)tolower((unsigned char)*p);
             if (!strcmp(inc, "userstar") && m->user_seq < 0) m->user_seq = m->reg_seq++;
-            if (load_rec(m, a, inc, depth + 1, err, errlen) < 0) { free(idxmap); free(cc); free(d); return -1; }
+            if (load_rec(m, a, inc, depth + 1, err, errlen) < 0) goto done;
         } else if (!strcmp(t, "BLKX") && cc[i].size >= 36) {
             for (int k = 0; k < 3; k++) {
                 bturn[k] = rd_i32(cc[i].data + 0x0c + k * 4);
@@ -160,10 +170,10 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
         } else if (!strcmp(t, "ENDB")) {
             if (bdepth > 0) bdepth--;
         } else if (!strcmp(t, "OBJ") && cc[i].size >= 60) {
-            add_obj(m, cc[i].data, is_grnd, bdepth > 0 ? &bstack[bdepth - 1] : NULL, idxmap);
+            if (add_obj(m, cc[i].data, is_grnd, bdepth > 0 ? &bstack[bdepth - 1] : NULL, idxmap)) goto out_of_memory;
         } else if ((!strcmp(t, "TLUT") || !strcmp(t, "MLUT")) && cc[i].size >= 3) {
             char nm[16];
-            snprintf(nm, sizeof nm, "%.10s", (const char *)cc[i].data + 2);
+            chunk_string(nm, sizeof nm, &cc[i], 2, 10);
             material_load(&m->mat, a, nm, t[0] == 'T' ? "TLT" : "MLT");
         } else if (!strcmp(t, "HGXP") && cc[i].size >= 32) {
             const uint8_t *q = cc[i].data;
@@ -173,9 +183,9 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
                 m->fx_count[ty] = cnt;
             }
         } else if (!strcmp(t, "MUSI") && cc[i].size >= 3) {
-            snprintf(m->music, sizeof m->music, "%.12s", (const char *)cc[i].data + 2);
+            chunk_string(m->music, sizeof m->music, &cc[i], 2, 12);
         } else if (!strcmp(t, "LTBL") && cc[i].size >= 3 && !m->luma[0]) {
-            snprintf(m->luma, sizeof m->luma, "%.10s", (const char *)cc[i].data + 2);
+            chunk_string(m->luma, sizeof m->luma, &cc[i], 2, 10);
         } else if (!strcmp(t, "PALG") && cc[i].size >= 16) {
             /* the loader (0x100c1152) copies 20 names of 16 bytes into the palette slots (0x100b962a), a later
              * PALG replacing an earlier one's */
@@ -196,7 +206,7 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             m->lite_mode = rd_i16(q + 0x16);
             m->lite_shadedist = rd_i32(q + 0x18);
         } else if (!strcmp(t, "BTAG") && cc[i].size >= 1) {
-            snprintf(btag, sizeof btag, "%.16s", (const char *)cc[i].data);
+            chunk_string(btag, sizeof btag, &cc[i], 0, 16);
             scope = m->reg_seq++;
         } else if (!strcmp(t, "ETAG")) {
             snprintf(btag, sizeof btag, "%s", name);
@@ -205,7 +215,9 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             /* 0x100c3718 (NAVP branch of 0x100c1152): the nav table holds at most 0x80 entries */
             if (m->nnav < 0x80) {
                 const uint8_t *q = cc[i].data;
-                m->nav = realloc(m->nav, (size_t)(m->nnav + 1) * sizeof *m->nav);
+                mission_nav *navs = realloc(m->nav, (size_t)(m->nnav + 1) * sizeof *navs);
+                if (!navs) goto out_of_memory;
+                m->nav = navs;
                 mission_nav *v = &m->nav[m->nnav++];
                 v->seq = m->reg_seq++;
                 v->scope = scope;
@@ -216,11 +228,13 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
                 v->mask = widen(rd_u16(q + 0x1a));
                 v->radius = (float)rd_u16(q + 0x18) * 100.0f;
                 v->visit = rd_i16(q + 0x10);
-                cpy(v->name, sizeof v->name, q + 0x1c, 0x15);
+                chunk_string(v->name, sizeof v->name, &cc[i], 0x1c, 0x15);
             }
         } else if (!strcmp(t, "GPS") && cc[i].size >= 0x24) {
             const uint8_t *q = cc[i].data;
-            m->gps = realloc(m->gps, (size_t)(m->ngps + 1) * sizeof *m->gps);
+            mission_gps *placements = realloc(m->gps, (size_t)(m->ngps + 1) * sizeof *placements);
+            if (!placements) goto out_of_memory;
+            m->gps = placements;
             mission_gps *g = &m->gps[m->ngps++];
             g->seq = m->reg_seq++;
             g->scope = scope;
@@ -260,7 +274,9 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             }
         } else if (!strcmp(t, "GT") && cc[i].size >= 0x30) {
             const uint8_t *q = cc[i].data;
-            m->tgt = realloc(m->tgt, (size_t)(m->ntgt + 1) * sizeof *m->tgt);
+            mission_target *targets = realloc(m->tgt, (size_t)(m->ntgt + 1) * sizeof *targets);
+            if (!targets) goto out_of_memory;
+            m->tgt = targets;
             mission_target *g = &m->tgt[m->ntgt++];
             memset(g, 0, sizeof *g);
             g->seq = m->reg_seq++;
@@ -296,6 +312,7 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
                 cpy(t->fail_voice, sizeof t->fail_voice, q + 0x15, 9);
                 int n = (int)((cc[i].size + 8 - 0x26) / 0x97);
                 t->obj = calloc((size_t)(n ? n : 1), sizeof *t->obj);
+                if (!t->obj) goto out_of_memory;
                 t->nobj = n;
                 for (int k = 0; k < n; k++) {
                     const uint8_t *x = q + 0x1e + (size_t)k * 0x97;
@@ -328,10 +345,16 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             scope = m->reg_seq++;
         }
     }
+    status = 0;
+    goto done;
+
+out_of_memory:
+    snprintf(err, errlen, "could not allocate the mission data for %s.BWD", name);
+done:
     free(idxmap);
     free(cc);
     free(d);
-    return 0;
+    return status;
 }
 
 int mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t errlen)

@@ -66,11 +66,7 @@ static int write_file(const hg_archive *a, const char *name, const void *d, size
 {
     char p[1024];
     path_of(a, name, p, sizeof p);
-    FILE *f = fopen(p, "wb");
-    if (!f) return 0;
-    int ok = fwrite(d, 1, len, f) == len;
-    fclose(f);
-    return ok;
+    return fs_write_atomic(p, d, len) == 0;
 }
 
 /* 0x10065ff7: a record (name, type) copied whole into a file of the game folder */
@@ -408,7 +404,7 @@ static int write_comput(hg_archive *a, const char *rec, const char *out)
     memset(b, 0, sizeof b);
     size_t w = 0;
     memcpy(b, "BWD\0", 4);                       /* 0x1005cdb6: the header, REV "1.22", DTBL */
-    memcpy(b + 12, "REV \x0c\0\0\0" "1.22", 12);
+    memcpy(b + 12, "REV\0\x0c\0\0\0" "1.22", 12);
     memcpy(b + 24, "DTBL\x1c\0\0\0", 8);
     w = 52;
     size_t dtbl = 24;
@@ -416,10 +412,10 @@ static int write_comput(hg_archive *a, const char *rec, const char *out)
     for (size_t o = 12; o + 8 <= len && got < 2;) {
         uint32_t sz = rd_u32(d + o + 4);
         if (sz < 8 || o + sz > len) break;
-        if (memcmp(d + o, "REV ", 4) && memcmp(d + o, "DTBL", 4)) {
-            memcpy(b + w, "GPS ", 4);
+        if (!memcmp(d + o, "GPS", 4) && sz >= 8 + 0x5a) {
+            memcpy(b + w, "GPS", 4);
             b[w + 4] = 100;
-            memcpy(b + w + 8, d + o + 8, sz - 8 < 0x5a ? sz - 8 : 0x5a);
+            memcpy(b + w + 8, d + o + 8, 0x5a);
             w += 100;
             b[dtbl + 8]++; b[dtbl + 10]++;
             got++;
@@ -429,13 +425,14 @@ static int write_comput(hg_archive *a, const char *rec, const char *out)
     free(d);
     wr_u32(b + 4, (uint32_t)w);
     wr_u32(b + 8, 100);
-    return write_file(a, out, b, w);
+    return got > 0 && write_file(a, out, b, w);
 }
 
 int rmg_generate(rmg *r, hg_archive *a)
 {
     char scn[24], mesh[24], art[24], loc[24], way[24], rock[24], obj[3][24], comp[2][24];
     r->tmpl = -1;
+    r->scenario[0] = 0;
     r->nenemy = 2;
     memset(r->obj, 0, sizeof r->obj);
     memset(r->tag, 0, sizeof r->tag);
@@ -448,6 +445,7 @@ int rmg_generate(rmg *r, hg_archive *a)
     if (r->threat < 0) r->threat = 0;
     if (r->threat > 0x1a) r->threat = 0x1a;
     rmg_srand(r->seed);
+    if (!step_template(r, scn, sizeof scn)) return 0;
     /* 0x10066572: the last mission's files go */
     static const char *const gone[] = {"RAN1SCN1.BWD", "RAN2SCN1.BWD", "RAN3SCN1.BWD", "RAN4SCN1.BWD", "RANDART1.BWD",
         "RANDLOC1.BWD", "RANDWAY1.BWD", "OBJECT01.BWD", "OBJECT02.BWD", "OBJECT03.BWD", "COMPUT01.BWD", "COMPUT02.BWD",
@@ -457,7 +455,6 @@ int rmg_generate(rmg *r, hg_archive *a)
         path_of(a, gone[i], p, sizeof p);
         remove(p);
     }
-    if (!step_template(r, scn, sizeof scn)) return 0;
     step_mesh(r, a, mesh, sizeof mesh);
     step_art(r, a, art, sizeof art);
     if (!step_nobj(r) || !step_objectives(r, obj) || !step_loc(r, loc, sizeof loc) || !step_way(r, way, sizeof way) ||
@@ -467,19 +464,6 @@ int rmg_generate(rmg *r, hg_archive *a)
     r->rock = rng(0x1e) + 1;                                      /* 0x1006bca9 */
     snprintf(rock, sizeof rock, "M51ROC%2.2d", r->rock);
     if (!step_briefing(r, a)) return 0;
-    /* 0x100660ef: the scenario, its objectives' texts named, as RAN<tod + 1>SCN1.BWD */
-    snprintf(r->scenario, sizeof r->scenario, "RAN%dSCN1", (r->tod + 1) % 10);
-    {
-        size_t len;
-        uint8_t *d = hga_load(a, scn, "BWD", &len, NULL);
-        if (!d) return 0;
-        patch_scn(r, d, len);
-        char out[20];
-        snprintf(out, sizeof out, "%s.BWD", r->scenario);
-        int ok = write_file(a, out, d, len);
-        free(d);
-        if (!ok) return 0;
-    }
     if (!copy_record(a, mesh, "BWD", "RANDMESH.BWD") || !copy_record(a, art, "BWD", "RANDART1.BWD") ||
         !copy_record(a, loc, "BWD", "RANDLOC1.BWD") || !copy_record(a, way, "BWD", "RANDWAY1.BWD") ||
         !copy_record(a, rock, "BWD", "RANDROCK.BWD"))
@@ -494,6 +478,17 @@ int rmg_generate(rmg *r, hg_archive *a)
         snprintf(out, sizeof out, "COMPUT0%d.BWD", i + 1);
         if (!(r->mode == 1 ? write_comput(a, comp[i], out) : copy_record(a, comp[i], "BWD", out))) return 0;
     }
+    /* Publish the scenario after its includes have been written. */
+    size_t len;
+    uint8_t *d = hga_load(a, scn, "BWD", &len, NULL);
+    if (!d) return 0;
+    patch_scn(r, d, len);
+    char out[20];
+    snprintf(out, sizeof out, "RAN%dSCN1.BWD", (r->tod + 1) % 10);
+    int ok = write_file(a, out, d, len);
+    free(d);
+    if (!ok) return 0;
+    snprintf(r->scenario, sizeof r->scenario, "RAN%dSCN1", (r->tod + 1) % 10);
     /* 0x10065af2: the template's type name */
     r->movie = -1;
     for (int i = 0; rmg_tmpl_movie[i][0] != 99; i++)

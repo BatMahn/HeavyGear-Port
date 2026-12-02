@@ -71,6 +71,38 @@ static int beam_hits(int type)
     return hits;
 }
 
+static int move_beam(void *ctx, int owner, int mount, float from[3], float dir[3])
+{
+    (void)ctx; (void)owner;
+    from[0] = (float)mount; from[1] = 1000; from[2] = 0;
+    dir[0] = 1; dir[1] = dir[2] = 0;
+    return 1;
+}
+
+static void check_beam_mounts(void)
+{
+    static combat_shots beams;
+    combatant c = {0};
+    c.gr.nweapons = 2;
+    for (int slot = 0; slot < 2; slot++) {
+        c.gr.weapon[slot].type = 33;
+        c.gr.weapon[slot].kind = 13 + slot;
+        c.ammo[slot] = c.state[slot] = 1;
+    }
+    const float from[3] = {0, 1000, 0}, aim[3] = {0, 1000, 2000};
+    for (int slot = 0; slot < 2; slot++) {
+        c.sel = slot;
+        c.trigger_was = 0;
+        for (int tick = 0; tick < 181; tick++) combat_weapons_tick(&c, 0, 1, from, aim, NULL, NULL, &beams);
+    }
+    combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, move_beam};
+    combat_beams_frame(&beams, &w, 1);
+    CHECK(beams.shot[0].active && beams.shot[1].active, "both identical laser slots fired");
+    CHECK(beams.shot[0].x == 13 && beams.shot[1].x == 14, "each live beam keeps its own mount");
+    CHECK(beams.shot[1].dir[0] == 1 && beams.shot[1].dir[2] == 0 && beams.shot[1].end[0] > 14,
+          "the beam follows its updated direction");
+}
+
 /* the shells' pools: two of each kind, models of radius 50 */
 static int cap2(void *ctx, int kind) { (void)ctx; (void)kind; return 2; }
 static float rad50(void *ctx, int kind) { (void)ctx; (void)kind; return 50.0f; }
@@ -166,6 +198,7 @@ int main(void)
         int l = beam_hits(33), r = beam_hits(36);
         CHECK(l == 180 && r == 1, "beam strikes: laser %d (want 180), rail gun %d (want 1)", l, r);
     }
+    check_beam_mounts();
 
 
     {

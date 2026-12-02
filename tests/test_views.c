@@ -26,6 +26,14 @@ int main(void)
     squad.u[1].placed = 0;
     CHECK(units_squad_mate(&squad, 3, 2) == -1, "unplaced squad mate cannot receive orders");
 
+    units_aimd aim = {0};
+    float distance = 0;
+    for (int tick = 0; tick <= 1000; tick++) distance = units_aim_dist(&aim, tick, -1);
+    CHECK(distance == 50000, "the first shot into empty space aims ahead of the muzzle");
+    CHECK(units_aim_dist(&aim, 1036, 100) == 2000, "close hits converge at the minimum range");
+    CHECK(units_aim_dist(&aim, 1000, 12000) == 2000, "a clock correction cannot reverse the aim lag");
+    CHECK(units_aim_dist(&aim, 1036, -1) == 12000, "a lost contact keeps the last sampled range");
+
     hg_axis ax[AX_COUNT];
     hg_axes_init(ax);
     /* zoom_factor rests at 1; held up (rate 6: 192 a tick of speed) it reaches 4, reset brings it back */
@@ -81,6 +89,28 @@ int main(void)
     v.view = VIEW_TRACK;
     views_zoom(&v, 3.0f);
     CHECK(v.zoom == 1.0f, "the track view keeps its own zoom (%g)", v.zoom);
+
+    static combat_shots shots;
+    const int missile_type = 27;   /* ATM */
+    shots.shot[3] = (combat_shot){.active = 1, .owner = 0, .type = missile_type, .serial = 1};
+    shots.shot[2] = (combat_shot){.active = 1, .owner = 5, .type = missile_type, .serial = 2};
+    views_note_missiles(&v, &shots, 0);
+    views_open_missile(&v, &shots);
+    CHECK(v.view == VIEW_ORDINANCE && views_follow_missile(&v, &shots) == &shots.shot[3], "F10 follows the player's missile");
+    shots.shot[1] = (combat_shot){.active = 1, .owner = 0, .type = missile_type, .serial = 3};
+    views_note_missiles(&v, &shots, 0);
+    views_open_missile(&v, &shots);
+    CHECK(views_follow_missile(&v, &shots) == &shots.shot[3], "a later launch leaves the active camera on its shot");
+    shots.shot[3].serial = 4;
+    CHECK(!views_follow_missile(&v, &shots) && v.view == VIEW_TRACK, "a reused slot returns to the previous view");
+    views_open_missile(&v, &shots);
+    CHECK(views_follow_missile(&v, &shots) == &shots.shot[1], "F10 can open the missile launched during the previous view");
+    shots.shot[1].active = 0;
+    CHECK(!views_follow_missile(&v, &shots) && v.view == VIEW_TRACK, "impact ends the missile view");
+    shots.shot[1].active = 1;
+    shots.shot[1].serial = 5;
+    views_open_missile(&v, &shots);
+    CHECK(v.view == VIEW_TRACK, "a stale missile slot cannot reopen the view");
 
     camera projection = {.fov = 90};
     float base_x, base_y, wide_x, wide_y, aa_x, aa_y;

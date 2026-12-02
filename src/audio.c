@@ -207,6 +207,13 @@ int audio_open(void)
     return 0;
 }
 
+void audio_set_paused(int paused)
+{
+    if (!A.st) return;
+    if (paused) SDL_PauseAudioStreamDevice(A.st);
+    else SDL_ResumeAudioStreamDevice(A.st);
+}
+
 void audio_close(void)
 {
     audio_sfl_scan(NULL);

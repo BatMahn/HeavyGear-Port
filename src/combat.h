@@ -84,6 +84,7 @@ typedef struct {
     float arm;                      /* guidance starts once age > arm (+0x82): 0, or for lofted guided weapons (+0x86
                                      * bits 0x21) the flight time to the target's height (0x100af2a0); < 0 not set */
     int   beam;                     /* a beam (the 0x14-slot pool 0x107b7ce0): x, y, z its mount, dir its aim */
+    int   mount_kind;               /* the firing slot's mount, kept even if another slot has the same weapon */
     float dir[3];
     float end[3];                   /* a beam: where its ray ended this frame (what it struck, the ground, its reach) */
     unsigned serial;                /* which firing this is (combat_shots.serial when it left) */
@@ -135,7 +136,7 @@ typedef struct {
     int  (*target_pos)(void *ctx, int id, float out[3]);
     /* a beam's ray now: the firing vehicle's mount (from) and aim (dir, any length; zero keeps the aim as fired); 0
      * if the vehicle is gone, which ends the beam. May be NULL: the ray stays as fired */
-    int  (*beam_ray)(void *ctx, int owner, int type, float from[3], float dir[3]);
+    int  (*beam_ray)(void *ctx, int owner, int mount_kind, float from[3], float dir[3]);
 } combat_world;
 
 /* gdf e.g. "gdhuntea"; internal_scale multiplies the internal points (the player's 6 x) */

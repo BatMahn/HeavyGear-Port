@@ -205,6 +205,8 @@ int  units_add_player(units *us, world *w, hg_archive *a, const char *gdf, int s
 /* a wingman of the player's group (the launch's USERSTAR record: group 0, role 2) in squad slot `slot` (1, 2) */
 int  units_add_mate(units *us, world *w, hg_archive *a, const char *gdf, int slot, int voice);
 int  units_by_gps(const units *us, int gps);
+/* The living, placed squad mate at this radio slot, or -1 if unavailable. */
+int  units_squad_mate(const units *us, int player, int slot);
 /* a group's leader (0x107c8ee0): its GPS leader (0x10042603 from the loader); when the leader is destroyed, or a
  * group has none, the first live member in the group's order that isn't the old leader (0x1000b9d3, from
  * 0x10059e9d / 0x100429f6); -1 if none */

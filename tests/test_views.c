@@ -1,6 +1,7 @@
 /* the sim's analog controls (src/input.h), the radar / HUD state (src/radar.h) and the views' zoom (src/views.h) */
 #include "../src/input.h"
 #include "../src/radar.h"
+#include "../src/units.h"
 #include "../src/views.h"
 
 #include <math.h>
@@ -11,6 +12,20 @@ static int fails;
 
 int main(void)
 {
+    static units squad;
+    squad.n = 4;
+    squad.u[0].group = 0; squad.u[0].slot = 1; squad.u[0].placed = 1;
+    squad.u[1].group = 2; squad.u[1].slot = 2; squad.u[1].placed = 1;
+    squad.u[2].group = 2; squad.u[2].slot = 1; squad.u[2].placed = 1;
+    squad.u[3].group = 2; squad.u[3].player = 1; squad.u[3].placed = 1;
+    CHECK(units_squad_mate(&squad, 3, 1) == 2, "F2 addresses slot 1 in the player's group");
+    CHECK(units_squad_mate(&squad, 3, 2) == 1, "F3 addresses slot 2 regardless of unit order");
+    squad.u[2].cb.dead = 1;
+    CHECK(units_squad_mate(&squad, 3, 1) == -1, "F2 is unavailable after slot 1 is lost");
+    CHECK(units_squad_mate(&squad, 3, 2) == 1, "F3 keeps its recipient after slot 1 is lost");
+    squad.u[1].placed = 0;
+    CHECK(units_squad_mate(&squad, 3, 2) == -1, "unplaced squad mate cannot receive orders");
+
     hg_axis ax[AX_COUNT];
     hg_axes_init(ax);
     /* zoom_factor rests at 1; held up (rate 6: 192 a tick of speed) it reaches 4, reset brings it back */

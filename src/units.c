@@ -2540,6 +2540,17 @@ int units_by_gps(const units *us, int gps)
     return -1;
 }
 
+int units_squad_mate(const units *us, int player, int slot)
+{
+    const int group = us->u[player].group;
+    for (int i = 0; i < us->n; i++) {
+        const unit *u = &us->u[i];
+        if (u->player || u->group != group || u->slot != slot) continue;
+        return u->placed && !u->cb.dead ? i : -1;
+    }
+    return -1;
+}
+
 int units_leader(const units *us, int group)
 {
     if (group < 0 || group >= 16) return -1;

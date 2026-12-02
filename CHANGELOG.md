@@ -2,6 +2,15 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.1.2 (2026-12-01)
+
+- **Squad radio.** F2–F7 keep their assigned squad slots after a wingman is lost. An open channel for a lost
+  wingman can no longer redirect orders to the next pilot.
+- **Radio menu controls.** Pressing or holding a number in the radio menu leaves throttle alone, even after a choice
+  closes the menu. In squad channels, 0 exits the menu. Unused numbers leave the menu open.
+- **Nearest enemy.** E selects the closest eligible hostile vehicle or structure in range.
+- **Simulation timing.** After a long stall or system suspend, a frame advances the simulation by at most 250 ms.
+
 ## v1.1.1 (2026-11-30)
 
 - **Satellite map.** F8 opens a north-up overhead view at a fixed scale. Widescreen shows more terrain to the sides,

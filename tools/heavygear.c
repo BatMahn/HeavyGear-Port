@@ -629,7 +629,7 @@ static int target_ok(const units *us, int pi, int i, int side)
 static const structures *tgt_sts;
 static const world *tgt_w;
 
-static int target_ok_s(const units *us, int pi, int k, int side)
+static int target_ok_s(const units *us, int pi, int k, int side, float *distance)
 {
     if (!tgt_sts || !tgt_msn || k < 0 || k >= tgt_sts->n || k >= tgt_msn->ntgt) return 0;
     const mission_target *g = &tgt_msn->tgt[k];
@@ -640,19 +640,22 @@ static int target_ok_s(const units *us, int pi, int k, int side)
     if (side >= 0 && sd != side) return 0;
     const unit *p = &us->u[pi];
     float dx = x - p->s.x, dy = y - p->s.y, dz = z - p->s.z;
-    return (g->gflags & 0x1000) || SDL_sqrtf(dx * dx + dy * dy + dz * dz) <= 175000.0f;
+    float d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
+    if (distance) *distance = d;
+    return (g->gflags & 0x1000) || d <= 175000.0f;
 }
 
-/* the cycling (0x100af750): the vehicles' table, then the structures' (codes 1000 + k), wrapping; cur the code */
+/* The cycling (0x100af750) walks the vehicle and structure tables, wrapping around the current target. */
 static int next_target(const units *us, int pi, int cur, int dir, int side)
 {
     int nv = us->n, ns = tgt_sts ? tgt_sts->n : 0, n = nv + ns, i;
-    int ci = cur >= 1000 ? nv + cur - 1000 : cur;
+    int ci = cur >= STRUCT_ID ? nv + cur - STRUCT_ID : cur;
     if (ci < 0 || dir == 0) { i = 0; dir = 1; }
     else i = ci + dir;
     for (int k = 0; k < n; k++, i += dir) {
         i = (i % n + n) % n;
-        if (i < nv ? target_ok(us, pi, i, side) : target_ok_s(us, pi, i - nv, side)) return i < nv ? i : 1000 + i - nv;
+        if (i < nv ? target_ok(us, pi, i, side) : target_ok_s(us, pi, i - nv, side, NULL))
+            return i < nv ? i : STRUCT_ID + i - nv;
     }
     return cur;
 }
@@ -661,7 +664,7 @@ static int next_target(const units *us, int pi, int cur, int dir, int side)
  * 175000; none: the target stays */
 static int nearest_enemy(const units *us, int pi, int cur)
 {
-    int best = -1;
+    int best = cur;
     float bd = 3.4e38f;
     for (int i = 0; i < us->n; i++) {
         if (!target_ok(us, pi, i, 1)) continue;
@@ -669,7 +672,11 @@ static int nearest_enemy(const units *us, int pi, int cur)
         float dx = u->s.x - p->s.x, dy = u->s.y - p->s.y, dz = u->s.z - p->s.z, d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
         if (d < bd) { bd = d; best = i; }
     }
-    return best < 0 || bd > 175000.0f ? cur : best;
+    for (int i = 0; tgt_sts && i < tgt_sts->n; i++) {
+        float d;
+        if (target_ok_s(us, pi, i, 1, &d) && d < bd) { bd = d; best = STRUCT_ID + i; }
+    }
+    return bd > 175000.0f ? cur : best;
 }
 
 static int next_nav(const mission *m, int cur, int dir)
@@ -678,17 +685,6 @@ static int next_nav(const mission *m, int cur, int dir)
     for (int k = 1; k <= n; k++) {
         int i = ((cur < 0 ? (dir > 0 ? -1 : 0) : cur) + dir * k + n * 4) % n;
         if (m->nav[i].group == 0 && m->nav[i].visit) return i;   /* the player's group's shown navs (0x100889c9) */
-    }
-    return -1;
-}
-
-/* the player's n-th squad mate (1..6, 0x1000edfa): the player's group's other live vehicles in their order */
-static int squad_mate(const units *us, int n)
-{
-    for (int i = 0; i < us->n; i++) {
-        const unit *u = &us->u[i];
-        if (u->player || u->group != 0 || !u->placed || u->cb.dead) continue;
-        if (--n == 0) return i;
     }
     return -1;
 }
@@ -1066,7 +1062,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     player_active = 0;
     pcp->report = player_report;
     pcp->report_ctx = &rd;
-    float throttle = 0, pitch = 0, tick_ms = 0;
+    float throttle = 0, pitch = 0;
+    int tick_ms = 0;
     int tgt = -1, nav = -1, frame = 0, stgt = -1, reticle_hit = -1;
     int td_on = 0;   /* the target display (0x10123d60, command 0x12: F9) */
     if (getenv("HG_TD")) { td_on = 1; tgt = atoi(getenv("HG_TD")); }   /* a test aid: the display on, that vehicle targeted */   /* stgt: a structure targeted (the cycling's 0x400 | k) */
@@ -1103,6 +1100,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (e.key.repeat) {
                     /* Menu navigation and continuous adjustments may repeat. Confirmations and toggles fire once. */
                     if (menu && kc != SDLK_LEFT && kc != SDLK_RIGHT && kc != SDLK_UP && kc != SDLK_DOWN) continue;
+                    if (kc >= SDLK_0 && kc <= SDLK_9) continue;   /* a held radio choice must not set throttle after closing */
                     if (kc == SDLK_ESCAPE || (kc >= SDLK_F1 && kc <= SDLK_F12) || kc == SDLK_C ||
                         kc == SDLK_H || kc == SDLK_L || kc == SDLK_GRAVE || kc == SDLK_BACKSPACE || kc == SDLK_RETURN)
                         continue;
@@ -1114,7 +1112,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (menu < 0) continue;
                     int want = 1 + (int)(kc - SDLK_F1);
                     if (menu == want) menu = 0;
-                    else if (want == 1 || squad_mate(&us, want - 1) >= 0) { menu = want; sfx_flat("AFXHDMSB", 0, 0, 0x32); }
+                    else if (want == 1 || units_squad_mate(&us, pi, want - 1) >= 0) { menu = want; sfx_flat("AFXHDMSB", 0, 0, 0x32); }
                     else sfx_flat("AFXHDWPS", 0, 0, 0x32);
                     continue;
                 }
@@ -1205,13 +1203,18 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     }
                     continue;
                 }
-                if (menu && kc >= SDLK_1 && kc <= SDLK_9) {
+                if (menu && kc >= SDLK_0 && kc <= SDLK_9) {
                     int item = (int)(kc - SDLK_1);
-                    if (menu == 1 && item < 3) {
+                    if (item < 0) {
+                        if (menu > 1) menu = 0;   /* 0 selects the squad menu's exit entry */
+                        continue;
+                    }
+                    if (item >= (menu == 1 ? 3 : 6)) continue;
+                    if (menu == 1) {
                         int k = objectives_radio_slot(&obj, 0, item);
                         if (k >= 0) objectives_call(&obj, 0, k);   /* 0x10009d0e: the objective becomes a 0x10000 */
-                    } else if (menu > 1 && item < 6) {
-                        int m = squad_mate(&us, menu - 1);
+                    } else {
+                        int m = units_squad_mate(&us, pi, menu - 1);
                         if (m >= 0) mate_order(&us, &rd, m, menu - 1, item, tgt, nav, world_mission(w));
                     }
                     sfx_flat("AFXHDWPS", 0, 0, 0x32);
@@ -1231,10 +1234,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if ((kc == SDLK_BACKSPACE || (kc == SDLK_GRAVE && !ctrl))) pctl.reverse = 1;
                 if (kc == SDLK_M) pctl.feet_to_torso = 1;
                 if (kc == SDLK_KP_5) { pctl.torso_pan = 0; look = 0; }
-                if (kc == SDLK_T && pi >= 0 && !free_cam) { int v = next_target(&us, pi, stgt >= 0 ? 1000 + stgt : tgt, shift ? -1 : 1, -1); if (v >= 1000) { stgt = v - 1000; tgt = -1; } else if (v >= 0) { tgt = v; stgt = -1; } }
-                if (kc == SDLK_Y && pi >= 0 && !free_cam) { int v = next_target(&us, pi, stgt >= 0 ? 1000 + stgt : tgt, shift ? -1 : 1, 1); if (v >= 1000) { stgt = v - 1000; tgt = -1; } else if (v >= 0) { tgt = v; stgt = -1; } }
-                if (kc == SDLK_F && pi >= 0 && !free_cam) { int v = next_target(&us, pi, stgt >= 0 ? 1000 + stgt : tgt, shift ? -1 : 1, 0); if (v >= 1000) { stgt = v - 1000; tgt = -1; } else if (v >= 0) { tgt = v; stgt = -1; } }
-                if (kc == SDLK_E && pi >= 0 && !free_cam) { int v = nearest_enemy(&us, pi, tgt); if (v != tgt) { tgt = v; stgt = -1; } }
+                if (!free_cam && (kc == SDLK_T || kc == SDLK_Y || kc == SDLK_F || kc == SDLK_E)) {
+                    int cur = stgt >= 0 ? STRUCT_ID + stgt : tgt;
+                    int side = kc == SDLK_Y ? 1 : kc == SDLK_F ? 0 : -1;
+                    int v = kc == SDLK_E ? nearest_enemy(&us, pi, cur) : next_target(&us, pi, cur, shift ? -1 : 1, side);
+                    stgt = v >= STRUCT_ID ? v - STRUCT_ID : -1;
+                    tgt = v < STRUCT_ID ? v : -1;
+                }
                 /* COCKPIT_VIEW 'c' (command 0x14): the cockpit to the track view, anything else to the cockpit;
                  * ORDINANCE_VIEW F10 (0x25 -> 0x1001ca8a): the view on the player's last missile while it flies */
                 if (kc == SDLK_C && !ctrl && pi >= 0 && !us.u[pi].cb.dead) {
@@ -1268,7 +1274,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         tgt = reticle_hit;
                         stgt = -1;
                     } else if (reticle_hit >= STRUCT_ID && reticle_hit < STATIC_ID &&
-                               target_ok_s(&us, pi, reticle_hit - STRUCT_ID, -1)) {
+                               target_ok_s(&us, pi, reticle_hit - STRUCT_ID, -1, NULL)) {
                         stgt = reticle_hit - STRUCT_ID;
                         tgt = -1;
                     }
@@ -1310,7 +1316,9 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             break;
         }
         Uint64 now = SDL_GetTicks();
-        float dt = (float)(now - last) / 1000.0f;
+        /* Limit one frame's simulation catch-up after a stall or system suspend. */
+        int elapsed_ms = (int)SDL_min(now - last, 250u);
+        float dt = elapsed_ms / 1000.0f;
         last = now;
         static const bool no_keys[SDL_SCANCODE_COUNT];
         const bool *k = menu ? no_keys : SDL_GetKeyboardState(NULL);
@@ -1341,7 +1349,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             pctl.crouch = k[SDL_SCANCODE_TAB];
             pctl.standup = k[SDL_SCANCODE_S];
             /* the sim's 5 ms ticks */
-            tick_ms += dt * 1000.0f;
+            tick_ms += elapsed_ms;
             /* weapon_fire: Space (KEYBOARD.MAP). The aim: along the view at the aim distance (0x100bcd98's lag, set by
              * the 150000 ray of 0x100bcf44 striking a vehicle or a structure; src/units.h units_aim_dist) */
             int trig = k[SDL_SCANCODE_SPACE];
@@ -1350,7 +1358,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (trig && !trig_was && pcp->state[pcp->sel] < 0 && !pcp->dead) sfx_flat("AFXWPMTY", -1000, 0, 0x32);
             trig_was = trig;
             /* the effects' harm once a frame, for the frame's ticks (0x1001c40d: dt x power, truncated) */
-            int frame_ticks = (int)(tick_ms / SIM_TICK_MS);
+            int frame_ticks = tick_ms / SIM_TICK_MS;
             /* the analog controls once a frame with its ticks (0x10048c58; INPUTW.MAP: zoom_factor Z / Shift+Z /
              * Ctrl+Z, track_distance Z / Shift+Z, pilot_tilt and track_height Ctrl+Up / Down, eyepoint_pan
              * Ctrl+Left / Right) */
@@ -1827,7 +1835,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             }
             /* the target: a structure (0x400 | k) at its object */
             float focal = world_focal(&cam, SIM_HEIGHT);
-            if (stgt >= 0 && !target_ok_s(&us, pi, stgt, -1)) stgt = -1;
+            if (stgt >= 0 && !target_ok_s(&us, pi, stgt, -1, NULL)) stgt = -1;
             if (stgt >= 0) {
                 float x, y, z, sn2, cs2;
                 world_object_pose(w, sts.s[stgt].inst, &x, &y, &z, &sn2, &cs2);

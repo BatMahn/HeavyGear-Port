@@ -92,7 +92,7 @@ test_views$(EXE): tests/test_views.c src/input.c src/radar.c src/views.c $(VIEW)
 # the views' test runs with check (its own rule, so check's list stays as it is)
 check: run_test_views
 run_test_views: test_views$(EXE)
-	./test_views$(EXE)
+	./test_views$(EXE) $(if $(strip $(GAME)),"$(GAME)")
 clean: clean_test_views
 clean_test_views:
 	rm -f test_views test_views.exe

@@ -2574,7 +2574,8 @@ static void ai_altitude(units *us, world *w, unit *u)
     if (!u->alt_init) {
         u->alt_init = 1;
         u->alt_gprev = gh;
-        u->alt_cur = gh + u->alt;
+        /* Start the altitude lag at the aircraft's position when its engine comes up. */
+        u->alt_cur = u->s.y;
     }
     float d = gh - u->alt_gprev;
     if (d + 1000.0f < 0) u->alt_off -= d;

@@ -18,7 +18,43 @@ static void detonate_test_mine(void *ctx, int target, int mover)
     st->s[target].dead = 1;
 }
 
-int main(void)
+static void check_orca_takeoff(const char *game)
+{
+    char error[256];
+    hg_archive *archive = hga_open(game, error, sizeof error);
+    CHECK(archive, "takeoff test opens the game archive: %s", archive ? "" : error);
+    if (!archive) return;
+    world *w = world_load(archive, "m01_scn1", error, sizeof error);
+    CHECK(w, "takeoff test opens mission 1: %s", w ? "" : error);
+    if (w) {
+        static units vehicles;
+        static combat_shots shots;
+        units_spawn(&vehicles, w, archive, 1);
+        unit *orca = NULL;
+        for (int i = 0; i < vehicles.n; i++) {
+            unit *u = &vehicles.u[i];
+            if (strcmp(u->gear, "v10orca2") == 0) orca = u;
+            else u->remote = 1;
+        }
+        CHECK(orca && orca->placed, "mission 1 contains a landed Orca");
+        if (orca && orca->placed) {
+            orca->start_at = 2;
+            float landed_y = orca->s.y;
+            units_ai_tick(&vehicles, w, NULL, &shots);
+            CHECK(orca->s.y == landed_y, "the Orca remains on the ground until its engine starts");
+            units_ai_tick(&vehicles, w, NULL, &shots);
+            float rise = orca->s.y - landed_y;
+            CHECK(rise > 30 && rise < 45, "the first tick starts the climb gently, rose %.2f", rise);
+            for (int i = 0; i < 100; i++) units_ai_tick(&vehicles, w, NULL, &shots);
+            rise = orca->s.y - landed_y;
+            CHECK(rise > 2300 && rise < 2500, "the Orca is partway to cruise altitude after half a second, rose %.2f", rise);
+        }
+        world_free(w);
+    }
+    hga_close(archive);
+}
+
+int main(int argc, char **argv)
 {
     unit turret = {.gm = {.nparts = 1, .nrec = 1, .vclass = 4}, .s = {.heading = 90}};
     turret.gm.rec_parent[0] = -1;
@@ -367,6 +403,7 @@ int main(void)
     CHECK(target.color[2] == texels[1] && target.depth[2] < -100, "overhead map textures use linear coordinates and signed depth");
     raster_free(&target);
 
+    if (argc > 1) check_orca_takeoff(argv[1]);
     if (fails) { printf("test_views: %d failures\n", fails); return 1; }
     printf("test_views: ok\n");
     return 0;

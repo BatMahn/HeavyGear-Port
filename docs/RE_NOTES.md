@@ -565,9 +565,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   0x107c8ee4; traced: 0x100425c9, see "Vehicle slots"). Mission 1's groups all fly "Star".
 - Sides: STAR `+4` (0x107c8ef4, read by 0x10042b07). Mission 1: 0 for the player's group, the Orca and the
   Redjackets, 1 for the rest.
-- Heights: on the ground at the standing height (the SOL_ point), except the vehicle class 5 (the Orca), which starts
-  at ground + 4000: the gear block's +0x520 is set to 4000 for classes 5 and 8 (0x100c4e37 on). The class 8
-  Redjackets stand on their soles; the difference isn't traced.
+- Heights: on the ground at the standing height (the SOL_ point). The port places the unpowered class 5 Orca at
+  terrain height. The class 8 Redjackets stand on their soles. Both flight classes use 4000 as their normal target
+  altitude above terrain (+0x520, 0x100c4e37 onwards). The altitude lag begins at the aircraft's placed height and
+  takes it toward the flight mode's target as the engine comes online.
 - The vehicle class: after the GDF's parts, a 0x3c-byte block (first word 1 or 2, the GDF's version), whose `+0x28`
   (the template's `+0xb4`) SimMain switches on: 1 gears, 2 (read as 4) ground vehicles, 5 / 8 aircraft, 9 infantry.
 - Checked: all 11 of mission 1's vehicles at the original's positions and headings at the mission's start.

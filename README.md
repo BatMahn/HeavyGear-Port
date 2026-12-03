@@ -208,7 +208,7 @@ heavygear <game folder>                  the front end and the game; in a missio
                                          1-9 / 0 / = / - throttle, arrows turn the legs, Shift + arrows side-step,
                                          Ctrl + arrows glance; mouse / Comma / Period / Up / Down the torso, M feet to
                                          torso, Keypad 5 reset; W skate, J jump jets, Tab crouch, S stand, Backspace
-                                         reverse; Space fire, Enter next weapon, hold P to drop or recover a
+                                         reverse; Space or Mouse1 fire, Enter next weapon, hold P to drop or recover a
                                          handheld weapon in single player; Shift+1/2/3 assign weapon group,
                                          Semicolon fire current group, Num Lock / Keypad Divide / Keypad Multiply
                                          fire groups 1/2/3, Backslash toggle group fire; Ctrl+Alt+X self-destruct;
@@ -257,7 +257,11 @@ Open **Escape → Cockpit Controls** from the front end to remap the mission key
 category and an action, then choose **Edit**. Press a shortcut or select it from the input list. Tab switches
 between the primary and alternate binding. Choose **Unassigned** to clear a binding. **Save** stores a named
 profile, and **Accept** applies the current setup to future missions. Select **Mouse**, then **Edit**, to
-switch between drag-to-aim and classic relative mouse aiming with left-click fire and right-click weapon cycle.
+switch between right-button drag to aim and classic relative mouse aiming. Left-click fires in both modes. Right-click
+cycles weapons in classic mode.
+
+Target selection marks the contact on the HUD and radar. Aim your direct-fire weapons at the contact before
+firing. **Shot deflected** means a hit did no damage. Try a less armored part or a heavier weapon.
 
 The View category also includes the retail game’s unassigned HUD controls. Bind **Next radar mode** to cycle
 the small radar, full radar, and off. Bind **Cycle speed display** to change the speed panel and open its

@@ -2,6 +2,15 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.5 (2026-12-03)
+
+- Draw solid shaded surfaces in low-light mode and prevent the reticle from selecting contacts through terrain.
+- Fire with Mouse1 or Space in both mouse schemes. Hold Mouse2 to aim in Drag to aim mode.
+- Start with a loaded direct-fire weapon when the first loaded slot is a hand grenade and another slot has a gun.
+- Show **SHOT DEFLECTED** when a hit on the selected enemy deals no damage because it fails to penetrate.
+- Pace laser damage on the mission clock and keep rail guns and accelerators to one hit test per shot. Their effects
+  survive reuse of the shot slot. Beams stop at the terrain and track current aim across LAN peers.
+
 ## v1.4.4 (2026-12-03)
 
 - Brighten Direct3D vehicle materials with the mission's ambient light and project shadows onto the terrain.

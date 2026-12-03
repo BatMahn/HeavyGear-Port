@@ -74,6 +74,8 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player);
 void mp_tick(mp *m, combat_shots *s, const float player_aim[3]);
 /* 1 if a unit is simulated on another machine (its damage is that machine's) */
 int  mp_remote(const mp *m, int unit);
+/* Copy the remote unit's last received aim point, if it has one. */
+int  mp_remote_aim(const mp *m, int unit, float aim[3]);
 /* the local player's vehicle destroyed by `owner` (a unit, -1 none): counts the death, sends KI */
 void mp_killed(mp *m, int victim, int owner);
 /* the mission is over here: tell the others (EG) */

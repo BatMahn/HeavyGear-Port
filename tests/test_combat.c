@@ -57,9 +57,15 @@ static int always(void *ctx, int owner, const float p0[3], const float p1[3], fl
     return 1;
 }
 
-/* beams (0x10018a9c): a light laser cannon (type 33, kind 2) strikes every step of its life (181 ticks); a light rail
- * gun (type 36, kind 4) once */
-static int beam_hits(int type)
+/* A moving target passes through the beam during two intervals of its life. */
+static int crossing(void *ctx, int owner, const float p0[3], const float p1[3], float *t, int *zone)
+{
+    int tick = *(const int *)ctx;
+    if (tick < 8 || (tick > 49 && tick < 94) || tick > 149) return -1;
+    return always(NULL, owner, p0, p1, t, zone);
+}
+
+static int beam_hits(int type, int frame_ticks, int moving)
 {
     static combat_shots bs;
     memset(&bs, 0, sizeof bs);
@@ -70,11 +76,14 @@ static int beam_hits(int type)
     guided_victim.vclass = 1;
     guided_victim.internal[1] = 1e9f;
     float from[3] = {0, 0, 0}, to[3] = {0, 0, 1000};
-    combat_world bw = {NULL, always, flat, gvic, NULL, NULL, NULL, NULL};
-    int hits = 0, fired = 0;
-    for (int t = 0; t < 400; t++) {
-        if (!fired) fired = combat_weapons_tick(&sh, 0, 1, from, to, NULL, NULL, &bs);
-        else hits += combat_shots_tick(&bs, &bw);
+    int age = 0;
+    combat_world bw = {&age, moving ? crossing : always, flat, gvic, NULL, NULL, NULL, NULL, NULL};
+    for (int tick = 0; tick < 200 && !bs.shot[0].active; tick++)
+        combat_weapons_tick(&sh, 0, 1, from, to, NULL, NULL, &bs);
+    int hits = 0;
+    for (int frame = 0; frame < 1000 && bs.shot[0].active; frame += frame_ticks) {
+        for (int tick = 0; tick < frame_ticks; tick++, age++)
+            hits += combat_shots_tick(&bs, &bw);
     }
     return hits;
 }
@@ -103,12 +112,66 @@ static void check_beam_mounts(void)
         c.trigger_was = 0;
         for (int tick = 0; tick < 181; tick++) combat_weapons_tick(&c, 0, 1, from, aim, NULL, NULL, &beams);
     }
-    combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, move_beam};
-    combat_beams_frame(&beams, &w, 1);
+    combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, move_beam, NULL};
+    combat_shots_tick(&beams, &w);
     CHECK(beams.shot[0].active && beams.shot[1].active, "both identical laser slots fired");
     CHECK(beams.shot[0].x == 13 && beams.shot[1].x == 14, "each live beam keeps its own mount");
     CHECK(beams.shot[1].dir[0] == 1 && beams.shot[1].dir[2] == 0 && beams.shot[1].end[0] > 14,
           "the beam follows its updated direction");
+}
+
+static void check_late_beam(void)
+{
+    combat_world w = {NULL, always, flat, gvic, NULL, NULL, NULL, NULL, NULL};
+    static combat_shots shots;
+    hunter(&guided_victim);
+    for (int tick = 0; tick < 9; tick++) combat_shots_tick(&shots, &w);
+    shots.shot[0] = (combat_shot){.active = 1, .beam = 1, .type = 33, .power = 145, .life = 181, .dir = {0, 0, 1}};
+    CHECK(combat_shots_tick(&shots, &w) == 1 && shots.shot[0].life == 180,
+          "a beam fired on the last tick hits and only spends one tick of its life");
+    CHECK(combat_shots_tick(&shots, &w) == 0 && shots.shot[0].life == 179,
+          "a subsequent tick only hits if the next pulse is due");
+}
+
+static int beam_ridge(void *ctx, const float from[3], const float to[3], float *nearest)
+{
+    (void)from; (void)to;
+    float ridge = *(const float *)ctx;
+    if (ridge >= *nearest) return 0;
+    *nearest = ridge;
+    return 1;
+}
+
+typedef struct { int samples, starts; float end; } beam_observation;
+
+static void observe_beam(void *ctx, int slot, const combat_shot *shot)
+{
+    beam_observation *observation = ctx;
+    CHECK(slot == 0, "the test ray uses the first beam slot");
+    observation->samples++;
+    observation->starts += shot->age == 1;
+    observation->end = shot->end[2];
+}
+
+static void check_beam_ground(void)
+{
+    float ridge = 0.005f;
+    combat_world w = {&ridge, always, flat, gvic, NULL, NULL, NULL, NULL, beam_ridge};
+    static combat_shots shots;
+    beam_observation observation = {0};
+    shots.ev.ctx = &observation;
+    shots.ev.beam = observe_beam;
+    hunter(&guided_victim);
+    const combat_shot rail = {.active = 1, .beam = 1, .type = 36, .power = 150, .life = 90, .dir = {0, 0, 1}};
+    shots.shot[0] = rail;
+    CHECK(combat_shots_tick(&shots, &w) == 0 && observation.end == 1000 && guided_victim.armor[1] == 85,
+          "the ridge blocks the target and clips the visible ray, end %g", observation.end);
+    ridge = 0.02f;
+    shots.shot[0] = rail;
+    CHECK(combat_shots_tick(&shots, &w) == 1 && observation.end == 2000 && guided_victim.armor[1] < 85,
+          "a target in front of the ridge still takes the hit, end %g", observation.end);
+    CHECK(observation.samples == 2 && observation.starts == 2,
+          "two rails in consecutive sim ticks produce two visual effects before a frame");
 }
 
 static void check_grenade_release(void)
@@ -245,7 +308,7 @@ int main(void)
         CHECK(g.ammo[0] == 240 && g.ammo[1] == 238 && g.ammo[2] == 239, "single fire still uses the selected slot");
     }
     /* a shot flies at 140 a tick for 560 ticks (range 78400), level */
-    combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, NULL};
+    combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, NULL, NULL};
     int live = 0;
     for (int i = 0; i < COMBAT_MAX_SHOTS; i++) live += s.shot[i].active;
     CHECK(live == 3, "live shots %d", live);
@@ -258,10 +321,18 @@ int main(void)
     CHECK(gear_weapon_stat[28].gravity == 4 && gear_weapon_stat[18].burst == 4, "table");
 
     {
-        int l = beam_hits(33), r = beam_hits(36);
-        CHECK(l == 180 && r == 1, "beam strikes: laser %d (want 180), rail gun %d (want 1)", l, r);
+        static const int steps[] = {1, 2, 3, 5, 10, 16, 50};
+        for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+            int l = beam_hits(33, steps[i], 0), r = beam_hits(36, steps[i], 0);
+            int moving = beam_hits(33, steps[i], 1);
+            CHECK(moving == 29, "moving beam contact at %d ticks per frame: %d (want 29)", steps[i], moving);
+            CHECK(l == 54 && r == 1, "beam strikes at %d ticks per frame: laser %d (want 54), rail gun %d (want 1)",
+                  steps[i], l, r);
+        }
     }
     check_beam_mounts();
+    check_late_beam();
+    check_beam_ground();
     check_grenade_release();
 
 
@@ -296,7 +367,7 @@ int main(void)
         m.gr.nweapons = 1; m.gr.weapon[0].type = 0x1c; m.ammo[0] = 5; m.state[0] = 1;
         float from[3] = {0, 100, 0}, to[3] = {0, 100, 1000};
         while (!combat_weapons_tick(&m, 0, 1, from, to, NULL, NULL, &gs)) {}
-        combat_world w = {NULL, none, ground0, nobody, NULL, NULL, NULL, NULL};
+        combat_world w = {NULL, none, ground0, nobody, NULL, NULL, NULL, NULL, NULL};
         const combat_shot *g = NULL;
         for (int i = 0; i < COMBAT_MAX_SHOTS; i++) if (gs.shot[i].active) g = &gs.shot[i];
         CHECK(g && g->motion == 3, "grenade motion %d", g ? g->motion : -1);
@@ -334,7 +405,7 @@ int main(void)
         float from[3] = {0, 0, 0}, to[3] = {0, 0, 1000};
         tgt_at[0] = 20000; tgt_at[1] = 0; tgt_at[2] = 30000;
         for (int t = 0; t < 200; t++) combat_weapons_tick(&sh, 0, t < 2, from, to, NULL, NULL, &gs);
-        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
+        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL, NULL};
         /* it is kept level (+0x7e 0x20: its height left to gravity), so the test asks for its closest pass on the
          * ground plan: a straight shot would pass 20000 off */
         float best = 1e9f;
@@ -347,27 +418,20 @@ int main(void)
         CHECK(best < 2500, "guided missile's closest pass %g", best);
     }
 
-    /* An ATM must retain enough speed to catch a moving target at laptop and high-refresh frame rates. */
+    /* An ATM must retain enough speed to catch a moving target. */
     {
-        static const int frame_sizes[] = {1, 2, 3, 5, 10, 16};
         static combat_shots gs;
-        for (size_t k = 0; k < sizeof frame_sizes / sizeof frame_sizes[0]; k++) {
-            int frame = frame_sizes[k];
-            memset(&gs, 0, sizeof gs);
-            gs.beams_by_frame = 1;
-            gs.shot[0] = (combat_shot){.active = 1, .type = 27, .power = 750, .vz = 50, .life = 400, .target = 1};
-            hunter(&guided_victim);
-            guided_victim.strike_zone = 2;
-            combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
-            int hit = 0;
-            for (int t = 1; t <= 220 && gs.shot[0].active; t++) {
-                tgt_at[0] = tgt_at[1] = 0;
-                tgt_at[2] = 2000 + 8.8f * t;
-                hit += combat_shots_tick(&gs, &gw);
-                if (t % frame == 0) hit += combat_beams_frame(&gs, &gw, frame);
-            }
-            CHECK(hit == 1 && guided_victim.dead, "an ATM catches and destroys the moving target at %d ticks per frame", frame);
+        gs.shot[0] = (combat_shot){.active = 1, .type = 27, .power = 750, .vz = 50, .life = 400, .target = 1};
+        hunter(&guided_victim);
+        guided_victim.strike_zone = 2;
+        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL, NULL};
+        int hit = 0;
+        for (int t = 1; t <= 220 && gs.shot[0].active; t++) {
+            tgt_at[0] = tgt_at[1] = 0;
+            tgt_at[2] = 2000 + 8.8f * t;
+            hit += combat_shots_tick(&gs, &gw);
         }
+        CHECK(hit == 1 && guided_victim.dead, "an ATM catches and destroys the moving target");
     }
 
     /* A single-round burst still produces a start event. Loss of lock after the pull leaves its target intact. */
@@ -389,7 +453,7 @@ int main(void)
         tgt_at[1] = gs.shot[0].y;
         tgt_at[2] = gs.shot[0].z + 50;
         int hits = 0;
-        combat_world gw = {&hits, none, flat, nobody, hit_structure, NULL, tpos, NULL};
+        combat_world gw = {&hits, none, flat, nobody, hit_structure, NULL, tpos, NULL, NULL};
         combat_shots_tick(&gs, &gw);
         CHECK(hits == 1 && !gs.shot[0].active, "proximity strike reaches the structure damage path");
     }
@@ -406,7 +470,7 @@ int main(void)
         float from[3] = {0, 0, 0}, to[3] = {0, 100, 1000};
         tgt_at[0] = 20000; tgt_at[1] = 0; tgt_at[2] = 30000;
         for (int t = 0; t < 200 && !gs.shot[0].active; t++) combat_weapons_tick(&sh, 0, t < 2, from, to, NULL, NULL, &gs);
-        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
+        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL, NULL};
         float vy = gs.shot[0].vy, want = vy / (0.0296f * 5.0f / 2.0f);
         int first_steer = -1;
         for (int t = 0; t < 400 && gs.shot[0].active; t++) {

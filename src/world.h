@@ -56,7 +56,7 @@ void   world_set_time(world *w, float seconds);
 void   world_draw(world *w, raster_target *t, const camera *cam);
 void   world_draw_vehicle_shadow(const world *w, raster_target *t, const camera *cam,
                                  float x, float z, int vclass, const int *parts, int count);
-/* The Low-light option's perspective outlines (0x10026610, polygon colour mode 1). */
+/* Low-light geometry with the original vision colours (0x10026610, polygon colour mode 1). */
 void   world_draw_low_light(world *w, raster_target *t, const camera *cam);
 /* Orthographic map centered at (x, z). Range is the width of its original 4:3 viewport. */
 void   world_draw_map(world *w, raster_target *t, float x, float z, float range);
@@ -129,6 +129,8 @@ int    world_ray(const world *w, const float p0[3], const float p1[3], float *t)
 /* Test the object's polygons in model space or at its visible instance pose. On a closer hit, update nearest. */
 int    world_model_segment(const world *w, int id, const float from[3], const float to[3], float *nearest);
 int    world_object_segment(const world *w, int id, const float from[3], const float to[3], float *nearest);
+/* Test the terrain's polygons and update nearest on a closer intersection. */
+int    world_ground_segment(const world *w, const float from[3], const float to[3], float *nearest);
 /* the same, with the struck polygon's normal's world y in *ny */
 int    world_ray_n(const world *w, const float p0[3], const float p1[3], float *t, float *ny);
 /* The movement scene test (0x10022f92), with the full world-space face normal. */

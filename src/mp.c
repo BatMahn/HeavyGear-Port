@@ -460,6 +460,15 @@ int mp_remote(const mp *m, int unit)
     return i >= 0 && m->v[i].remote;
 }
 
+int mp_remote_aim(const mp *m, int unit, float aim[3])
+{
+    if (!m) return 0;
+    int i = wire_of_unit(m, unit);
+    if (i < 0 || !m->v[i].remote || !m->v[i].aim_valid) return 0;
+    memcpy(aim, m->v[i].aim, sizeof m->v[i].aim);
+    return 1;
+}
+
 /* ---- sending */
 
 static void send_da(mp *m, int wi, int clock, const sim_control *player)

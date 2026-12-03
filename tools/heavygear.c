@@ -92,6 +92,7 @@ typedef struct {
     const combat_shots *shots;
     int missile_warning_until;
     int particle_clock;
+    int deflected_target, deflected_until;
 } battle;
 
 static int snd_cockpit = 1, snd_player = -1;
@@ -215,6 +216,15 @@ static float battle_ground(void *ctx, float x, float z)
     int f;
     float h = world_ground_height(((battle *)ctx)->w, x, z, &f);
     return f ? h : -1e9f;
+}
+
+static int battle_ground_hit(void *ctx, const float from[3], const float to[3], float *nearest)
+{
+    if (*nearest > 0 && from[1] < battle_ground(ctx, from[0], from[2])) {
+        *nearest = 0;
+        return 1;
+    }
+    return world_ground_segment(((battle *)ctx)->w, from, to, nearest);
 }
 
 static combatant *battle_victim(void *ctx, int id)
@@ -506,6 +516,20 @@ static void snd_fire(void *ctx, int owner, int type, const float at[3])
 /* the particle engine (src/particles.c) */
 static particles *parts;
 
+static void beam_particles(void *ctx, int slot, const combat_shot *p)
+{
+    if (!parts) return;
+    const battle *b = ctx;
+    float pts[16][3];
+    const float from[3] = {p->x, p->y, p->z};
+    for (int k = 0; k < 16; k++)
+        for (int c = 0; c < 3; c++) pts[k][c] = from[c] + (p->end[c] - from[c]) * (float)k / 15.0f;
+    if (p->age == 1) {
+        const gear_weapon_stats *st = &gear_weapon_stat[p->type];
+        particles_beam(parts, b->particle_clock, slot, st->kind, st->life, (const float (*)[3])pts);
+    } else particles_beam_points(parts, slot, (const float (*)[3])pts);
+}
+
 /* the shells' pools (0x100bb425 / 0x100bd1e7) and what a bouncing shell struck (its object's +2: a structure is a GT
  * object, 0x200; another object its OBJ's +0x34) */
 static int pool_cap(void *ctx, int kind) { return world_shot_capacity((world *)ctx, kind); }
@@ -619,6 +643,10 @@ static void snd_impact(void *ctx, int owner, int type, int victim, int pen, cons
     if (victim >= 0 && victim < b->us->n) {
         fl |= COMBAT_HIT_VEHICLE;
         if (victim == snd_player) fl |= COMBAT_HIT_PLAYER;
+        if (owner == snd_player && b->us->u[victim].side == 1 && pen >= 0) {
+            b->deflected_target = victim;
+            b->deflected_until = pen == 0 && !gear_weapon_stat[type].chip ? b->us->ticks + 200 : 0;
+        }
     }
     /* 0x10019f1d: a shell striking an object that is neither a vehicle (0x100) nor a structure (0x200) nor flagged
      * 0x400 is flagged 0x400 (the ground's): every other object and the ground (-1); a bouncing shell's end strikes
@@ -702,7 +730,7 @@ static void gear_mount(void *ctx, int kind, float from[3])
     gearmodel_mount(m->gm, m->g->x, m->g->y, m->g->z, m->g->heading, kind, from);
 }
 
-/* a beam's ray each frame (0x10018a9c): from the owner's mount */
+/* A beam's current ray (0x10018a9c): from the owner's mount. */
 static int battle_beam_ray(void *ctx, int owner, int mount_kind, float from[3], float dir[3])
 {
     battle *b = ctx;
@@ -714,7 +742,7 @@ static int battle_beam_ray(void *ctx, int owner, int mount_kind, float from[3], 
     float aim[3];
     if (u->player) memcpy(aim, b->player_aim, sizeof aim);
     else if (!u->remote) units_aim_point(u, aim);
-    else memcpy(aim, from, sizeof aim);
+    else if (!mp_remote_aim(mpg, owner, aim)) memcpy(aim, from, sizeof aim);
     for (int i = 0; i < 3; i++) dir[i] = aim[i] - from[i];
     return 1;
 }
@@ -1306,7 +1334,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         effects_ops fo = {w, fx_add, fx_set, fx_vehicle_pos, fx_ground, fx_radius, fx_turn, fx_splash, fx_vehicle_yaw};
         effects_init(&fx, &fo, (const char (*)[17])world_mission(w)->fx_model, world_mission(w)->fx_count);
     }
-    combat_world cw = {&bt, battle_hit, battle_ground, battle_victim, battle_hit_other, battle_hit_vehicle, battle_target_pos, battle_beam_ray};
+    combat_world cw = {&bt, battle_hit, battle_ground, battle_victim, battle_hit_other, battle_hit_vehicle,
+                       battle_target_pos, battle_beam_ray, battle_ground_hit};
     hud_msg[0] = 0;
     static voices vo;
     vo.a = a;
@@ -1337,11 +1366,11 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     unsigned char gamma[2][256];
     int gamma_level = -1;
     shots.ev.ctx = &bt;
-    shots.beams_by_frame = 1;
     shots.ev.fire = snd_fire;
     shots.ev.impact = snd_impact;
     shots.ev.killed = on_killed;
     shots.ev.spray = snd_spray;
+    shots.ev.beam = beam_particles;
     shots.pool_ctx = w;
     shots.pool_cap = pool_cap;
     shots.pool_radius = pool_radius;
@@ -1461,6 +1490,15 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     if (us.u[pi].cb.gr.speed_points > 0) pg.top_speed = us.u[pi].s.top_speed = us.u[pi].cb.gr.speed_points * 47.1744f;
     sim_gear_jets(&pg, us.u[pi].cb.gr.jump_jets, us.u[pi].cb.gr.torso_id);
     combatant *pcp = &us.u[pi].cb;
+    /* Have a direct-fire weapon ready when the first loaded slot is a hand grenade. */
+    if (pcp->sel < pcp->gr.nweapons && gear_weapon_kind(pcp->gr.weapon[pcp->sel].type) == 0x3d) {
+        for (int k = 0; k < pcp->gr.nweapons; k++) {
+            int kind = gear_weapon_kind(pcp->gr.weapon[k].type);
+            if (pcp->state[k] < 0 || kind < 0 || kind >= 0x3d) continue;
+            pcp->sel = k;
+            break;
+        }
+    }
     if (abilities != (unsigned)-1) combat_set_pilot(pcp, abilities, options_internal_scale(&opts));
     if (pcp->gr.pilot & PILOT_BIT(PILOT_SKATER)) pg.skate_ticks = 90;   /* 0x1004f649 */
     us.impact_damage = pg.fall_damage;
@@ -1518,7 +1556,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     bool self_destructed = false;
     /* Shot serials restart with the combat state at each launch. */
     particle_trail trails[COMBAT_MAX_SHOTS] = {{0}};
-    unsigned beam_serial[COMBAT_MAX_SHOTS] = {0};
     int particle_phase = 0, particle_sample = 0;
     unsigned shot_model_serial[COMBAT_MAX_SHOTS] = {0};
     float shot_m[COMBAT_MAX_SHOTS][9];
@@ -1571,14 +1608,14 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
                 continue;
             }
-            if (keys.mouse_classic && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)
                 mouse_fire = false;
-            if (keys.mouse_classic && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                 !menu && !paused && !background && input_focused && !free_cam && started == 2 && !pcp->dead) {
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     kc = SDLK_SPACE;
                     mouse_fire = true;
-                } else if (e.button.button == SDL_BUTTON_RIGHT) kc = SDLK_RETURN;
+                } else if (e.button.button == SDL_BUTTON_RIGHT && keys.mouse_classic) kc = SDLK_RETURN;
             }
             if (key_down || kc != SDLK_UNKNOWN) {
                 if (!input_focused) continue;
@@ -1885,7 +1922,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (action == KEY_THROTTLE_DOWN) throttle = SDL_max(0.0f, throttle - 1.0f / 9.0f);
             }
             if (!paused && !background && !menu && input_focused && e.type == SDL_EVENT_MOUSE_MOTION &&
-                ((keys.mouse_classic && !free_cam) || (e.motion.state & SDL_BUTTON_LMASK))) {
+                ((keys.mouse_classic && !free_cam) ||
+                 (e.motion.state & (free_cam ? SDL_BUTTON_LMASK : SDL_BUTTON_RMASK)))) {
                 if (free_cam) {
                     cam.yaw += e.motion.xrel * 0.25f;
                     pitch -= e.motion.yrel * 0.25f;
@@ -2156,6 +2194,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 int az;
                 /* the aim distance (0x100bcd98, units_aim_dist): a vehicle or structure first on the ray */
                 int hv = battle_hit(&bt, pi, eye, far_, &at, &az);
+                if (hv >= 0 && hv < STATIC_ID && battle_ground_hit(&bt, eye, far_, &at)) hv = -1;
                 reticle_hit = at <= 1 ? hv : -1;
                 float ad = units_aim_dist(&aimd, (int)sim_ticks, hv >= 0 && hv < STATIC_ID && at <= 1 ? at * 150000.0f : -1.0f);
                 pu->aim_dist = ad;
@@ -2278,9 +2317,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (subj >= 0) computer_say(&rd, player_faction, subj, -1);
                 }
             }
-            if (frame_ticks) combat_beams_frame(&shots, &cw, frame_ticks);
             if (frame_ticks && parts) {
-                /* Footstep events and beam rays are supplied by the animation and combat frame. */
                 for (int i = 0; i < us.n; i++) {
                     unit *u = &us.u[i];
                     float at[3];
@@ -2288,19 +2325,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         const float velocity[3] = {u->s.vx, u->s.vy, u->s.vz};
                         particles_footstep(parts, bt.particle_clock, i, at, velocity);
                     }
-                }
-                for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
-                    const combat_shot *p = &shots.shot[i];
-                    if (!p->beam || !p->serial) continue;
-                    float pts[16][3];
-                    const float from[3] = {p->x, p->y, p->z};
-                    for (int k = 0; k < 16; k++)
-                        for (int c = 0; c < 3; c++) pts[k][c] = from[c] + (p->end[c] - from[c]) * (float)k / 15.0f;
-                    if (beam_serial[i] != p->serial) {
-                        beam_serial[i] = p->serial;
-                        particles_beam(parts, bt.particle_clock, i, gear_weapon_stat[p->type].kind,
-                                       gear_weapon_stat[p->type].life, (const float (*)[3])pts);
-                    } else if (p->active) particles_beam_points(parts, i, (const float (*)[3])pts);
                 }
                 particles_frame(parts, bt.particle_clock, part_effect, NULL);
             }
@@ -2736,6 +2760,9 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hs.hud_off = !show_hud || rdr.hud == 0;
             hs.paused = paused;
             hs.warn = rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
+            if (!hs.warn && !hs.hud_off && !menu && !paused && !free_cam && rdr.mode != 4 &&
+                tgt == bt.deflected_target && us.ticks < bt.deflected_until)
+                hs.warn = "SHOT DEFLECTED";
             if (rdr.mode == 4) {
                 for (int i = 0; i < hs.ncontacts; i++) {
                     float px, py;

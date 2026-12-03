@@ -11,10 +11,9 @@
  * units per tick), the vertical acceleration -0.0296 x +0x38 per tick squared, the life +0x5c ticks; they carry the
  * weapon's power (+0x78), multiplier (+0x7c), chip damage (+0x80) and mode (+0x84). Each tick (0x100191d7): position
  * += (acceleration / 2 + velocity), velocity += acceleration; the segment is tested against vehicles and the ground.
- * Beams (the 0x100baf31 weapons: lasers, rail guns, particle accelerators) don't fly: every frame of their life the
- * ray from the vehicle's mount along its aim, as they are then, is tested out to the weapon's reach (+0x50,
- * 0x10018a9c), harming what it strikes each time; rail guns and particle accelerators (kinds 4 / 6) end after one
- * test, lasers (kind 2) last their life (combat_beams_frame).
+ * Beams (lasers, rail guns, particle accelerators at 0x100baf31) test a ray from their mount along its aim out to
+ * the weapon's reach (+0x50, 0x10018a9c). Lasers test at 60 pulses per simulation second. Rail guns and particle
+ * accelerators (kinds 4 / 6) end after one test.
  *
  * Damage (0x1005c1f8), on the zone hit: penetration = power - armor (modes 3 and 4: power - armor / 2). Penetrating:
  * d = (int)(penetration x multiplier); while the zone has armor, mode 1 takes d off the armor, mode 2 d / 2 off armor
@@ -97,7 +96,7 @@ typedef struct {
     int   beam;                     /* a beam (the 0x14-slot pool 0x107b7ce0): x, y, z its mount, dir its aim */
     int   mount_kind;               /* the firing slot's mount, kept even if another slot has the same weapon */
     float dir[3];
-    float end[3];                   /* a beam: where its ray ended this frame (what it struck, the ground, its reach) */
+    float end[3];                   /* a beam's last ray endpoint (what it struck, the ground, or its reach) */
     unsigned serial;                /* which firing this is (combat_shots.serial when it left) */
     unsigned flags;                 /* the shot's +2: 0x400 it struck the ground (a bouncing shell's, kept) */
     int   motion;                   /* the weapon's +0x76: 3 a bouncing shell (0x100191d7), else 0 (0x10019f1d) */
@@ -115,12 +114,13 @@ typedef struct {
     void (*killed)(void *ctx, int victim, int owner);
     /* a bouncing shell glanced off the ground (an object flagged 0x800): where, its velocity after (0x1008514d) */
     void (*spray)(void *ctx, int owner, int type, const float at[3], const float v[3]);
+    /* A beam ray was resolved. Its first sample starts the effect, later samples update it. */
+    void (*beam)(void *ctx, int slot, const combat_shot *shot);
 } combat_events;
 
 typedef struct {
     combat_shot shot[COMBAT_MAX_SHOTS];
     combat_events ev;
-    int beams_by_frame;             /* caller updates beam rays separately from projectile flight */
     unsigned serial;                /* counts the shots fired */
     /* the shells' objects (0x100bb425: a shell needs a free object of its kind's pool, else it isn't fired, its
      * round spent all the same; 0x100bd1e7 sets it twice its model's radius ahead of the mount): any may be NULL
@@ -147,6 +147,8 @@ typedef struct {
     /* a beam's ray now: the firing vehicle's mount (from) and aim (dir, any length; zero keeps the aim as fired); 0
      * if the vehicle is gone, which ends the beam. May be NULL: the ray stays as fired */
     int  (*beam_ray)(void *ctx, int owner, int mount_kind, float from[3], float dir[3]);
+    /* The terrain blocks the beam before its current nearest hit. Updates nearest when it blocks. */
+    int  (*beam_ground)(void *ctx, const float from[3], const float to[3], float *nearest);
 } combat_world;
 
 /* gdf e.g. "gdhuntea"; internal_scale multiplies the internal points (the player's 6 x) */
@@ -169,14 +171,8 @@ void combat_cycle(combatant *c);
 int combat_select_group(combatant *c, int group);
 enum { COMBAT_FIRE_SINGLE = 1, COMBAT_FIRE_GROUP = 2 };
 
-/* flies every shot one tick; returns how many hit something */
+/* Move projectiles and test any beam pulses due this tick. Returns hits. */
 int  combat_shots_tick(combat_shots *s, const combat_world *w);
-/* The beams' step (0x10018a9c, run by the frame's update over the beam pool): each beam's life drops by the frame's
- * ticks (it ends below 1); then its ray, from the vehicle's mount along its aim as they are now, is tested; a
- * vehicle struck within the weapon's reach (+0x50) takes the beam's damage on the struck part's zone, every frame
- * the beam lasts; a structure takes its power. Lasers and particle accelerators (kinds 4 / 6) end after one test.
- * Only a struck vehicle shows the effect (0x1001b3a1). Returns the vehicles struck. */
-int  combat_beams_frame(combat_shots *s, const combat_world *w, int ticks);
 
 /* applies a hit by a weapon type (of the given power) on zone (1..17); returns 1 if this hit destroyed the vehicle */
 int  combat_damage(combatant *c, int type, int power, int zone);

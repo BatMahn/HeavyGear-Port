@@ -18,6 +18,8 @@ static void rail_endpoint(void *ctx, int type, const float at[3])
 {
     if (type != 0x49) return;
     int *counts = ctx;
+    int point = (int)(at[2] / 100.0f);
+    if (point < 1 || point > 15 || !(point & 1) || at[2] != 100.0f * (float)point) return;
     if (at[0] == 0) counts[0]++;
     if (at[0] == 300) counts[1]++;
 }

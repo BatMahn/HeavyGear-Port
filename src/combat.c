@@ -3,6 +3,7 @@
 
 #include "gear_tables.h"
 #include "pilot.h"
+#include "sim.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -140,7 +141,7 @@ static void spawn(combat_shots *s, int owner, int type, int power, const float f
         if (st->beam) {
             /* a beam (0x100baf31): it takes a slot of the beam pool, its life the weapon's +0x5c less the weapon
              * slot's +0x10 (0 here: that field isn't traced), its ray the vehicle's mount along its aim; the tests
-             * are combat_beams_frame's */
+             * run on the simulation clock */
             p->dir[0] = dx / l; p->dir[1] = dy / l; p->dir[2] = dz / l;
             p->end[0] = p->x; p->end[1] = p->y; p->end[2] = p->z;
             p->vx = p->vy = p->vz = p->ay = 0;
@@ -509,12 +510,55 @@ static void guide(combat_shot *p, const combat_world *w)
     }
 }
 
+static int beam_tick(combat_shots *s, const combat_world *w, combat_shot *p)
+{
+    const gear_weapon_stats *st = &gear_weapon_stat[p->type];
+    int single = st->kind == 4 || st->kind == 6;
+    if (--p->life < 1 || single) p->active = 0;
+    if (!p->active && !single) return 0;
+
+    /* Sample immediately, then at 60 Hz using the simulation's 5 ms steps. */
+    const int phase_per_tick = SIM_TICK_MS * 60;
+    int age = p->age++;
+    if (age && age * phase_per_tick / 1000 == (age - 1) * phase_per_tick / 1000) return 0;
+
+    if (w->beam_ray) {
+        float f[3], d[3];
+        if (!w->beam_ray(w->ctx, p->owner, p->mount_kind, f, d)) { p->active = 0; return 0; }
+        float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        p->x = f[0]; p->y = f[1]; p->z = f[2];
+        if (l > 1e-6f) { p->dir[0] = d[0] / l; p->dir[1] = d[1] / l; p->dir[2] = d[2] / l; }
+    }
+    float reach = st->max_range > 0 ? st->max_range : st->speed * (float)st->life;
+    float p0[3] = {p->x, p->y, p->z};
+    float p1[3] = {p->x + p->dir[0] * reach, p->y + p->dir[1] * reach, p->z + p->dir[2] * reach};
+    float t;
+    int zone, v = w->hit(w->ctx, p->owner, p0, p1, &t, &zone);
+    if (v < 0) t = 1.0f;
+    /* The scene test (0x100229d9) clips the beam against the terrain's tiles too. */
+    if (w->beam_ground && w->beam_ground(w->ctx, p0, p1, &t)) v = -1;
+    for (int k = 0; k < 3; k++) p->end[k] = p0[k] + (p1[k] - p0[k]) * t;
+    if (s->ev.beam) s->ev.beam(s->ev.ctx, (int)(p - s->shot), p);
+    if (v < 0) return 0;
+    combatant *c = w->victim(w->ctx, v);
+    if (!c) {
+        if (w->hit_other) w->hit_other(w->ctx, v, p->owner, p->power);
+        return 0;
+    }
+    int alive = !c->dead;
+    if (combat_damage(c, p->type, p->power, zone) && s->ev.killed) s->ev.killed(s->ev.ctx, v, p->owner);
+    if (w->hit_vehicle) w->hit_vehicle(w->ctx, v, p->owner);
+    if (s->ev.impact) s->ev.impact(s->ev.ctx, p->owner, p->type, v, alive ? c->pierced : -1, p->end);
+    return 1;
+}
+
 int combat_shots_tick(combat_shots *s, const combat_world *w)
 {
     int hits = 0;
     for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
         combat_shot *p = &s->shot[i];
-        if (!p->active || p->beam) continue;
+        if (!p->active) continue;
+        if (p->beam) { hits += beam_tick(s, w, p); continue; }
         p->age++;
         guide(p, w);
         int strike = p->flags & 0x8000;
@@ -563,55 +607,6 @@ int combat_shots_tick(combat_shots *s, const combat_world *w)
             p->active = 0;
             if (s->ev.impact) { float at[3] = {p->x, p->y, p->z}; s->ev.impact(s->ev.ctx, p->owner, p->type, -1, -1, at); }
         } else if (--p->life <= 0) p->active = 0;
-    }
-    if (!s->beams_by_frame) hits += combat_beams_frame(s, w, 1);
-    return hits;
-}
-
-int combat_beams_frame(combat_shots *s, const combat_world *w, int ticks)
-{
-    int hits = 0;
-    for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
-        combat_shot *p = &s->shot[i];
-        if (!p->active || !p->beam) continue;
-        p->age += ticks;
-        p->life -= ticks;
-        if (p->life < 1) { p->active = 0; continue; }
-        const gear_weapon_stats *st = &gear_weapon_stat[p->type];
-        if (st->kind == 4 || st->kind == 6) p->active = 0;   /* one test */
-        if (w->beam_ray) {
-            float f[3], d[3];
-            if (!w->beam_ray(w->ctx, p->owner, p->mount_kind, f, d)) { p->active = 0; continue; }
-            float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            p->x = f[0]; p->y = f[1]; p->z = f[2];
-            if (l > 1e-6f) { p->dir[0] = d[0] / l; p->dir[1] = d[1] / l; p->dir[2] = d[2] / l; }
-        }
-        float reach = st->max_range > 0 ? st->max_range : st->speed * (float)st->life;
-        float p0[3] = {p->x, p->y, p->z};
-        float p1[3] = {p->x + p->dir[0] * reach, p->y + p->dir[1] * reach, p->z + p->dir[2] * reach};
-        float t;
-        int zone, v = w->hit(w->ctx, p->owner, p0, p1, &t, &zone);
-        /* the scene test (0x100229d9) meets the ground's tiles too: the ground cuts the ray short */
-        float tg = 2;
-        for (int k = 1; k <= 64; k++) {
-            float f = (float)k / 64.0f;
-            if (p0[1] + (p1[1] - p0[1]) * f < w->ground_y(w->ctx, p0[0] + (p1[0] - p0[0]) * f, p0[2] + (p1[2] - p0[2]) * f)) {
-                tg = (float)(k - 1) / 64.0f;
-                break;
-            }
-        }
-        float te = v >= 0 && t < tg ? t : tg < 2 ? tg : 1;
-        for (int k = 0; k < 3; k++) p->end[k] = p0[k] + (p1[k] - p0[k]) * te;
-        if (v < 0 || tg < t) continue;
-        float at[3] = {p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t};
-        combatant *c = w->victim(w->ctx, v);
-        if (c) {
-            int alive = !c->dead;
-            if (combat_damage(c, p->type, p->power, zone) && s->ev.killed) s->ev.killed(s->ev.ctx, v, p->owner);
-            if (w->hit_vehicle) w->hit_vehicle(w->ctx, v, p->owner);
-            if (s->ev.impact) s->ev.impact(s->ev.ctx, p->owner, p->type, v, alive ? c->pierced : -1, at);
-            hits++;
-        } else if (w->hit_other) w->hit_other(w->ctx, v, p->owner, p->power);
     }
     return hits;
 }

@@ -76,7 +76,7 @@ typedef struct {
     int   solid;       /* a mission object that stops shells (world_ray) */
     int   blocks_motion; /* scenery used by the movement query, independent of the shell hit test */
     uint8_t map_colour;  /* 0x10089416: palette index of the object's satellite outlines */
-    uint8_t vision_colour;   /* 0x10026788: palette index of its low-light outline */
+    uint8_t vision_colour;   /* 0x10026788: palette index of its low-light surfaces */
     uint8_t damage_light;    /* the damage nibble of a detached mesh (0x10026610) */
     int   vehicle;
     int   has_m;       /* a full turn (debris): m, rows of model -> world, instead of the yaw */
@@ -1229,7 +1229,7 @@ static void map_mesh(const world *w, raster_target *t, const instance *in, const
     }
 }
 
-static void low_light_mesh(raster_target *t, const mesh *ms, const vview *verts, float focal, uint32_t colour)
+static void low_light_mesh(raster_target *t, const mesh *ms, const vview *verts, float focal, float far, uint32_t colour)
 {
     for (int j = 0; j < ms->npolys; j++) {
         const mesh_poly *poly = &ms->p[j];
@@ -1241,13 +1241,23 @@ static void low_light_mesh(raster_target *t, const mesh *ms, const vview *verts,
         }
         int count = clip_near(p, poly->n, clipped);
         if (count < 3) continue;
-        float point[WTB_MAX_POLY * 2][2];
+        /* Keep the palette colours and reveal the shape of surfaces through tone and depth. */
+        const vview *a = &clipped[0], *b = &clipped[1], *c = &clipped[2];
+        const float ux = b->x - a->x, uy = b->y - a->y, uz = b->z - a->z;
+        const float vx = c->x - a->x, vy = c->y - a->y, vz = c->z - a->z;
+        const float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const float length = sqrtf(nx * nx + ny * ny + nz * nz);
+        const float facing = length > 0 ? fabsf(nz) / length : 0;
+        raster_vertex point[WTB_MAX_POLY * 2];
         for (int k = 0; k < count; k++) {
-            point[k][0] = (float)t->w * 0.5f + clipped[k].x * focal / clipped[k].z;
-            point[k][1] = (float)t->h * 0.5f - clipped[k].y * focal / clipped[k].z;
+            float iw = 1.0f / clipped[k].z;
+            float fade = 1.0f - 0.65f * fminf(1.0f, clipped[k].z / far);
+            float light = (0.55f + 0.45f * facing) * fade;
+            point[k] = (raster_vertex){.x = (float)t->w * 0.5f + clipped[k].x * focal * iw,
+                                       .y = (float)t->h * 0.5f - clipped[k].y * focal * iw,
+                                       .iw = iw, .r = light, .g = light, .b = light, .fog = 1.0f};
         }
-        for (int k = 1; k < count; k++) outline_edge(t, point[k - 1], point[k], colour);
-        outline_edge(t, point[count - 1], point[0], colour);
+        for (int k = 1; k + 1 < count; k++) raster_triangle(t, &point[0], &point[k], &point[k + 1], NULL, colour);
     }
 }
 
@@ -1381,7 +1391,7 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
             int index = in->close ? 23 : in->vision_colour ? in->vision_colour : 1;
             const uint8_t *p = w->normal_pal[index];
             uint32_t colour = 0xff000000u | (uint32_t)(p[0] & 0xfc) << 16 | (uint32_t)(p[1] & 0xfc) << 8 | (p[2] & 0xfc);
-            low_light_mesh(t, ms, vv, f, colour);
+            low_light_mesh(t, ms, vv, f, far2, colour);
             continue;
         }
         /* the point lights in the object's model space (0x1004b44a: M^T (light - the object's position)); they light
@@ -2199,6 +2209,14 @@ int world_object_segment(const world *w, int id, const float from[3], const floa
     model_point(in, from, a);
     model_point(in, to, b);
     return mesh_segment(&w->meshes[in->mesh], a, b, nearest, NULL, 0);
+}
+
+int world_ground_segment(const world *w, const float from[3], const float to[3], float *nearest)
+{
+    int hit = 0;
+    for (int i = 0; i < w->nground; i++)
+        hit |= world_object_segment(w, i, from, to, nearest);
+    return hit;
 }
 
 static int world_trace(const world *w, const float p0[3], const float p1[3], float *t, float normal[3], int motion)

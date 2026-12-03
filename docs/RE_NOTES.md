@@ -1286,6 +1286,9 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   (0x100bcf44); the scene test (0x100229d9) - a struck vehicle part within the weapon's `+0x50` takes the damage on
   its zone every frame (0x1005c1f8), counts in the statistics, shows the effect (0x1001b3a1, vehicles only);
   structures (object flag 0x200) take its power (0x1001cc6c).
+- The port tests the laser ray and applies its damage at 60 pulses per simulation second. Rail guns and
+  accelerators still test one ray per shot. The ray on a LAN peer follows the latest received aim point when present.
+  Beam effects start when their first ray resolves. Terrain intersections use the drawn ground triangles.
 
 ## Radio queue priorities (0x10016aa0, 0x10016080, 0x10007abc)
 
@@ -1724,7 +1727,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   consumes a matching hit. Reticle scanning (0x100b0bd8) opens target selection to objects missing from the radar list.
 - The software infrared change at 0x100306a3 blends toward the mission's PALG slot 12 across 181 ticks
   (0x100b9670). Enhanced vision uses the outline path at 0x10026788. Mission terrain draws dark red and vehicle
-  parts draw blue in the reference scene. The port models the Direct3D infrared effect with a green scene tint.
+  parts draw blue in the reference scene. The port uses these colours for solid shaded low-light surfaces so terrain
+  and scenery occlude contacts. It models the Direct3D infrared effect with a green scene tint.
 - Vehicle shadows are registered at 0x10096fca and follow the ground height plus 10 (0x10096db1).
   The polygon callback at 0x100987ad projects model polygons straight down. Infantry and distant gears use
   the square path at 0x100983f6. Software draws black and Direct3D uses black with alpha 128 for model shadows.

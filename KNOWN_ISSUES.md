@@ -34,7 +34,8 @@ with the original binaries. This file tracks remaining gaps and differences.
 - The F8 satellite map uses the original terrain and contact outline colours. Special scene material and animated
   effects cases in its polygon callbacks are still missing.
 - Software infrared fades to the original mission palette. In the Direct3D look the green tint is applied to the
-  rendered scene, so individual material and fog colours can differ. Enhanced vision approximates edge visibility.
+  rendered scene, so individual material and fog colours can differ. Enhanced vision uses shaded, depth-tested terrain
+  and objects with the original low-light palette colours.
 - The radar, compass, MFD cycling and saved HUD commands start unassigned, as in the original. Several
   cycled MFD windows lack an active renderer in retail 1.2. The secondary camera views use their original
   viewport and the port's scene renderer.

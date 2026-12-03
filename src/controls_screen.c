@@ -118,8 +118,8 @@ static void action_rows(controls_screen *c, shell *s, hg_action selected, int se
     if (c->device == DEVICE_MOUSE) {
         const char *items[] = {
             c->pending.mouse_classic ? "Mouse scheme\t\tClassic" : "Mouse scheme\t\tDrag to aim",
-            c->pending.mouse_classic ? "Aim torso\t\tMouse motion" : "Aim torso\t\tHold left button",
-            c->pending.mouse_classic ? "Fire weapon\t\tLeft button" : "Fire weapon\t\tKeyboard",
+            c->pending.mouse_classic ? "Aim torso\t\tMouse motion" : "Aim torso\t\tHold right button",
+            "Fire weapon\t\tLeft button",
             c->pending.mouse_classic ? "Cycle weapon\t\tRight button" : "Cycle weapon\t\tKeyboard"
         };
         shell_list_set(s, ACTIONS, items, sizeof items / sizeof items[0], 0);

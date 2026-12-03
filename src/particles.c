@@ -381,7 +381,7 @@ void particles_beam(particles *p, int clock, int id, int kind, int life, const f
         }
         s->beam = id;
         s->seg = k;
-        memcpy(s->n[0].o, pts[k], sizeof s->n[0].o);
+        memcpy(s->n[0].o, pts[kind == 4 ? k + 1 : k], sizeof s->n[0].o);
         memcpy(s->n[1].o, pts[k + 1], sizeof s->n[1].o);
     }
 }

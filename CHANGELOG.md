@@ -2,6 +2,10 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.1 (2026-12-03)
+
+- Install the XTEST development headers required to build SDL on the Linux release runner.
+
 ## v1.4.0 (2026-12-03)
 
 - Missions and Gear previews use GPU rendering. Both the palette-based Software look and the textured Direct3D look are supported.

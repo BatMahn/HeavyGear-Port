@@ -49,7 +49,7 @@ done
 version=${HG_APP_VERSION:-${GITHUB_REF_NAME:-}}
 version=${version#v}
 case "$version" in
-    ''|*[!0-9.]*) version=1.4.0 ;;
+    ''|*[!0-9.]*) version=1.4.1 ;;
 esac
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

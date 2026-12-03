@@ -56,7 +56,7 @@ int main(void)
     units_motion motion = {.vehicles = &traffic, .mover = 0};
     float move[3] = {0, 0, 1000}, velocity[3] = {0, 0, 10};
     units_resolve_motion(&motion, &mover, move, velocity);
-    CHECK(motion.other == 1 && fabsf(move[2] - 100) < 0.01f && velocity[2] == 0,
+    CHECK(motion.other == 1 && fabsf(move[2] - 100) < 0.01f && fabsf(velocity[2]) < 0.001f,
           "a fast gear stops at the sum of the contact radii");
     mover.z = 120;
     move[2] = -30; velocity[2] = -3;

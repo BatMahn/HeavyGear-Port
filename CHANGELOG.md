@@ -2,6 +2,10 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.2.1 (2026-12-02)
+
+- The collision regression test allows for floating-point rounding in the macOS build.
+
 ## v1.2.0 (2026-12-02)
 
 - **Display and cockpit.** Missions support widescreen layouts up to 4:1 and 4× antialiasing. The cockpit keeps its

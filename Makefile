@@ -58,7 +58,7 @@ test_unpack$(EXE): tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src
 hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/display.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(LDFLAGS) -o $@ tools/hgview.c $(VIEW) $(AUDIO) src/display.c $(SDL_LIBS) $(LDLIBS)
 
-HG_SRC := $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/vidfx.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c src/gamefolder.c
+HG_SRC := $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/vidfx.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c src/gamefolder.c src/raster_gpu.c
 heavygear$(EXE): tools/heavygear.c $(HG_SRC) $(ICON_RES) src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(HG_SRC) $(ICON_RES) $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
 

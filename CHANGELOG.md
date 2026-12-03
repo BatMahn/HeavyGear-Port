@@ -2,6 +2,12 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.0 (2026-12-03)
+
+- Missions and Gear previews use GPU rendering. Both the palette-based Software look and the textured Direct3D look are supported.
+- The widescreen HUD separates radar, heading, and speed and adds contrast behind the instrument panels.
+- The macOS build creates its Finder icon from the supplied artwork with Apple's icon tools.
+
 ## v1.3.1 (2026-12-02)
 
 - Auto adjusts the 3D render scale at 1080p and above to keep frame times down. Fixed scales are available in Display.

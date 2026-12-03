@@ -54,7 +54,7 @@ KNOWN_ISSUES.md lists what is still open.
 
 ## Build
 
-Needs a C99 compiler, make, pkg-config and SDL3 3.2 or newer (development files). For the cutscenes (Indeo 5 AVIs)
+Needs a C99 compiler, make, pkg-config and SDL3 3.4 or newer (development files). For the cutscenes (Indeo 5 AVIs)
 also FFmpeg's libavformat / libavcodec (development files); the Makefile uses them when pkg-config finds them
 (`make MOVIES=0` leaves them out). `tools/build_ffmpeg.sh` builds the small static FFmpeg the releases use (AVI, Indeo,
 PCM / ADPCM only).
@@ -291,6 +291,11 @@ joystick indices. The default throttle direction is full at the negative end and
 - **3D Render Scale** defaults to **Auto**, which adjusts the scene's internal resolution at 1080p and above based on
   render time. **100%** renders every selected pixel, and **75%** and **50%** set fixed scales. The cockpit panels are
   20% smaller at 1080p and above. Use `--render-scale=auto|100|75|50` for one session.
+- The game renders both graphics looks through SDL GPU using Vulkan on Windows and Linux, or Metal on macOS.
+  The Software look uses the original palette and lighting tables. The Direct3D look uses the original 3D textures,
+  filtering, and alpha blending. The CPU rasterizer is available as a fallback with `SDL_RENDER_DRIVER=software`.
+- The Wide HUD layout separates heading, radar, and speed and adds dark backing to key instruments. **Original**
+  keeps the retail instruments and placement.
 - **FMV Filter** sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses
   Mitchell–Netravali scaling, **Scanlines** adds the gaps between picture lines, **CRT** adds bloom and an aperture
   grille, and **Curved CRT** adds screen curvature. Choose a mode for one launch with

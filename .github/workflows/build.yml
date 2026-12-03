@@ -7,7 +7,7 @@ on:
   pull_request:
 
 env:
-  SDL3_VERSION: 3.2.24
+  SDL3_VERSION: 3.4.18
   # the cutscenes' decoder: a small static FFmpeg (AVI + Indeo + PCM / ADPCM only, LGPL), tools/build_ffmpeg.sh
   FFMPEG_VERSION: 7.1.1
 

@@ -23,6 +23,7 @@
 #include "../src/shell.h"
 #include "../src/movie.h"
 #include "../src/world.h"
+#include "../src/raster_gpu.h"
 #include "../src/units.h"
 #include "../src/views.h"
 #include "../src/input.h"
@@ -889,6 +890,8 @@ enum { MISSION_ERROR = -2, MISSION_EXIT = -1 };
 
 typedef struct {
     raster_target scene;
+    raster_gpu *gpu;
+    raster_gpu_view gpu_view;
     SDL_Texture *texture, *hud_texture;
     uint32_t *resolved, *hud_pixels;
     int width, height;
@@ -899,7 +902,8 @@ typedef struct {
 
 static void sim_frame_free(sim_frame *frame)
 {
-    if (frame->texture) SDL_DestroyTexture(frame->texture);
+    if (frame->gpu) raster_gpu_free_view(frame->gpu, &frame->gpu_view);
+    else if (frame->texture) SDL_DestroyTexture(frame->texture);
     if (frame->hud_texture) SDL_DestroyTexture(frame->hud_texture);
     raster_free(&frame->scene);
     free(frame->resolved);
@@ -917,27 +921,35 @@ static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned displa
                                                 SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
     display_render_size(display, pw, ph, max_texture, &width, &height, &hud_width);
     int percent = display_scene_scale(display);
+    int scale = display & DISPLAY_AA4 ? 2 : 1;
     int scene_h = percent ? SDL_max(1, height * percent / 100) : height;
     if (!percent && height >= 1080) scene_h = SDL_min(height, adaptive_height);
+    if (frame->gpu && max_texture > 0 && scale > 1)
+        scene_h = SDL_clamp(scene_h, 1, SDL_max(1, (int)((int64_t)(max_texture / scale) * height / width)));
     int scene_w = SDL_max(1, (int)(((int64_t)width * scene_h + height / 2) / height));
-    bool separate_hud = height >= 1080 || scene_h != height;
-    int scale = display & DISPLAY_AA4 ? 2 : 1;
+    bool separate_hud = frame->gpu || height >= 1080 || scene_h != height;
     if (width == frame->width && height == frame->height && scene_w == frame->scene_w &&
         scene_h == frame->scene_h && hud_width == frame->hud_width && scale == frame->scene.sample_scale) return 0;
 
-    sim_frame next = {.width = width, .height = height, .hud_width = hud_width, .scene_w = scene_w, .scene_h = scene_h};
-    if (raster_init(&next.scene, scene_w * scale, scene_h * scale)) {
+    sim_frame next = {.width = width, .height = height, .hud_width = hud_width, .scene_w = scene_w, .scene_h = scene_h,
+                      .gpu = frame->gpu};
+    if (next.gpu) {
+        if (!raster_gpu_make_view(next.gpu, &next.gpu_view, &next.scene, scene_w * scale, scene_h * scale)) goto failed;
+        next.texture = next.gpu_view.texture;
+    } else if (raster_init(&next.scene, scene_w * scale, scene_h * scale)) {
         SDL_OutOfMemory();
         return -1;
     }
     next.scene.sample_scale = scale;
-    if (scale == 2) {
+    if (!next.gpu && scale == 2) {
         next.resolved = malloc((size_t)scene_w * scene_h * sizeof *next.resolved);
         if (!next.resolved) { SDL_OutOfMemory(); goto failed; }
     }
-    next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, scene_w, scene_h);
+    if (!next.gpu)
+        next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, scene_w, scene_h);
     if (!next.texture || !SDL_SetTextureBlendMode(next.texture, SDL_BLENDMODE_NONE) ||
-        !SDL_SetTextureScaleMode(next.texture, scene_h == height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR))
+        !SDL_SetTextureScaleMode(next.texture, scene_h == height && (!next.gpu || scale == 1) ?
+                                                 SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR))
         goto failed;
     if (separate_hud) {
         next.hud_w = SDL_min(width, hud_width * 2);
@@ -972,18 +984,29 @@ failed:
     return -1;
 }
 
-static void sim_frame_shot(const sim_frame *frame, uint32_t *scene, bool hud_visible, const char *path)
+static void sim_frame_shot(SDL_Renderer *ren, const sim_frame *frame, uint32_t *scene, bool hud_visible,
+                           const raster_gpu_view *inset, SDL_FRect mfd_rect, const char *path)
 {
     if (!frame->hud_pixels) {
         write_ppm(path, scene, frame->width, frame->height);
         return;
     }
     SDL_Surface *out = SDL_CreateSurface(frame->width, frame->height, SDL_PIXELFORMAT_ARGB8888);
-    SDL_Surface *view = SDL_CreateSurfaceFrom(frame->scene_w, frame->scene_h, SDL_PIXELFORMAT_ARGB8888,
+    SDL_Surface *view = frame->gpu ? raster_gpu_read(ren, &frame->gpu_view) :
+                        SDL_CreateSurfaceFrom(frame->scene_w, frame->scene_h, SDL_PIXELFORMAT_ARGB8888,
                                               scene, frame->scene_w * 4);
     if (out && view) {
         SDL_SetSurfaceBlendMode(view, SDL_BLENDMODE_NONE);
         SDL_BlitSurfaceScaled(view, NULL, out, NULL, SDL_SCALEMODE_LINEAR);
+        if (inset && mfd_rect.w > 0) {
+            SDL_Surface *camera = raster_gpu_read(ren, inset);
+            if (camera) {
+                SDL_Rect area = {(int)mfd_rect.x, (int)mfd_rect.y, (int)mfd_rect.w, (int)mfd_rect.h};
+                SDL_SetSurfaceBlendMode(camera, SDL_BLENDMODE_NONE);
+                SDL_BlitSurfaceScaled(camera, NULL, out, &area, SDL_SCALEMODE_LINEAR);
+                SDL_DestroySurface(camera);
+            }
+        }
         if (hud_visible) {
             SDL_Surface *overlay = SDL_CreateSurfaceFrom(frame->hud_w, frame->hud_h, SDL_PIXELFORMAT_ARGB8888,
                                                          frame->hud_pixels, frame->hud_w * 4);
@@ -1008,9 +1031,10 @@ static void sim_gamma(uint32_t *pixels, size_t count, const unsigned char *lut)
     }
 }
 
-static const uint32_t *draw_mfd_camera(raster_target *inset, uint32_t *resolve, int scale, world *w,
-                                       const unit *player, const sim_gear *gear, const float eye[3], int mode,
-                                       const combat_shot *missile, int cockpit, float near_z)
+static bool draw_mfd_camera(raster_target *inset, uint32_t *resolve, raster_gpu *gpu,
+                            raster_gpu_view *gpu_view, const uint32_t **pixels, int scale, world *w,
+                            const unit *player, const sim_gear *gear, const float eye[3], int mode,
+                            const combat_shot *missile, int cockpit, float near_z)
 {
     camera cam = {.x = eye[0], .y = eye[1], .z = eye[2], .yaw = sim_gear_view_yaw(gear), .fov = 90.0f};
     switch (mode) {
@@ -1018,27 +1042,32 @@ static const uint32_t *draw_mfd_camera(raster_target *inset, uint32_t *resolve, 
     case MFD_COCKPIT: cam.pitch = -(gear->pitch.cur + gear->tilt.cur / 2.0f); break;
     case MFD_DOWN: cam.yaw = gear->heading; cam.pitch = -90.0f; break;
     case MFD_ORDNANCE:
-        if (!missile) return NULL;
+        if (!missile) return false;
         views_ordinance((float[3]){missile->x, missile->y, missile->z},
                         (float[3]){missile->vx, missile->vy, missile->vz}, &cam);
         break;
-    default: return NULL;
+    default: return false;
     }
-    if (!inset->color || inset->sample_scale != scale) {
+    if (!inset->w || inset->sample_scale != scale) {
         raster_free(inset);
-        if (raster_init(inset, HUD_MFD_W * scale, HUD_MFD_H * scale)) return NULL;
+        if (gpu) {
+            raster_gpu_free_view(gpu, gpu_view);
+            if (!raster_gpu_make_view(gpu, gpu_view, inset, HUD_MFD_W * scale, HUD_MFD_H * scale)) return false;
+        } else if (raster_init(inset, HUD_MFD_W * scale, HUD_MFD_H * scale)) return false;
         inset->sample_scale = scale;
     }
     views_player_parts(w, player, mode == MFD_COCKPIT, 1);
     world_set_near(w, 8.0f);
+    if (gpu) raster_gpu_begin(gpu);
     world_draw(w, inset, &cam);
     world_set_near(w, near_z);
     views_player_parts(w, player, 1, cockpit);
+    if (gpu) return raster_gpu_end(gpu, gpu_view, inset);
     if (scale == 2) {
         raster_resolve_4x(inset, resolve);
-        return resolve;
-    }
-    return inset->color;
+        *pixels = resolve;
+    } else *pixels = inset->color;
+    return true;
 }
 
 static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, const char *game, const char *scene,
@@ -1062,11 +1091,21 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         return MISSION_ERROR;
     }
     sim_frame video = {0};
-    int adaptive_height = 720;
+    if (!strcmp(SDL_GetRendererName(ren), "gpu")) {
+        video.gpu = raster_gpu_create(ren);
+        if (!video.gpu) {
+            fprintf(stderr, "Could not initialize the mission GPU renderer: %s\n", SDL_GetError());
+            objectives_free(&obj);
+            world_free(w);
+            return MISSION_ERROR;
+        }
+    }
+    int adaptive_height = video.gpu ? 2880 : 720;
     double render_ms = 0;
     Uint64 adapt_at = 0;
     if (sim_frame_update(&video, ren, *display, adaptive_height)) {
         fprintf(stderr, "Could not create the mission framebuffer: %s\n", SDL_GetError());
+        raster_gpu_destroy(video.gpu);
         objectives_free(&obj);
         world_free(w);
         return MISSION_ERROR;
@@ -1082,6 +1121,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     if (netg && !(mpg = mp_open(netg, &us, w, a, us.n, mp_gears, stock_rules))) {
         fprintf(stderr, "Could not create the multiplayer vehicle table for %s\n", scene);
         sim_frame_free(&video);
+        raster_gpu_destroy(video.gpu);
         objectives_free(&obj);
         world_free(w);
         return MISSION_ERROR;
@@ -1118,6 +1158,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     hg_sndcfg sc = opts.snd;
     audio_cfg_apply(&sc);
     raster_target inset_scene = {0};
+    raster_gpu_view inset_gpu_view = {0};
     static uint32_t inset_resolve[HUD_MFD_W * HUD_MFD_H];
     int mission_error = 0, fled = 0, quit = 0, result = 0;
     bool paused = false, background = false, audio_paused = false, relative_mouse = false;
@@ -2233,6 +2274,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
             }
             world_set_shots(w, ws, nw);
+            if (video.gpu) raster_gpu_begin(video.gpu);
             if (rdr.mode == 4) {
                 world_draw_map(w, rt, pg.x, pg.z, (float)radar_range(&rdr));
             } else {
@@ -2266,12 +2308,18 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
             }
         }
+        if (video.gpu && !raster_gpu_end(video.gpu, &video.gpu_view, rt)) {
+            fprintf(stderr, "GPU mission frame failed: %s\n", SDL_GetError());
+            mission_error = 1;
+            break;
+        }
         uint32_t *pixels = rt->color;
         if (video.resolved) {
             raster_resolve_4x(rt, video.resolved);
             pixels = video.resolved;
         }
-        if (!sw && vision == VISION_IR && rdr.mode != 4 && !free_cam) {
+        bool ir_tint = !sw && vision == VISION_IR && rdr.mode != 4 && !free_cam;
+        if (pixels && ir_tint) {
             /* 0x100306a3: the Direct3D scene modulates its red and blue by 75 / 255. */
             for (int i = 0; i < video.scene_w * video.scene_h; i++) {
                 uint32_t c = pixels[i], r = ((c >> 16 & 255u) * 75u) / 255u, b = ((c & 255u) * 75u) / 255u;
@@ -2280,6 +2328,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
         bool message_visible = hud_msg[0] && ((hud_msg_at && now - hud_msg_at < 5000) || sim_ticks < hud_msg_until);
         bool hud_visible = hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible));
+        SDL_FRect mfd_rect = {0};
         if (hud_visible) {
             static hud_state hs;
             const mission *msn = world_mission(w);
@@ -2298,9 +2347,17 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 float yaw = sim_gear_view_yaw(&pg) * rad;
                 float eye[3] = {pg.x + eye_fwd * SDL_sinf(yaw), pg.y + eye_up, pg.z + eye_fwd * SDL_cosf(yaw)};
                 if (us.u[pi].gm.found_eye) units_eye(&us.u[pi], eye);
-                hs.inset = draw_mfd_camera(&inset_scene, inset_resolve, rt->sample_scale, w, &us.u[pi], &pg, eye,
-                                           mfd_mode, views_last_missile(&vw, &shots),
-                                           vw.view == VIEW_COCKPIT, vw.view == VIEW_TRACK ? 8.0f : 0.0f);
+                bool rendered = draw_mfd_camera(&inset_scene, inset_resolve, video.gpu, &inset_gpu_view,
+                                                 &hs.inset, rt->sample_scale, w, &us.u[pi], &pg, eye,
+                                                 mfd_mode, views_last_missile(&vw, &shots),
+                                                 vw.view == VIEW_COCKPIT, vw.view == VIEW_TRACK ? 8.0f : 0.0f);
+                hs.inset_texture = video.gpu && rendered;
+                if (hs.inset_texture) {
+                    float bounds[4];
+                    hud_inset_rect(video.hud_width, hs.hud_original, video.height >= 1080, bounds);
+                    mfd_rect = (SDL_FRect){bounds[0] * video.width, bounds[1] * video.height,
+                                          bounds[2] * video.width, bounds[3] * video.height};
+                }
             }
             hs.armor = pcp->armor; hs.internal = pcp->internal; hs.ztotal = pcp->ztotal;
             hs.selected = pcp->sel;
@@ -2561,7 +2618,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (video.hud_pixels) memset(video.hud_pixels, 0, (size_t)video.hud_w * video.hud_h * sizeof *video.hud_pixels);
             hud_draw(hd, video.hud_pixels ? video.hud_pixels : pixels,
                      video.hud_pixels ? video.hud_w : video.width, video.hud_pixels ? video.hud_h : video.height,
-                     video.hud_width, video.height >= 1080, world_palette(w), &hs);
+                     video.hud_width, video.height >= 1080, video.hud_pixels != NULL, world_palette(w), &hs);
         }
         /* HG_SHOT=<file.ppm>:<frame> writes that frame (a test aid) */
         const char *shot = getenv("HG_SHOT");
@@ -2570,7 +2627,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         if (taking_shot) {
             char path[512];
             snprintf(path, sizeof path, "%.*s", (int)(separator - shot), shot);
-            sim_frame_shot(&video, pixels, hud_visible, path);
+            sim_frame_shot(ren, &video, pixels, hud_visible, &inset_gpu_view, mfd_rect, path);
         }
         if (keys.rumble && controller_focus) {
             if (!was_paused && sim_paused) {
@@ -2597,15 +2654,32 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             escmenu_gamma(level, 1, gamma[1]);
             gamma_level = level;
         }
+        SDL_Texture *scene_texture = video.texture;
+        SDL_Texture *mfd_texture = inset_gpu_view.texture;
         if (sw || level != 8) {
             const unsigned char *lut = gamma[!!sw];
-            sim_gamma(pixels, (size_t)video.scene_w * video.scene_h, lut);
+            if (pixels) sim_gamma(pixels, (size_t)video.scene_w * video.scene_h, lut);
+            else {
+                scene_texture = raster_gpu_tone(video.gpu, &video.gpu_view, video.scene_w, video.scene_h, lut, ir_tint);
+                if (!scene_texture) {
+                    fprintf(stderr, "Could not apply GPU brightness: %s\n", SDL_GetError());
+                    mission_error = 1;
+                    break;
+                }
+                SDL_SetTextureScaleMode(scene_texture, video.scene_h == video.height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+                if (mfd_rect.w > 0) {
+                    SDL_Texture *toned = raster_gpu_tone(video.gpu, &inset_gpu_view, HUD_MFD_W, HUD_MFD_H, lut, false);
+                    if (toned) mfd_texture = toned;
+                }
+            }
             if (hud_visible && video.hud_pixels)
                 sim_gamma(video.hud_pixels, (size_t)video.hud_w * video.hud_h, lut);
         }
-        SDL_UpdateTexture(video.texture, NULL, pixels, video.scene_w * 4);
+        if (pixels) SDL_UpdateTexture(video.texture, NULL, pixels, video.scene_w * 4);
+        else SDL_SetTextureColorMod(video.texture, ir_tint ? 75 : 255, 255, ir_tint ? 75 : 255);
         SDL_RenderClear(ren);
-        SDL_RenderTexture(ren, video.texture, NULL, NULL);
+        SDL_RenderTexture(ren, scene_texture, NULL, NULL);
+        if (mfd_rect.w > 0) SDL_RenderTexture(ren, mfd_texture, NULL, &mfd_rect);
         if (hud_visible && video.hud_texture) {
             SDL_UpdateTexture(video.hud_texture, NULL, video.hud_pixels, video.hud_w * 4);
             SDL_RenderTexture(ren, video.hud_texture, NULL, NULL);
@@ -2690,8 +2764,10 @@ release_mission:
     sfx_free();
     if (audio_paused) audio_set_paused(0);
     raster_free(&inset_scene);
+    if (video.gpu) raster_gpu_free_view(video.gpu, &inset_gpu_view);
     ob_radio = NULL;
     sim_frame_free(&video);
+    raster_gpu_destroy(video.gpu);
     SDL_SetRenderLogicalPresentation(ren, SIM_WIDTH, SIM_HEIGHT, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     display_confine_pointer(SDL_GetRenderWindow(ren));
     particles_free(parts);
@@ -2839,11 +2915,24 @@ int main(int argc, char **argv)
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (!windowed) flags |= SDL_WINDOW_FULLSCREEN;
-    if (!SDL_CreateWindowAndRenderer("Heavy Gear", 1280, 960, flags, &win, &ren)) {
+    win = SDL_CreateWindow("Heavy Gear", 1280, 960, flags);
+    const char *driver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+    if (win && (!driver || !strcmp(driver, "gpu"))) {
+        ren = raster_gpu_renderer(win);
+        if (!ren) fprintf(stderr, "SDL GPU renderer unavailable: %s\n", SDL_GetError());
+    }
+    if (win && !ren && (!driver || strcmp(driver, "gpu"))) ren = SDL_CreateRenderer(win, driver);
+    if (!win || !ren) {
         fprintf(stderr, "Could not create the game window: %s\n", SDL_GetError());
         exit_code = 1;
         goto done;
     }
+    if (fe) front_renderer(fe, ren);
+    if (!strcmp(SDL_GetRendererName(ren), "gpu")) {
+        SDL_GPUDevice *device = SDL_GetGPURendererDevice(ren);
+        fprintf(stderr, "3D renderer: %s (%s)\n", SDL_GetGPUDeviceDriver(device),
+                SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown GPU"));
+    } else fprintf(stderr, "3D renderer: CPU fallback (%s presentation)\n", SDL_GetRendererName(ren));
 #ifndef __APPLE__
     const char *base = SDL_GetBasePath();
     char icon_path[1200];

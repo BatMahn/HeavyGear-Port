@@ -11,7 +11,20 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources"
 cp heavygear hgview hgprj "$contents/MacOS/"
 cp -R README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata "$contents/Resources/"
-cp packaging/macOS/HeavyGear.icns "$contents/Resources/"
+iconset="$stage/HeavyGear.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        pixels=$((size * scale))
+        suffix=
+        if [ "$scale" = 2 ]; then suffix=@2x; fi
+        sips -z "$pixels" "$pixels" packaging/macOS/HeavyGear.png \
+            --out "$iconset/icon_${size}x${size}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$iconset" -o "$contents/Resources/HeavyGear.icns"
+iconutil -c iconset "$contents/Resources/HeavyGear.icns" -o "$stage/verify.iconset"
+test -s "$stage/verify.iconset/icon_512x512@2x.png"
 
 for bin in heavygear hgview; do
     path="$contents/MacOS/$bin"
@@ -36,7 +49,7 @@ done
 version=${HG_APP_VERSION:-${GITHUB_REF_NAME:-}}
 version=${version#v}
 case "$version" in
-    ''|*[!0-9.]*) version=1.3.1 ;;
+    ''|*[!0-9.]*) version=1.4.0 ;;
 esac
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

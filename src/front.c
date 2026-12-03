@@ -1743,6 +1743,11 @@ void front_draw(front *f, uint32_t *out)
     shell_draw(f->sh, out);
 }
 
+void front_renderer(front *f, struct SDL_Renderer *renderer)
+{
+    shell_renderer(f->sh, renderer);
+}
+
 void front_state(front *f, int state)
 {
     enter(f, state);

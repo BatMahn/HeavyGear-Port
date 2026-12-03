@@ -16,9 +16,11 @@
 #include <stdint.h>
 
 typedef struct shell shell;
+struct SDL_Renderer;
 
 shell *shell_open(hg_archive *a);
 void   shell_close(shell *s);
+void   shell_renderer(shell *s, struct SDL_Renderer *renderer);
 /* show screen `root` (e.g. "B00UNDER"); 0 on success */
 int    shell_goto(shell *s, const char *root);
 const char *shell_screen(const shell *s);

@@ -1,4 +1,5 @@
 #include "modelview.h"
+#include "raster_gpu.h"
 
 #include "gearmodel.h"
 #include "material.h"
@@ -49,6 +50,9 @@ struct modelview {
     int          ambient;   /* the light's +0x2a: 45 (FUN_1008f502 draws a gear over the game's level with 5) */
     uint8_t      marked[96];
     raster_target rt;
+    SDL_Renderer *renderer;
+    raster_gpu *gpu;
+    raster_gpu_view view;
     /* the last drawing's view (for modelview_screen / modelview_pick) */
     int          drawn, vx0, vy0, vw, vh;
     float        place[3], turn;
@@ -71,8 +75,19 @@ void modelview_close(modelview *v)
     for (int i = 0; i < v->nmesh; i++) { free(v->mesh[i].v); free(v->mesh[i].p); }
     free(v->mesh);
     if (v->mat_loaded) material_free(&v->mat);
+    if (v->gpu) raster_gpu_free_view(v->gpu, &v->view);
+    raster_gpu_destroy(v->gpu);
     raster_free(&v->rt);
     free(v);
+}
+
+void modelview_renderer(modelview *v, SDL_Renderer *renderer)
+{
+    if (v && renderer && !strcmp(SDL_GetRendererName(renderer), "gpu")) {
+        v->renderer = renderer;
+        v->gpu = raster_gpu_create(renderer);
+        if (!v->gpu) fprintf(stderr, "Could not initialize GPU model preview: %s\n", SDL_GetError());
+    }
 }
 
 /* 0x1012b93c: the shell's tables, loaded once */
@@ -401,6 +416,12 @@ void modelview_mark(modelview *v, const uint8_t marked[96])
 
 static void mark_edge(raster_target *r, const raster_vertex *a, const raster_vertex *b)
 {
+    if (r->ops) {
+        raster_vertex aa = *a, bb = *b;
+        aa.iw *= 1.005f; bb.iw *= 1.005f;
+        raster_gpu_line(r, &aa, &bb, 1.0f, 0xff00fc00u, 0);
+        return;
+    }
     const float start[2] = {a->x, a->y}, delta[2] = {b->x - a->x, b->y - a->y};
     const int limit[2] = {r->w - 1, r->h - 1};
     float lo = 0, hi = 1;
@@ -459,7 +480,14 @@ void modelview_draw(modelview *v, uint32_t *out, const uint8_t (*pal)[3], int x0
 {
     if (!v->has || x1 <= x0 || y1 <= y0) return;
     int w = x1 - x0 + 1, h = y1 - y0 + 1;
-    if (v->rt.w != w || v->rt.h != h) { raster_free(&v->rt); if (raster_init(&v->rt, w, h)) return; }
+    if (v->rt.w != w || v->rt.h != h) {
+        raster_free(&v->rt);
+        if (v->gpu) {
+            raster_gpu_free_view(v->gpu, &v->view);
+            if (!raster_gpu_make_view(v->gpu, &v->view, &v->rt, w, h)) return;
+        } else if (raster_init(&v->rt, w, h)) return;
+    }
+    if (v->gpu) raster_gpu_begin(v->gpu);
     raster_clear(&v->rt, 0);
     load_luma(v);
     int sw = pal && v->luma;
@@ -528,16 +556,28 @@ void modelview_draw(modelview *v, uint32_t *out, const uint8_t (*pal)[3], int x0
                 for (int k = 0; k < n; k++) mark_edge(&v->rt, &rv[k], &rv[(k + 1) % n]);
         }
     }
+    SDL_Surface *snapshot = NULL;
+    if (v->gpu) {
+        if (!raster_gpu_end(v->gpu, &v->view, &v->rt)) return;
+        SDL_Surface *picture = raster_gpu_read(v->renderer, &v->view);
+        if (!picture) return;
+        snapshot = SDL_ConvertSurface(picture, SDL_PIXELFORMAT_ARGB8888);
+        SDL_DestroySurface(picture);
+        if (!snapshot) return;
+    }
     for (int j = 0; j < h; j++) {
         int yy = y0 + j;
         if (yy < 0 || yy >= 480) continue;
+        const uint32_t *row = snapshot ? (const uint32_t *)((const uint8_t *)snapshot->pixels + (size_t)j * snapshot->pitch) :
+                                         v->rt.color + (size_t)j * w;
         for (int i = 0; i < w; i++) {
             int xx = x0 + i;
-            if (xx < 0 || xx >= 640 || v->rt.depth[(size_t)j * w + i] <= 0) continue;
+            if (xx < 0 || xx >= 640 || (snapshot ? !(row[i] >> 24) : v->rt.depth[(size_t)j * w + i] <= 0)) continue;
             if (v->clip && (xx < v->cx0 || xx > v->cx1 || yy < v->cy0 || yy > v->cy1)) continue;
-            out[(size_t)yy * 640 + xx] = v->rt.color[(size_t)j * w + i] | 0xff000000u;
+            out[(size_t)yy * 640 + xx] = row[i] | 0xff000000u;
         }
     }
+    SDL_DestroySurface(snapshot);
 }
 
 int modelview_screen(const modelview *v, int rec, float *sx, float *sy)

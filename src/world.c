@@ -911,6 +911,24 @@ static void draw_clouds(const world *w, raster_target *t, const camera *cam, flo
     draw_world_poly(w, t, cam, f, (const float (*)[3])pos, (const float (*)[2])uv, 4, texture);
 }
 
+static void gpu_sky_band(raster_target *t, float top, float bottom, float extent, float cs, float sn,
+                         float left, float base_w, float u0, float tile, const raster_texture *tex, uint32_t color)
+{
+    if (top >= bottom) return;
+    float cx = t->w * 0.5f, cy = t->h * 0.5f;
+    raster_vertex v[4];
+    for (int i = 0; i < 4; i++) {
+        float x = (i == 0 || i == 3) ? -extent : extent;
+        float y = (i < 2 ? top : bottom) - cy;
+        v[i] = (raster_vertex){.x = cx + cs * x - sn * y, .y = cy + sn * x + cs * y,
+                               .u = u0 + tile * (x + cx - left) / base_w, .v = i < 2 ? 0.01f : 0.99f,
+                               .r = 1, .g = 1, .b = 1, .fog = 1, .lum = 15};
+    }
+    unsigned flags = RASTER_NO_DEPTH | RASTER_NEAREST;
+    t->ops->triangle(t, &v[0], &v[1], &v[2], tex, color, flags);
+    t->ops->triangle(t, &v[0], &v[2], &v[3], tex, color, flags);
+}
+
 static void draw_horizon(const world *w, raster_target *t, const camera *cam, float f)
 {
     const skygnd *s = &w->sky;
@@ -938,6 +956,16 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
     float roll = cam->roll * PI_F / 180;
     float cs = cosf(roll), sn = sinf(roll);
     float cx = (float)t->w * 0.5f, cy = (float)t->h * 0.5f;
+    if (t->ops) {
+        float extent = (float)(t->w + t->h);
+        gpu_sky_band(t, cy - extent, fminf(hy, cy + extent), extent, cs, sn, left, base_w, u0, tile, NULL, above);
+        gpu_sky_band(t, fmaxf(hy, cy - extent), cy + extent, extent, cs, sn, left, base_w, u0, tile, NULL, below);
+        if (tx && isfinite(hy) && hy > cy - extent && hy - band < cy + extent)
+            gpu_sky_band(t, hy - band, hy, extent, cs, sn, left, base_w, u0, tile, tx, above);
+        draw_clouds(w, t, cam, f, cs, sn);
+        raster_clear_depth(t);
+        return;
+    }
     for (int y = 0; y < t->h; y++) {
         uint32_t *row = t->color + (size_t)y * t->w;
         float fy = (float)y + 0.5f;
@@ -968,7 +996,7 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
         }
     }
     draw_clouds(w, t, cam, f, cs, sn);
-    for (size_t i = 0; i < (size_t)t->w * t->h; i++) t->depth[i] = 0.0f;
+    raster_clear_depth(t);
 }
 
 /* SOFTWARE look: a textured vertex's luma row (HGSIM 0x1004bad6, the I76DRAW path; DAT_1014a5e8 == 0).
@@ -1115,6 +1143,12 @@ static void outline_edge(raster_target *t, const float a[2], const float b[2], u
     int y = (int)fminf(fmaxf(0, a[1] + lo * d[1]), (float)bound[1]);
     int x1 = (int)fminf(fmaxf(0, a[0] + hi * d[0]), (float)bound[0]);
     int y1 = (int)fminf(fmaxf(0, a[1] + hi * d[1]), (float)bound[1]);
+    if (t->ops) {
+        const raster_vertex start = {.x = x + 0.5f, .y = y + 0.5f};
+        const raster_vertex end = {.x = x1 + 0.5f, .y = y1 + 0.5f};
+        raster_gpu_line(t, &start, &end, (float)t->sample_scale, colour, RASTER_NO_DEPTH);
+        return;
+    }
     int dx = abs(x1 - x), dy = -abs(y1 - y), sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1;
     int error = dx + dy;
     for (;;) {
@@ -2098,7 +2132,7 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float f = world_focal(cam, t->h);
     g_near = w->near_z > 0 ? w->near_z : NEAR_640;
-    for (int i = 0; i < t->w * t->h; i++) t->depth[i] = 0.0f;
+    raster_clear_depth(t);
     for (int i = 0; i < n; i++) {
         if (ids[i] < 0 || ids[i] >= w->ninst) continue;
         const instance *in = &w->inst[ids[i]];

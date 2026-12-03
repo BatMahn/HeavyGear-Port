@@ -26,6 +26,8 @@ enum { FRONT_RUN, FRONT_QUIT, FRONT_LAUNCH, FRONT_MOVIE };
 /* game_dir: where CHARINFO.HG1 lives (the game folder) */
 front *front_open(hg_archive *a, const char *game_dir, unsigned *display);
 void   front_close(front *f);
+struct SDL_Renderer;
+void   front_renderer(front *f, struct SDL_Renderer *renderer);
 void   front_mouse(front *f, int x, int y, int down);
 void   front_cancel_mouse(front *f);
 /* the arrow keys held now (the gear editor turns the design while one is, FUN_100f1516) */

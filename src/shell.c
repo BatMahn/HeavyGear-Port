@@ -66,6 +66,7 @@ typedef struct {
 typedef struct { smk *m; int x, y, mode, state, frame, shown; double next; uint64_t paused_at; char name[9]; } shell_anim;
 
 struct shell {
+    struct SDL_Renderer *renderer;
     hg_archive *a;
     hg_font     font[SHELL_FONTS];
     int         font_tried[SHELL_FONTS];
@@ -367,6 +368,18 @@ static void map_free(front_map *m)
     pcx_free(&m->base); pcx_free(&m->north); pcx_free(&m->south);
     free(m->px);
     memset(m, 0, sizeof *m);
+}
+
+void shell_renderer(shell *s, struct SDL_Renderer *renderer)
+{
+    s->renderer = renderer;
+}
+
+static modelview *open_modelview(shell *s)
+{
+    modelview *view = modelview_open(s->a);
+    modelview_renderer(view, s->renderer);
+    return view;
 }
 
 void shell_close(shell *s)
@@ -683,7 +696,7 @@ void shell_set_briefing_scene(shell *s, int part, uint64_t start)
     if (!s->has_brf || part < 0 || part >= s->brf.nobjective) return;
     brf_scene scene;
     if (brf_scene_load(s->a, s->brf.objective_file[part], &scene)) return;
-    if (!s->brief_scene) s->brief_scene = modelview_open(s->a);
+    if (!s->brief_scene) s->brief_scene = open_modelview(s);
     if (s->brief_scene && !modelview_set_briefing(s->brief_scene, &scene)) {
         s->brief_ready = 1;
         s->brief_started = start;
@@ -712,7 +725,7 @@ static int text_height(shell *s, int fi, int width, const char *str);
 void shell_set_briefing_gear(shell *s, const unsigned char *gdf, size_t len, const char (*extra)[9], const float place[3],
                              const char *const *weapons, int nweapons)
 {
-    if (!s->b_view) s->b_view = modelview_open(s->a);
+    if (!s->b_view) s->b_view = open_modelview(s);
     s->b_has = s->b_view && gdf && len && !modelview_set_data(s->b_view, gdf, len, extra);
     for (int k = 0; k < 3; k++) s->b_place[k] = place ? place[k] : 0.0f;
     s->b_turn = 180.0f;
@@ -736,7 +749,7 @@ void shell_set_lobby_gear(shell *s, const char *gdf)
     if (!gdf) return;
     gearmodel gm;
     if (gearmodel_load(s->a, gdf, &gm)) return;
-    if (!s->lobby_gear) s->lobby_gear = modelview_open(s->a);
+    if (!s->lobby_gear) s->lobby_gear = open_modelview(s);
     if (!s->lobby_gear || modelview_set_gear(s->lobby_gear, gdf)) return;
     float height = gm.stand > 0.0f ? gm.stand : 245.0f;
     s->lobby_gear_pos[0] = 0.0f;
@@ -753,7 +766,7 @@ void shell_set_garage(shell *s, const char *cat, const char *const *items, int n
     for (int i = 0; i < n && i < 40; i++) { s->g_ids[s->g_n] = -1; snprintf(s->g_item[s->g_n++], sizeof s->g_item[0], "%s", items[i]); }
     snprintf(s->g_gear, sizeof s->g_gear, "%s", gear ? gear : "");
     s->g_gdf[0] = gdf && len ? 1 : 0;
-    if (!s->g_view) s->g_view = modelview_open(s->a);
+    if (!s->g_view) s->g_view = open_modelview(s);
     if (s->g_view && gdf) modelview_set_data(s->g_view, gdf, len, extra);
     if (s->g_view) modelview_mark(s->g_view, s->g_marked);
 }

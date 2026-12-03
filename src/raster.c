@@ -46,9 +46,33 @@ void raster_free(raster_target *t)
 
 void raster_clear(raster_target *t, uint32_t color)
 {
+    if (t->ops) { t->ops->clear(t, color, 0); return; }
     size_t n = (size_t)t->w * t->h;
     float depth = t->orthographic ? -INFINITY : 0.0f;
     for (size_t i = 0; i < n; i++) { t->color[i] = color; t->depth[i] = depth; }
+}
+
+void raster_clear_depth(raster_target *t)
+{
+    if (t->ops) { t->ops->clear(t, 0, 1); return; }
+    memset(t->depth, 0, (size_t)t->w * t->h * sizeof *t->depth);
+}
+
+void raster_gpu_line(raster_target *t, const raster_vertex *a, const raster_vertex *b,
+                     float width, uint32_t color, unsigned flags)
+{
+    float dx = b->x - a->x, dy = b->y - a->y;
+    if (dx == 0.0f && dy == 0.0f) dx = 1.0f;
+    float scale = width * 0.5f / hypotf(dx, dy);
+    float x = -dy * scale, y = dx * scale;
+    raster_vertex v[4] = {
+        {.x = a->x - x, .y = a->y - y, .iw = a->iw, .r = 1, .g = 1, .b = 1, .fog = 1},
+        {.x = b->x - x, .y = b->y - y, .iw = b->iw, .r = 1, .g = 1, .b = 1, .fog = 1},
+        {.x = b->x + x, .y = b->y + y, .iw = b->iw, .r = 1, .g = 1, .b = 1, .fog = 1},
+        {.x = a->x + x, .y = a->y + y, .iw = a->iw, .r = 1, .g = 1, .b = 1, .fog = 1}
+    };
+    t->ops->triangle(t, &v[0], &v[1], &v[2], NULL, color, flags);
+    t->ops->triangle(t, &v[0], &v[2], &v[3], NULL, color, flags);
 }
 
 static uint32_t shade(uint32_t c, float lr, float lg, float lb, float f, uint32_t fog)
@@ -73,6 +97,15 @@ static float edge(const raster_vertex *a, const raster_vertex *b, float x, float
 void raster_shadow_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
                             const raster_depth_plane *plane, int opaque)
 {
+    if (t->ops) {
+        raster_vertex v[3] = {*a, *b, *c};
+        for (int i = 0; i < 3; i++) {
+            v[i].iw = plane->origin + plane->dx * v[i].x + plane->dy * v[i].y;
+            v[i].fog = 1.0f;
+        }
+        t->ops->triangle(t, &v[0], &v[1], &v[2], NULL, opaque ? 0xff000000u : 0x80000000u, 0);
+        return;
+    }
     float area = edge(a, b, c->x, c->y);
     if (!isfinite(area) || fabsf(area) < 1e-6f) return;
     float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));
@@ -107,6 +140,7 @@ static int wrap_texel(int pixel, int size, int mask)
 void raster_triangle(raster_target *t, const raster_vertex *restrict a, const raster_vertex *restrict b, const raster_vertex *restrict c,
                      const raster_texture *tex, uint32_t argb)
 {
+    if (t->ops) { t->ops->triangle(t, a, b, c, tex, argb, 0); return; }
     float area = edge(a, b, c->x, c->y);
     if (!isfinite(area) || fabsf(area) < 1e-6f) return;
     float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));

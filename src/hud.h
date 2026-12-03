@@ -71,6 +71,7 @@ typedef struct {
     hg_hud_layout layout;
     int   inset_radar;          /* the stock mission's radar zoom / display permission (hgdif.cfg +9) */
     const uint32_t *inset;      /* a 103 x 81 secondary camera image at the retail placement */
+    int   inset_texture;        /* the game presents the GPU camera beneath the HUD */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
     int paused;                 /* draw the manual pause overlay even with the instruments hidden */
     int   frame;                /* animation counter (the nav marker's frames) */
@@ -102,8 +103,9 @@ hud *hud_load(hg_archive *a, int faction);
 void hud_set_gear(hud *h, hg_archive *a, const gear *g, int selected);
 void hud_free(hud *h);
 /* draw over color (w x h, 0xAARRGGBB) with the mission palette */
-void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact,
+void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact, int overlay,
               const uint8_t (*pal)[3], const hud_state *st);
+void hud_inset_rect(int canvas_w, int original, int compact, float rect[4]);
 /* a state with nothing but the heading and the speed (the viewer) */
 void hud_state_simple(hud_state *st, float heading, float kph);
 

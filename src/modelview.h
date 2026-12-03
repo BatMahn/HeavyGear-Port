@@ -20,9 +20,11 @@
 #include <stdint.h>
 
 typedef struct modelview modelview;
+struct SDL_Renderer;
 
 modelview *modelview_open(hg_archive *a);
 void       modelview_close(modelview *v);
+void       modelview_renderer(modelview *v, struct SDL_Renderer *renderer);
 /* the light's ambient (+0x2a): 45 by default */
 void       modelview_set_ambient(modelview *v, int ambient);
 void       modelview_mark(modelview *v, const uint8_t marked[96]);

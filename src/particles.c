@@ -475,6 +475,20 @@ static uint32_t pal_rgb(const uint8_t (*pal)[3], int c)
     return 0xff000000u | ((uint32_t)q[0] << 16) | ((uint32_t)q[1] << 8) | q[2];
 }
 
+static void gpu_square(raster_target *t, float x0, float y0, float x1, float y1, float iw, int corner,
+                       const raster_texture *tex, uint32_t color)
+{
+    raster_vertex v[4];
+    for (int i = 0; i < 4; i++) {
+        const float *uv = corner_uv[corner + i];
+        v[i] = (raster_vertex){.x = (i == 0 || i == 3) ? x0 : x1, .y = i < 2 ? y1 : y0,
+                               .u = uv[0], .v = uv[1], .iw = iw, .r = 1, .g = 1, .b = 1, .fog = 1};
+    }
+    unsigned flags = RASTER_NO_WRITE | RASTER_NEAREST;
+    t->ops->triangle(t, &v[0], &v[1], &v[2], tex, color, flags);
+    t->ops->triangle(t, &v[0], &v[2], &v[3], tex, color, flags);
+}
+
 static void plot(raster_target *t, int x, int y, float iw, uint32_t c)
 {
     if (x < 0 || y < 0 || x >= t->w || y >= t->h) return;
@@ -492,6 +506,10 @@ static void draw_square(raster_target *t, const quad *q, float half, const raste
     if (y1 <= y0) y1 = y0 + 1;
     float iw = 1.0f / q->z;
     int r = prand(4);
+    if (t->ops) {
+        gpu_square(t, (float)x0, (float)y0, (float)x1, (float)y1, iw, r, tx, flat);
+        return;
+    }
     const float *c0 = corner_uv[r], *c1 = corner_uv[r + 1], *c2 = corner_uv[r + 2], *c3 = corner_uv[r + 3];
     for (int y = y0; y < y1; y++) {
         if (y < 0 || y >= t->h) continue;
@@ -637,6 +655,10 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
              * 1 in it (0x10078c29 -> 0x1008bd80's flat path) */
             int samples = t->sample_scale;
             int x = ((int)q[i].x / samples) * samples, y = ((int)q[i].y / samples) * samples;
+            if (t->ops) {
+                gpu_square(t, x, y, x + samples, y + samples, 1.0f / q[i].z, 0, NULL, flat);
+                continue;
+            }
             for (int sy = 0; sy < samples; sy++)
                 for (int sx = 0; sx < samples; sx++)
                     plot(t, x + sx, y + sy, 1.0f / q[i].z, flat);

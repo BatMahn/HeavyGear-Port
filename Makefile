@@ -15,10 +15,15 @@ EXE      := .exe
 SDL_CFLAGS := -I$(SDL3_DIR)/include
 SDL_LIBS   := -L$(SDL3_DIR)/lib -lSDL3
 NET_LIBS   := -lws2_32
+WINDRES    ?= $(patsubst %gcc,%windres,$(CC))
+ICON_RES   := packaging/windows/heavygear-icon.o
 else
 EXE      :=
 SDL_CFLAGS := $(shell pkg-config --cflags sdl3 2>/dev/null)
 SDL_LIBS   := $(shell pkg-config --libs sdl3 2>/dev/null)
+ifeq ($(shell uname -s),Darwin)
+LDFLAGS += -Wl,-headerpad_max_install_names
+endif
 endif
 
 ifndef MOVIES
@@ -37,6 +42,10 @@ SHELL_SRC := src/mpscreens.c src/randmsn.c src/tour.c src/pcx.c src/smk.c src/sh
 
 all: hgprj$(EXE) test_data$(EXE) hgview$(EXE) heavygear$(EXE)
 
+.PHONY: mac-app
+mac-app: hgprj hgview heavygear
+	sh tools/macos_app.sh
+
 hgprj$(EXE): tools/hgprj.c $(CORE) src/*.h
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tools/hgprj.c $(CORE) $(LDLIBS)
 
@@ -49,8 +58,12 @@ test_unpack$(EXE): tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src
 hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/display.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(LDFLAGS) -o $@ tools/hgview.c $(VIEW) $(AUDIO) src/display.c $(SDL_LIBS) $(LDLIBS)
 
-heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c src/*.h
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
+HG_SRC := $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/vidfx.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c src/gamefolder.c
+heavygear$(EXE): tools/heavygear.c $(HG_SRC) $(ICON_RES) src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(HG_SRC) $(ICON_RES) $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
+
+packaging/windows/heavygear-icon.o: packaging/windows/heavygear.rc packaging/windows/HeavyGear.ico
+	$(WINDRES) -I packaging/windows -i $< -o $@
 
 test_audio$(EXE): tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
@@ -129,5 +142,6 @@ check: test_keymap$(EXE) test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_dis
 
 clean:
 	rm -f hgprj hgview heavygear test_data test_unpack test_sim test_combat test_objectives test_radio test_effects test_squad test_garage test_particles test_rmg test_audio test_debrief test_modes test_display test_keymap test_net *.exe
+	rm -f packaging/windows/heavygear-icon.o
 
 .PHONY: all check clean run_test_views clean_test_views

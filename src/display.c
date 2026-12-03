@@ -1,8 +1,10 @@
 #include "display.h"
 #include "fsutil.h"
+#include "vidfx.h"
 
 #include <SDL3/SDL_render.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -11,17 +13,22 @@ static const char filename[] = "hgport.cfg";
 typedef struct {
     const char *key, *label;
     unsigned mask, count;
-    const char *value[3], *choice[3];
+    const char *value[7], *choice[7];
 } display_setting;
 
-enum { HEIGHT_OPTION = 4 };
+enum { HEIGHT_OPTION = 4, VIDEO_OPTION = 5, DEFAULT_DISPLAY = 3u << 4,
+       MAX_NATIVE_HEIGHT = 2880, MAX_RENDER_PIXELS = 16000000 };
 static const display_setting options[DISPLAY_OPTION_COUNT] = {
     {"aspect", "Mission Aspect", DISPLAY_4_3, 2, {"auto", "4:3"}, {"Auto", "4:3"}},
     {"hud", "HUD Layout", DISPLAY_ORIGINAL_HUD, 2, {"wide", "original"}, {"Wide", "Original"}},
     {"aa", "Antialiasing", DISPLAY_AA4, 2, {"0", "4"}, {"Off", "4x"}},
     {"vsync", "VSync", DISPLAY_VSYNC, 2, {"0", "1"}, {"Off", "On"}},
-    [HEIGHT_OPTION] = {"resolution", "Render Resolution", DISPLAY_HEIGHT_MASK, 3,
-                       {"480", "720", "960"}, {"480p", "720p", "960p"}}
+    [HEIGHT_OPTION] = {"resolution", "Render Resolution", DISPLAY_HEIGHT_MASK, 7,
+                       {"480", "720", "960", "1080", "1440", "2160", "native"},
+                       {"480p", "720p", "960p", "1080p", "1440p", "2160p", "Native"}},
+    [VIDEO_OPTION] = {"videos", "FMV Filter", DISPLAY_VIDEO_MASK, VIDFX_COUNT,
+                       {"original", "smooth", "scanlines", "crt", "crt_curved"},
+                       {"Original", "Smooth", "Scanlines", "CRT", "Curved CRT"}}
 };
 
 static unsigned step(const display_setting *setting)
@@ -37,7 +44,30 @@ static unsigned choice_index(unsigned settings, const display_setting *setting)
 
 int display_height(unsigned settings)
 {
-    return 480 + 240 * (int)choice_index(settings, &options[HEIGHT_OPTION]);
+    static const int heights[] = {480, 720, 960, 1080, 1440, 2160, 0};
+    return heights[choice_index(settings, &options[HEIGHT_OPTION])];
+}
+
+int display_video_filter(unsigned settings)
+{
+    return (int)choice_index(settings, &options[VIDEO_OPTION]);
+}
+
+void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,
+                         int *width, int *height, int *hud_width)
+{
+    double aspect = 4.0 / 3;
+    if (!(settings & DISPLAY_4_3) && pixels_w > 0 && pixels_h > 0) {
+        aspect = SDL_clamp((double)pixels_w / pixels_h, aspect, 4.0);
+    }
+    int lines = display_height(settings);
+    if (!lines) lines = SDL_clamp(pixels_h, 480, MAX_NATIVE_HEIGHT);
+    int limit = (int)sqrt(MAX_RENDER_PIXELS / aspect);
+    if (max_texture > 0) limit = SDL_min(limit, (int)(max_texture / aspect));
+    *height = SDL_max(1, SDL_min(lines, limit));
+    *width = (int)(aspect * *height + 0.5);
+    /* Keep the centre of the 4:3 HUD on a pixel boundary in its own coordinate system. */
+    *hud_width = 2 * (int)(aspect * 240 + 0.5);
 }
 
 const char *display_label(int option) { return options[option].label; }
@@ -86,9 +116,9 @@ static char *trim(char *s)
 
 static unsigned read_config(const char *path)
 {
-    unsigned settings = 0;
+    unsigned settings = DEFAULT_DISPLAY;
     FILE *f = fopen(path, "rb");
-    if (!f) return settings;
+    if (!f) return DEFAULT_DISPLAY;
     char line[256];
     while (fgets(line, sizeof line, f)) {
         if (!strchr(line, '\n') && !feof(f)) {
@@ -112,7 +142,7 @@ unsigned display_load(const char *game_dir)
 {
     char path[1200];
     if (strlen(game_dir) + sizeof filename + 1 >= sizeof path ||
-        fs_find_ci(game_dir, filename, path, sizeof path)) return 0;
+        fs_find_ci(game_dir, filename, path, sizeof path)) return DEFAULT_DISPLAY;
     return read_config(path);
 }
 

@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "display.h"
 #include "fsutil.h"
+#include "vidfx.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -293,8 +294,8 @@ static int load_sound(const msrc *src, hg_wave *w)
 
 static inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 
-/* any planar YUV frame (Indeo 5 gives 4:1:0) to 0xAARRGGBB, BT.601 */
-static void to_rgb(const AVFrame *fr, uint32_t *out)
+/* Any planar YUV frame (Indeo 5 gives 4:1:0) to RGB24, BT.601. */
+static void to_rgb(const AVFrame *fr, uint8_t *out)
 {
     const AVPixFmtDescriptor *pd = av_pix_fmt_desc_get(fr->format);
     int sx = pd ? pd->log2_chroma_w : 1, sy = pd ? pd->log2_chroma_h : 1;
@@ -305,7 +306,9 @@ static void to_rgb(const AVFrame *fr, uint32_t *out)
             int V = fr->data[2][(y >> sy) * fr->linesize[2] + (x >> sx)] - 128;
             int r = (298 * Y + 409 * V + 128) >> 8, g = (298 * Y - 100 * U - 208 * V + 128) >> 8,
                 b = (298 * Y + 516 * U + 128) >> 8;
-            out[y * fr->width + x] = 0xff000000u | (uint32_t)clamp8(r) << 16 | (uint32_t)clamp8(g) << 8 | clamp8(b);
+            *out++ = clamp8(r);
+            *out++ = clamp8(g);
+            *out++ = clamp8(b);
         }
 }
 
@@ -320,7 +323,79 @@ static void movie_events(SDL_Window *win, int *stop, int *result)
     }
 }
 
-int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
+/* The original presents each AVI at twice its size, left-aligned and vertically centred in 640x480. */
+static SDL_FRect movie_rect(SDL_Renderer *ren, const AVFrame *frame, bool drawable)
+{
+    int w = 0, h = 0;
+    SDL_RendererLogicalPresentation presentation;
+    float scale = 1.0f, x = 0.0f, y = 0.0f;
+    if (drawable || !SDL_GetRenderLogicalPresentation(ren, &w, &h, &presentation) || !w || !h) {
+        SDL_GetRenderOutputSize(ren, &w, &h);
+        scale = SDL_min(w / 640.0f, h / 480.0f);
+        x = (w - 640.0f * scale) * 0.5f;
+        y = (h - 480.0f * scale) * 0.5f;
+    }
+    return (SDL_FRect){x, y + (240.0f - frame->height) * scale,
+                       2.0f * frame->width * scale, 2.0f * frame->height * scale};
+}
+
+typedef struct {
+    const vidfx *fx;
+    uint8_t *out;
+    int pitch, first, end;
+} movie_band;
+
+static int SDLCALL movie_band_run(void *data)
+{
+    const movie_band *band = data;
+    return vidfx_rows(band->fx, band->out, band->pitch, band->first, band->end);
+}
+
+static int movie_filter_rows(const vidfx *fx, uint8_t *pixels, int pitch, int h)
+{
+    enum { MAX_BANDS = 8 };
+    int count = SDL_clamp(SDL_min(SDL_GetNumLogicalCPUCores(), h / 64), 1, MAX_BANDS);
+    SDL_Thread *threads[MAX_BANDS] = {0};
+    movie_band bands[MAX_BANDS];
+    int result = 0;
+    for (int i = 0; i < count; i++) {
+        int first = i * h / count;
+        bands[i] = (movie_band){fx, pixels + (size_t)first * pitch, pitch, first, (i + 1) * h / count};
+        if (i) threads[i] = SDL_CreateThread(movie_band_run, "fmv filter", &bands[i]);
+        if (!threads[i] && movie_band_run(&bands[i])) result = -1;
+    }
+    for (int i = 1; i < count; i++) if (threads[i]) {
+        int status;
+        SDL_WaitThread(threads[i], &status);
+        if (status) result = -1;
+    }
+    return result;
+}
+
+static SDL_Texture *movie_filtered(SDL_Renderer *ren, vidfx *fx, SDL_Texture **texture, int filter,
+                                   const uint8_t *rgb, int sw, int sh, SDL_FRect dst, float scale)
+{
+    int w = (int)(dst.w * scale + 0.5f), h = (int)(dst.h * scale + 0.5f);
+    int limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(ren), SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+    if (limit > 0 && (w > limit || h > limit)) return NULL;
+    if (vidfx_prepare(fx, filter, rgb, sw, sh, w, h)) return NULL;
+    float tw = 0, th = 0;
+    if (*texture) SDL_GetTextureSize(*texture, &tw, &th);
+    if (tw != w || th != h) {
+        if (*texture) SDL_DestroyTexture(*texture);
+        *texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (!*texture) return NULL;
+        SDL_SetTextureScaleMode(*texture, scale == 1.0f ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+    }
+    void *pixels;
+    int pitch;
+    if (!SDL_LockTexture(*texture, NULL, &pixels, &pitch)) return NULL;
+    int ret = movie_filter_rows(fx, pixels, pitch, h);
+    SDL_UnlockTexture(*texture);
+    return ret ? NULL : *texture;
+}
+
+int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int filter)
 {
     SDL_Window *win = SDL_GetRenderWindow(ren);
     msrc src;
@@ -336,22 +411,45 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
     AVPacket *pk = av_packet_alloc();
     AVFrame *fr = av_frame_alloc();
     SDL_Texture *tx = NULL;
-    uint32_t *rgb = NULL;
+    SDL_Texture *filtered = NULL;
+    uint8_t *rgb = NULL;
+    int sw = 0, sh = 0;
+    vidfx *fx = filter != VIDFX_ORIGINAL ? vidfx_new() : NULL;
+    int lw = 0, lh = 0;
+    SDL_RendererLogicalPresentation presentation;
+    bool native = fx && SDL_GetRenderLogicalPresentation(ren, &lw, &lh, &presentation) &&
+                  SDL_SetRenderLogicalPresentation(ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+    double fps = av_q2d(av_guess_frame_rate(d.fc, d.fc->streams[vi], NULL));
+    float filter_scale = 1.0f;
+    int slow = 0;
     AVRational tb = d.fc->streams[vi]->time_base;
     int voice = have_snd ? audio_play(&snd, 1.0f, 0) : 0;
     Uint64 t0 = SDL_GetTicks();
-    ret = 0;
+    ret = pk && fr ? 0 : -1;
     int stop = 0;
-    while (!stop && av_read_frame(d.fc, pk) >= 0) {
+    while (!ret && !stop && av_read_frame(d.fc, pk) >= 0) {
         if (pk->stream_index == vi && avcodec_send_packet(vc, pk) >= 0) {
             while (!stop && avcodec_receive_frame(vc, fr) >= 0) {
-                if (!tx) {
-                    tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, fr->width, fr->height);
-                    rgb = malloc((size_t)fr->width * (size_t)fr->height * 4);
-                    if (!tx || !rgb) { stop = 1; break; }
+                if (fr->width != sw || fr->height != sh) {
+                    if (tx) SDL_DestroyTexture(tx);
+                    free(rgb);
+                    sw = fr->width;
+                    sh = fr->height;
+                    tx = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, sw, sh);
+                    rgb = malloc((size_t)sw * sh * 3);
+                    if (!tx || !rgb) { ret = -1; stop = 1; break; }
                 }
                 to_rgb(fr, rgb);
-                SDL_UpdateTexture(tx, NULL, rgb, fr->width * 4);
+                SDL_FRect dst = movie_rect(ren, fr, native);
+                Uint64 render_start = SDL_GetTicksNS();
+                SDL_Texture *picture = native ? movie_filtered(ren, fx, &filtered, filter, rgb, sw, sh, dst, filter_scale) : NULL;
+                if (picture && fps > 0.0 && (double)(SDL_GetTicksNS() - render_start) * fps > 600000000.0) {
+                    if (++slow >= 2) { filter_scale = SDL_max(0.5f, filter_scale * 0.75f); slow = 0; }
+                } else slow = 0;
+                if (!picture) {
+                    SDL_UpdateTexture(tx, NULL, rgb, sw * 3);
+                    picture = tx;
+                }
                 /* shown at its time (the frame's pts on the stream's clock, from the start) */
                 double at = fr->pts != AV_NOPTS_VALUE ? (double)fr->pts * tb.num / tb.den : 0;
                 for (;;) {
@@ -359,23 +457,12 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
                     if (stop || (double)(SDL_GetTicks() - t0) / 1000.0 >= at) break;
                     SDL_Delay(2);
                 }
-                /* the original's player (0x100319d5 -> 0x10022dce, DirectShow): a video window of 640 x 480 (IVideoWindow
-                 * Left 0, Top 0, Width 0x280, Height 0x1e0, BorderColor 0) showing the video twice its size
-                 * (IBasicVideo DestinationWidth = width x 2, DestinationHeight = height x 2) at DestinationTop
-                 * 0xf0 - height, its left 0; on the 640 x 480 screen, scaled to the window as the shell is */
-                int ow = 0, oh = 0;
-                SDL_RendererLogicalPresentation lm;
-                float sc = 1.0f, ox = 0.0f, oy = 0.0f;
-                if (!SDL_GetRenderLogicalPresentation(ren, &ow, &oh, &lm) || !ow || !oh) {
-                    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
-                    sc = SDL_min((float)ow / 640.0f, (float)oh / 480.0f);
-                    ox = ((float)ow - 640.0f * sc) / 2;
-                    oy = ((float)oh - 480.0f * sc) / 2;
-                }
-                SDL_FRect dst = {ox, oy + (240.0f - (float)fr->height) * sc, (float)fr->width * 2 * sc, (float)fr->height * 2 * sc};
+                if (stop) break;
+                /* A fullscreen change can arrive while the frame waits for its timestamp. */
+                dst = movie_rect(ren, fr, native);
                 SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
                 SDL_RenderClear(ren);
-                SDL_RenderTexture(ren, tx, NULL, &dst);
+                SDL_RenderTexture(ren, picture, NULL, &dst);
                 SDL_RenderPresent(ren);
             }
         }
@@ -387,6 +474,12 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
         SDL_Delay(10);
     }
     audio_stop(voice);
+    if (native) {
+        SDL_SetRenderLogicalPresentation(ren, lw, lh, presentation);
+        display_confine_pointer(win);
+    }
+    if (filtered) SDL_DestroyTexture(filtered);
+    vidfx_free(fx);
     if (tx) SDL_DestroyTexture(tx);
     free(rgb);
     av_frame_free(&fr);
@@ -403,9 +496,10 @@ done:
 
 int movie_supported(void) { return 0; }
 
-int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name)
+int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int filter)
 {
     (void)ren;
+    (void)filter;
     (void)src_read;
     msrc src;
     if (!name || !name[0] || find(game_dir, name, &src)) return -1;

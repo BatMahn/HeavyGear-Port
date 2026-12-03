@@ -32,7 +32,8 @@ or a `cd\` subfolder gives both the music and the cutscenes (an `.iso` only the 
 
 Patch 1.2's data files come with the port (`gamedata/patch12/`); keep that folder next to the port's program.
 
-Then run `heavygear /path/to/HeavyGear`.
+Open **Heavy Gear.app** on macOS or run `heavygear` to select the folder in a file dialog. The port remembers that
+folder. You can also pass the path directly with `heavygear /path/to/HeavyGear`.
 
 ## Common mistakes
 

@@ -2,6 +2,14 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.3.0 (2026-12-02)
+
+- Missions render at 1080p by default and add 1440p, 2160p and Native (Retina) settings. Existing resolution choices carry forward.
+- Gear previews and mission clips play at a consistent speed across different frame rates.
+- The macOS release opens as **Heavy Gear.app** and offers a native game folder picker that remembers your choice.
+- Campaign cutscenes offer MechWarrior 2 Port's Smooth, Scanlines, CRT and Curved CRT filters in the Display menu.
+- The macOS app, Windows executable and game window use the supplied Heavy Gear icons.
+
 ## v1.2.1 (2026-12-02)
 
 - The collision regression test allows for floating-point rounding in the macOS build.

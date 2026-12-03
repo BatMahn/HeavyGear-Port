@@ -102,7 +102,7 @@ hud *hud_load(hg_archive *a, int faction);
 void hud_set_gear(hud *h, hg_archive *a, const gear *g, int selected);
 void hud_free(hud *h);
 /* draw over color (w x h, 0xAARRGGBB) with the mission palette */
-void hud_draw(hud *h, uint32_t *color, int w, int h_, const uint8_t (*pal)[3], const hud_state *st);
+void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, const uint8_t (*pal)[3], const hud_state *st);
 /* a state with nothing but the heading and the speed (the viewer) */
 void hud_state_simple(hud_state *st, float heading, float kph);
 

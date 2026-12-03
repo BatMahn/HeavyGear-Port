@@ -22,6 +22,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1027,6 +1028,7 @@ void front_keys(front *f, int left, int right)
 
 void front_tick(front *f, uint64_t ms)
 {
+    uint64_t elapsed = f->now && ms >= f->now ? ms - f->now : 0;
     f->now = ms;
     if (f->state == 0x41) controls_screen_tick(&f->controls, f->sh);
     if (f->mp && mp_state(f->state)) {
@@ -1035,18 +1037,16 @@ void front_tick(front *f, uint64_t ms)
         else if (to >= 0) enter(f, to);
     }
     if (f->state == 0x43) shell_set_credits(f->sh, credits_text(), (int)((ms - f->credits_t0) / 20) * 2);
-    /* the gear editor's idle actions 0xe / 0xf (FUN_1013fa9f -> FUN_100f1516, run on every pass of the shell's loop,
-     * message 0x20): while Right / Left is held, the design turns 7 / -7 degrees about y (0x100bf3e0 -> 0x1011d6eb ->
-     * 0x1004a555), unless an item is dragged over the view (+0x9e) or the view is empty (+0x7e). So the speed is the
-     * loop's: one step a front_tick here */
-    /* the briefing's gear turns 7 degrees on every pass (FUN_1013c185's idle action 0xf: FUN_100f1446 -> 0x100bf3e0) */
+    /* The original shell rotates these per idle pass. Use elapsed time so a faster CPU keeps the same preview speed. */
+    float seconds = (float)(elapsed < 250 ? elapsed : 250) / 1000.0f;
     if (f->state == 0x05) {
-        f->b_turn += 7.0f;
+        f->b_turn = fmodf(f->b_turn + 60.0f * seconds, 360.0f);
         shell_briefing_gear_turn(f->sh, f->b_turn);
     }
     shell_garage_spin(f->sh, f->state == 0x07, f->g_ids, f->g_n, f->g_drag, ms);
     if (f->state == 0x07 && !f->g_mouse && f->g_des.gdf && (f->key_right || f->key_left)) {
-        f->g_turn += (f->key_right ? 7.0f : 0.0f) - (f->key_left ? 7.0f : 0.0f);
+        float direction = (float)(!!f->key_right - !!f->key_left);
+        f->g_turn = fmodf(f->g_turn + direction * 120.0f * seconds, 360.0f);
         garage_view(f);
     }
     narration_tick(f);

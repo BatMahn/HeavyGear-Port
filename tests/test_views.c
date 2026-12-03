@@ -109,10 +109,25 @@ int main(void)
     anim3di throw_clip = {.frames = 46, .fps = 30, .nev = 2, .ev = throw_markers};
     anim_player throwing = {.cur = 8, .next = 8, .frame = 24, .an = &throw_clip};
     unsigned throw_flags = ANIM_GRENADE;
-    anim_advance(&throwing, NULL, 6, &throw_flags, 0);
+    anim_advance(&throwing, NULL, 7, &throw_flags, 0);
     CHECK(throwing.frame == 25 && !(throw_flags & ANIM_STANCE), "grenade stays held before the release marker");
-    anim_advance(&throwing, NULL, 25, &throw_flags, 0);
+    anim_advance(&throwing, NULL, 27, &throw_flags, 0);
     CHECK(throwing.frame == 29 && (throw_flags & ANIM_STANCE), "a long step still crosses the grenade release marker");
+
+    anim3di walk_clip = {.frames = 200, .fps = 30};
+    anim_player frequent = {.cur = 10, .next = 10, .an = &walk_clip, .rate = 3};
+    anim_player batched = frequent;
+    unsigned walk_flags = 0;
+    for (int i = 0; i < 200; i++) anim_advance(&frequent, NULL, 1, &walk_flags, 0);
+    for (int i = 0; i < 8; i++) anim_advance(&batched, NULL, 25, &walk_flags, 0);
+    CHECK(frequent.frame == 45 && batched.frame == frequent.frame && batched.phase == frequent.phase,
+          "30 fps Gear clip at 1.5x advances 45 frames per second at either update rate");
+    frequent = (anim_player){.cur = 10, .next = 10, .an = &walk_clip, .blending = 1};
+    batched = frequent;
+    for (int i = 0; i < 200; i++) anim_advance(&frequent, NULL, 1, &walk_flags, 0);
+    anim_advance(&batched, NULL, 200, &walk_flags, 0);
+    CHECK(!frequent.blending && !batched.blending && frequent.frame == 20 && batched.frame == 20 &&
+          batched.phase == frequent.phase, "the ten-frame blend carries remaining time into the clip");
 
     units_aimd aim = {0};
     float distance = 0;

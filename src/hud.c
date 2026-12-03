@@ -539,13 +539,13 @@ static void radar_panel(hud *h, const hud_state *st, const int r[4], bool inset)
     window(h, 0, 0, 639, 479);
 }
 
-void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3], const hud_state *st)
+void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const uint8_t (*pal)[3], const hud_state *st)
 {
     h->color = color;
     h->pal = pal;
     h->width = w;
     h->height = height;
-    h->canvas_w = w * 480 / height;
+    h->canvas_w = canvas_w;
     h->rm = NULL;
     int center = (h->canvas_w - 640) / 2;
     int left = st->hud_original ? center : 0;

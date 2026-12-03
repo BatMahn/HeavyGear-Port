@@ -64,9 +64,14 @@ make            # heavygear (front end), hgview (the viewer), hgprj (archive too
 make check      # unit tests; add GAME=/path/to/game to also parse every model and texture of your copy
 ```
 
-On macOS: `brew install sdl3 ffmpeg`. Windows builds are cross-compiled with MinGW-w64 (see the Makefile header). Tagged
-releases (`v*`) are built by GitHub Actions on https://github.com/BatMahn/HeavyGear-Port: macOS (Apple Silicon), Linux
-x86_64 and Windows x64, each with that FFmpeg linked in (the cutscenes play).
+On macOS, install the build dependencies with `brew install sdl3 ffmpeg` and run `make mac-app` to create
+`dist/Heavy Gear.app`. The Apple Silicon release ZIP also contains this app, with SDL and cutscene support bundled.
+Double-click **Heavy Gear.app** in Finder and choose your game folder. The app remembers the selection for subsequent
+launches. To pick a different folder, run `"dist/Heavy Gear.app/Contents/MacOS/heavygear" --choose-folder` from a terminal.
+The command-line executable also accepts a game folder as its first argument.
+
+Windows builds are cross-compiled with MinGW-w64 (see the Makefile header). Tagged releases (`v*`) are built by GitHub
+Actions on https://github.com/BatMahn/HeavyGear-Port for Apple Silicon, Linux x86_64 and Windows x64.
 
 ## Setting up the game folder
 
@@ -280,8 +285,14 @@ joystick indices. The default throttle direction is full at the negative end and
 - `--aa=4` draws the scene at twice the width and height, then composites the HUD at its normal resolution.
   Supersampling is off by default (`--aa=0`).
 - `--vsync=1` synchronizes presentation with the display when the SDL renderer supports it. The default is `--vsync=0`.
-- `--resolution=480|720|960` sets the number of lines rendered for the mission. Higher settings cost more CPU time.
-  The menus retain their 640×480 layout.
+- Open **Esc → 6 Display → Render Resolution** during a mission to pick 480p, 720p, 960p, 1080p, 1440p, 2160p or
+  Native. The default is 1080p, and saved selections carry forward. Native uses the drawable pixel size, including
+  Retina scaling, within the renderer's limits. The shell keeps its original 640×480 artwork. Higher resolutions
+  and 4× antialiasing cost more CPU time. Use `--resolution=480|720|960|1080|1440|2160|native` for a one-session override.
+- **FMV Filter** in the same menu sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses
+  Mitchell–Netravali scaling, **Scanlines** adds the gaps between picture lines, **CRT** adds bloom and an aperture
+  grille, and **Curved CRT** adds screen curvature. Choose a mode for one launch with
+  `--videos=original|smooth|scanlines|crt|crt_curved`.
 
 ## Legal
 

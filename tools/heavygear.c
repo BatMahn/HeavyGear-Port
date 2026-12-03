@@ -19,6 +19,7 @@
 #include "../src/player.h"
 #include "../src/audio.h"
 #include "../src/front.h"
+#include "../src/gamefolder.h"
 #include "../src/shell.h"
 #include "../src/movie.h"
 #include "../src/world.h"
@@ -883,7 +884,7 @@ static void net_auto(units *us, int pi, sim_gear *pg, float *throttle, float *tu
     *trig = SDL_fabsf(e) < 10 && bd < 9000 ? (SDL_GetTicks() / 300) & 1 : 0;
 }
 
-enum { SIM_WIDTH = 640, SIM_HEIGHT = 480, SIM_MAX_WIDTH = 1920 };
+enum { SIM_WIDTH = 640, SIM_HEIGHT = 480 };
 enum { MISSION_ERROR = -2, MISSION_EXIT = -1 };
 
 typedef struct {
@@ -903,19 +904,19 @@ static void sim_frame_free(sim_frame *frame)
 
 static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned display)
 {
-    int hud_width = SIM_WIDTH, pw, ph;
-    if (!(display & DISPLAY_4_3)) {
-        if (SDL_GetRenderOutputSize(ren, &pw, &ph) && pw > 0 && ph > 0) {
-            /* Use 480 lines and keep the centre of the 4:3 layout on a pixel boundary. */
-            double half = (double)pw / ph * (SIM_HEIGHT / 2);
-            hud_width = 2 * (int)(SDL_clamp(half, SIM_WIDTH / 2, SIM_MAX_WIDTH / 2) + 0.5);
-        } else if (frame->width) {
-            hud_width = frame->hud_width;
-        }
+    int width, height, hud_width, pw = 0, ph = 0;
+    if ((!SDL_GetRenderOutputSize(ren, &pw, &ph) || pw <= 0 || ph <= 0) && frame->width) {
+        pw = frame->width;
+        ph = frame->height;
     }
-    int height = display_height(display), width = hud_width * height / SIM_HEIGHT;
+    int max_texture = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(ren),
+                                                SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
+    display_render_size(display, pw, ph, max_texture, &width, &height, &hud_width);
     int scale = display & DISPLAY_AA4 ? 2 : 1;
-    if (width == frame->width && height == frame->height && scale == frame->scene.sample_scale) return 0;
+    if (width == frame->width && height == frame->height && scale == frame->scene.sample_scale) {
+        frame->hud_width = hud_width;
+        return 0;
+    }
 
     sim_frame next = {.width = width, .height = height, .hud_width = hud_width};
     if (raster_init(&next.scene, width * scale, height * scale)) {
@@ -2487,7 +2488,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     hs.contact[i].x = px; hs.contact[i].z = py;
                 }
             }
-            hud_draw(hd, pixels, video.width, video.height, world_palette(w), &hs);
+            hud_draw(hd, pixels, video.width, video.height, video.hud_width, world_palette(w), &hs);
         }
         /* HG_SHOT=<file.ppm>:<frame> writes that frame (a test aid) */
         const char *shot = getenv("HG_SHOT");
@@ -2630,34 +2631,55 @@ release_mission:
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || (argc == 2 && !strcmp(argv[1], "--help"))) {
-        fprintf(argc < 2 ? stderr : stdout,
-                "usage: heavygear <game folder> [-w] [--aspect=auto|4:3] [--hud=wide|original]\n"
-                "                 [--aa=0|4] [--vsync=0|1] [--resolution=480|720|960]\n"
+    if (argc == 2 && !strcmp(argv[1], "--help")) {
+        printf("usage: heavygear [<game folder>|--choose-folder] [-w] [--aspect=auto|4:3] [--hud=wide|original]\n"
+                "                 [--aa=0|4] [--vsync=0|1] [--resolution=480|720|960|1080|1440|2160|native]\n"
+                "                 [--videos=original|smooth|scanlines|crt|crt_curved]\n"
                 "                 [--rudder-axis=N] [--throttle-axis=N]\n");
-        return argc < 2 ? 2 : 0;
+        return 0;
     }
-    unsigned display = display_load(argv[1]);
+    const char *script = getenv("HG_SCRIPT");
+    bool choose = argc >= 2 && !strcmp(argv[1], "--choose-folder");
+    bool explicit_folder = argc >= 2 && argv[1][0] != '-';
+    bool needs_folder = !explicit_folder;
+    char *selected = NULL;
+    if (needs_folder) {
+        if (script) { fprintf(stderr, "HG_SCRIPT requires a game folder.\n"); return 2; }
+        if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+        int picked = gamefolder_select(&selected, choose);
+        if (picked) { SDL_Quit(); return picked < 0 ? 1 : 0; }
+    }
+    const char *game = needs_folder ? selected : argv[1];
+    unsigned display = display_load(game);
     int windowed = getenv("HG_WINDOWED") && strcmp(getenv("HG_WINDOWED"), "0");
-    for (int i = 2; i < argc; i++) {
+    for (int i = explicit_folder || choose ? 2 : 1; i < argc; i++) {
         if (!strcmp(argv[i], "-w") || !strcmp(argv[i], "--windowed")) {
             windowed = 1;
         } else if (strncmp(argv[i], "--", 2) ||
                    (display_option(&display, argv[i] + 2) && controller_option(&stick_layout, argv[i] + 2))) {
             fprintf(stderr, "Unknown option %s\n", argv[i]);
+            SDL_free(selected);
+            if (needs_folder) SDL_Quit();
             return 2;
         }
     }
     char err[256];
-    hg_archive *a = hga_open(argv[1], err, sizeof err);
-    if (!a) { fprintf(stderr, "%s\n", err); return 1; }
+    hg_archive *a = hga_open(game, err, sizeof err);
+    if (!a) {
+        fprintf(stderr, "%s\n", err);
+        if (needs_folder) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Heavy Gear", err, NULL);
+            SDL_Quit();
+        }
+        SDL_free(selected);
+        return 1;
+    }
     if (!hga_has_patch(a)) {
         const char *base = SDL_GetBasePath();
         char p[1200];
         snprintf(p, sizeof p, "%sgamedata/patch12/Patch", base ? base : "");
         if (hga_set_patch_fallback(a, p)) hga_set_patch_fallback(a, "gamedata/patch12/Patch");
     }
-    const char *script = getenv("HG_SCRIPT");
     const char *mission_override = getenv("HG_MISSION");
     front *fe = NULL;
     SDL_Window *win = NULL;
@@ -2665,7 +2687,7 @@ int main(int argc, char **argv)
     SDL_Texture *tx = NULL;
     int exit_code = 0;
     if (!script) {
-        if (!SDL_Init(SDL_INIT_VIDEO)) {
+        if (!needs_folder && !SDL_Init(SDL_INIT_VIDEO)) {
             fprintf(stderr, "SDL: %s\n", SDL_GetError());
             hga_close(a);
             return 1;
@@ -2674,7 +2696,7 @@ int main(int argc, char **argv)
         if (audio_open()) fprintf(stderr, "no sound: %s\n", SDL_GetError());
     }
     if (script || !mission_override) {
-        fe = front_open(a, argv[1]);
+        fe = front_open(a, game);
         if (!fe) {
             fprintf(stderr, "Could not initialize the front end.\n");
             exit_code = 1;
@@ -2729,6 +2751,16 @@ int main(int argc, char **argv)
         exit_code = 1;
         goto done;
     }
+#ifndef __APPLE__
+    const char *base = SDL_GetBasePath();
+    char icon_path[1200];
+    snprintf(icon_path, sizeof icon_path, "%sassets/heavygear.bmp", base ? base : "");
+    SDL_Surface *icon = SDL_LoadBMP(icon_path);
+    if (icon) {
+        SDL_SetWindowIcon(win, icon);
+        SDL_DestroySurface(icon);
+    }
+#endif
     if ((display & DISPLAY_VSYNC) && !SDL_SetRenderVSync(ren, 1)) {
         fprintf(stderr, "Could not enable VSync: %s\n", SDL_GetError());
         display &= ~DISPLAY_VSYNC;
@@ -2738,7 +2770,7 @@ int main(int argc, char **argv)
     /* HG_MOVIE=<name> (e.g. ZL_CUT01) plays that cutscene first, for testing */
     const char *movie_override = getenv("HG_MOVIE");
     if (movie_override) {
-        int ret = movie_play(ren, argv[1], movie_override);
+        int ret = movie_play(ren, game, movie_override, display_video_filter(display));
         printf("movie %s: %d\n", movie_override, ret);
         if (ret == 1) goto done;
     }
@@ -2782,7 +2814,7 @@ int main(int argc, char **argv)
             if (net_started(netg) <= 0) { fprintf(stderr, "net: no session\n"); exit_code = 1; goto done; }
             fprintf(stderr, "net: player %d of %d\n", net_me(netg), net_players(netg, NULL));
         }
-        int res = run_mission(ren, &display, a, argv[1], mission_override, netg ? NULL : &sq, getenv("HG_GEAR"), (unsigned)-1, NULL, 0);
+        int res = run_mission(ren, &display, a, game, mission_override, netg ? NULL : &sq, getenv("HG_GEAR"), (unsigned)-1, NULL, 0);
         exit_code = res == MISSION_ERROR ? 1 : 0;
         goto done;
     }
@@ -2846,7 +2878,7 @@ int main(int argc, char **argv)
             front_sound_pause(fe);
         }
         if (r == FRONT_MOVIE) {
-            if (movie_play(ren, argv[1], front_movie(fe)) == 1) run = 0;
+            if (movie_play(ren, game, front_movie(fe), display_video_filter(display)) == 1) run = 0;
         }
         if (r == FRONT_LAUNCH) {
             char scn[16];
@@ -2855,7 +2887,7 @@ int main(int argc, char **argv)
             SDL_StopTextInput(win);
             net *fn = front_net(fe);   /* a multiplayer game (src/mpscreens.h): the sim takes the session over */
             if (fn) netg = fn;
-            int res = run_mission(ren, &display, a, argv[1], scn, fn ? NULL : front_squad(fe),
+            int res = run_mission(ren, &display, a, game, scn, fn ? NULL : front_squad(fe),
                                   fn ? NULL : front_player_gear(fe), front_pilot_abilities(fe), front_mp_gears(fe), front_mp_rules(fe));
             SDL_StartTextInput(win);
             if (fn) netg = NULL;   /* the front end still owns the LAN session */
@@ -2895,5 +2927,6 @@ done:
         SDL_Quit();
     }
     hga_close(a);
+    SDL_free(selected);
     return exit_code;
 }

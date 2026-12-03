@@ -1,4 +1,5 @@
 #include "anim.h"
+#include "sim.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -472,13 +473,13 @@ void anim_advance(anim_player *p, hg_archive *a, int ticks, unsigned *flags, int
         const anim3di *nw = anim_get(a, p->next);
         if (!p->an) {
             if (!nw) p->next = p->cur;
-            else { p->an = nw; p->cur = p->next; p->frame = 0; }
+            else { p->an = nw; p->cur = p->next; p->frame = p->phase = 0; }
         } else if (nw) {
             p->old = p->an;
             p->blending = 1;
             p->old_frame = p->frame;
             p->start = 0;
-            p->frame = 0;
+            p->frame = p->phase = 0;
             p->an = nw;
             p->prev = p->cur;
             p->cur = p->next;
@@ -495,17 +496,28 @@ void anim_advance(anim_player *p, hg_archive *a, int ticks, unsigned *flags, int
         }
         if (ev->stance == 1 && (*flags & 0xffff)) *flags |= ANIM_STANCE;
     }
+    /* Keep fractional frames across render updates. Sub-millisecond time units let a 30 fps blend hand the
+     * remaining time to the new clip exactly, including clips at 3/4 or 3/2 speed. */
+    enum { BLEND_RATE = 30 * 4, PHASE_PER_FRAME = 1000 * 4 * BLEND_RATE };
+    int64_t time = (int64_t)ticks * SIM_TICK_MS * BLEND_RATE;
     if (p->blending) {
-        int step = (int)((float)(ticks * 30) / 181.0f + 0.5f);
-        if (step < 1 && ticks) step = 1;
-        p->frame += step;
-        if (p->frame >= 10) { p->blending = 0; p->frame = p->start; }
-        return;
+        int64_t phase = p->phase + time * BLEND_RATE;
+        int remaining = (10 - p->frame) * PHASE_PER_FRAME;
+        if (phase < remaining) {
+            p->frame += (int)(phase / PHASE_PER_FRAME);
+            p->phase = (int)(phase % PHASE_PER_FRAME);
+            return;
+        }
+        time = (phase - remaining) / BLEND_RATE;
+        p->blending = 0;
+        p->frame = p->start;
+        p->phase = 0;
     }
-    float r = p->rate == 1 ? (float)an->fps * 0.75f * (float)ticks : p->rate == 3 ? (float)an->fps * 1.5f * (float)ticks
-            : (float)(an->fps * ticks);
-    int step = (int)(r / 181.0f + 0.5f);
-    if (step < 1 && ticks) step = 1;
+    int rate = p->rate == 1 ? 3 : p->rate == 3 ? 6 : 4;
+    int64_t phase = p->phase + time * an->fps * rate;
+    int step = (int)(phase / PHASE_PER_FRAME);
+    p->phase = (int)(phase % PHASE_PER_FRAME);
+    if (!step) return;
     int len = an->frames, s = p->cur & 0xff, half = len / 2;
     if (s == 1 || s == 2 || s == 3) {
         if (half < p->frame + step) { p->held = 1; p->frame = half; }

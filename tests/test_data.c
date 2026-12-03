@@ -428,7 +428,7 @@ int main(int argc, char **argv)
         }
         printf("gear pose: the Hunter standing and aiming %s\n", pose_bad ? "DIFFERS" : "as the original");
         /* the walk (0x1003fbb7 / 0x10013d53): GRFWALKF (41 frames at 30 a second, footsteps on 5 and 25) picked at
-         * half throttle, blended in over 10 steps, then stepped 1 frame a 6-tick frame (ftol(30 x 6 / 181 + 0.5));
+         * half throttle, blended in over ten 30 fps frames, then played at 1.5x its authored rate;
          * a foot comes down at frame 5 and 25; the soles stay on the ground (the standing height kept) */
         int walk_bad = 0;
         if (!pose_bad) {

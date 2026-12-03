@@ -20,6 +20,6 @@
 int movie_supported(void);
 /* play `name` ("ZL_CUT01") full screen until it ends or a key / click skips it. 0 played, -1 not found or not
  * playable, 1 the window was closed during it */
-int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name);
+int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int filter);
 
 #endif

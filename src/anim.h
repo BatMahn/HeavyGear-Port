@@ -94,6 +94,7 @@ typedef struct {
 typedef struct {
     int cur, next, rate;    /* the playing id, the wanted one, the rate (1 x 0.75, 3 x 1.5, else x 1) */
     int frame;              /* +8 (while blending: the blend's count, 0 .. 9) */
+    int phase;              /* fractional frame carried between render updates */
     int old_frame;          /* +4: the frame the old animation was left on */
     int start;              /* +0xc: the frame the new one starts from after the blend */
     int blending;           /* +0x18 */
@@ -109,8 +110,8 @@ typedef struct {
 void anim_player_init(anim_player *p);
 /* 0x1003fbb7 then 0x1003f7b0: the wanted animation; flags is the gear block's +0x562 */
 void anim_pick(anim_player *p, const anim_in *in, unsigned *flags);
-/* 0x10013d53 for one vehicle: the wanted animation started (blended over 10 steps from the old), then the frame
- * stepped by ftol(fps x rate x ticks / 181 + 0.5), at least 1; legs_gone: +0x560 & 0x20 */
+/* 0x10013d53 for one vehicle: start the selected animation with a ten-frame blend and advance at its clip rate.
+ * The port accumulates elapsed time so sub-frame updates preserve the asset's fps. */
 void anim_advance(anim_player *p, hg_archive *a, int ticks, unsigned *flags, int legs_gone);
 /* the rotation 0x1001386b gives the current animation's track t on this step (blended while blending); -1: the track
  * isn't set this step (no keys past frame 0, or the old animation has no track t) */

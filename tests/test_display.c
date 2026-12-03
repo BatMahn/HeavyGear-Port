@@ -1,5 +1,6 @@
 #include "../src/display.h"
 #include "../src/escmenu.h"
+#include "../src/vidfx.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -14,12 +15,12 @@ int main(void)
     snprintf(dir, sizeof dir, "test_display_%llu", (unsigned long long)SDL_GetPerformanceCounter());
     if (!SDL_CreateDirectory(dir)) return 1;
     snprintf(path, sizeof path, "%s/HGPORT.CFG", dir);
-    CHECK(display_load(dir) == 0);
+    CHECK(display_height(display_load(dir)) == 1080);
     CHECK(!display_save(dir, DISPLAY_AA4, 0));
-    CHECK(display_load(dir) == 0);
+    CHECK(display_height(display_load(dir)) == 1080);
 
     const char original[] = " # Display settings\r\n aspect = 4:3 \r\n hud = original ; comment\n"
-                            "aa=2\nvsync=1\nunknown=on";
+                            "aa=2\nvsync=1\nresolution=480\nunknown=on";
     CHECK(SDL_SaveFile(path, original, sizeof original - 1));
     unsigned stored = DISPLAY_4_3 | DISPLAY_ORIGINAL_HUD | DISPLAY_VSYNC;
     unsigned active = display_load(dir);
@@ -33,7 +34,7 @@ int main(void)
     hud_state hud = {0};
     CHECK(escmenu_pick(ESCMENU_MAIN, 6, &vals) == ESCMENU_OPEN_DISPLAY);
     escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
-    CHECK(hud.nmenu == 6 && !strcmp(hud.menu[0].vtext, "Auto") && !strcmp(hud.menu[2].vtext, "Off"));
+    CHECK(hud.nmenu == 7 && !strcmp(hud.menu[0].vtext, "Auto") && !strcmp(hud.menu[2].vtext, "Off"));
     CHECK(escmenu_pick(ESCMENU_DISPLAY, 3, &vals) == ESCMENU_STEP);
     CHECK(vals.display == (DISPLAY_ORIGINAL_HUD | DISPLAY_AA4));
     escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
@@ -55,7 +56,28 @@ int main(void)
     CHECK(!display_save(dir, vals.display, active ^ vals.display));
     CHECK(display_height(display_load(dir)) == 720);
     CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 480);
-    CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 960);
+    CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 0);
+    CHECK(escmenu_adjust(ESCMENU_DISPLAY, -1, &vals) == ESCMENU_STEP && display_height(vals.display) == 2160);
+    int width, height, hud_width;
+    unsigned pixels = 0;
+    CHECK(!display_option(&pixels, "resolution=2160"));
+    display_render_size(pixels, 3840, 2160, 16384, &width, &height, &hud_width);
+    CHECK(width == 3840 && height == 2160 && hud_width == 854);
+    display_render_size(pixels | DISPLAY_4_3, 3840, 2160, 16384, &width, &height, &hud_width);
+    CHECK(width == 2880 && height == 2160 && hud_width == 640);
+    display_render_size(pixels, 5040, 2160, 16384, &width, &height, &hud_width);
+    CHECK(width == 5040 && height == 2160 && hud_width == 1120);
+    CHECK(!display_option(&pixels, "resolution=native"));
+    display_render_size(pixels, 2880, 1800, 16384, &width, &height, &hud_width);
+    CHECK(width == 2880 && height == 1800 && hud_width == 768);
+    display_render_size(pixels, 7680, 4320, 4096, &width, &height, &hud_width);
+    CHECK(width <= 4096 && height <= 2880);
+    CHECK(!display_option(&pixels, "videos=crt_curved"));
+    CHECK(display_video_filter(pixels) == VIDFX_CRT_CURVED);
+    CHECK(!display_save(dir, pixels, DISPLAY_VIDEO_MASK));
+    CHECK(display_video_filter(display_load(dir)) == VIDFX_CRT_CURVED && display_height(display_load(dir)) == 720);
+    escmenu_move(ESCMENU_DISPLAY, 1, &vals);
+    CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_STEP && display_video_filter(vals.display) == VIDFX_SMOOTH);
     escmenu_move(ESCMENU_DISPLAY, 1, &vals);
     CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_COMMIT);
     vals.sel = 2;

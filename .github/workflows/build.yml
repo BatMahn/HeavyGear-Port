@@ -61,7 +61,7 @@ jobs:
           patchelf --version >/dev/null 2>&1 || sudo apt-get install -y patchelf
           patchelf --set-rpath '$ORIGIN' dist/hg-port/hgview
           patchelf --set-rpath '$ORIGIN' dist/hg-port/heavygear
-          cp -r README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata dist/hg-port/
+          cp -r README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata assets dist/hg-port/
           tar czf dist/hg-port-linux-x86_64.tar.gz -C dist hg-port
       - uses: actions/upload-artifact@v4
         with:
@@ -93,17 +93,9 @@ jobs:
           make check
       - name: Package
         run: |
-          mkdir -p dist/hg-port
-          cp heavygear hgview hgprj dist/hg-port/
-          SDLLIB=$(otool -L hgview | awk '/libSDL3/ {print $1}')
-          cp "$SDLLIB" dist/hg-port/
-          install_name_tool -change "$SDLLIB" "@executable_path/$(basename "$SDLLIB")" dist/hg-port/hgview
-          install_name_tool -change "$SDLLIB" "@executable_path/$(basename "$SDLLIB")" dist/hg-port/heavygear
-          install_name_tool -id "@executable_path/$(basename "$SDLLIB")" "dist/hg-port/$(basename "$SDLLIB")"
-          codesign --force -s - "dist/hg-port/$(basename "$SDLLIB")" dist/hg-port/heavygear dist/hg-port/hgview dist/hg-port/hgprj
-          lipo dist/hg-port/hgview -verify_arch arm64
-          cp -r README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata dist/hg-port/
-          cd dist && zip -qry hg-port-macos-arm64.zip hg-port
+          sh tools/macos_app.sh
+          lipo "dist/Heavy Gear.app/Contents/MacOS/heavygear" -verify_arch arm64
+          ditto -c -k --keepParent "dist/Heavy Gear.app" dist/hg-port-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -142,7 +134,7 @@ jobs:
         run: |
           mkdir -p dist/hg-port
           cp heavygear.exe hgview.exe hgprj.exe SDL3-$SDL3_VERSION/x86_64-w64-mingw32/bin/SDL3.dll dist/hg-port/
-          cp -r README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata dist/hg-port/
+          cp -r README.md FOLDER_SETUP.md THIRD_PARTY.md CHANGELOG.md KNOWN_ISSUES.md LICENSE docs gamedata assets dist/hg-port/
           cd dist && zip -qr hg-port-windows-x64.zip hg-port
       - uses: actions/upload-artifact@v4
         with:

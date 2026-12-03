@@ -126,7 +126,7 @@ int main(int argc, char **argv)
         if (show_hud && hd) {
             hud_state hs;
             hud_state_simple(&hs, cam.yaw, 0.0f);
-            hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs);
+            hud_draw(hd, rt.color, rt.w, rt.h, rt.w * 480 / rt.h, world_palette(w), &hs);
         }
         status = write_ppm(shot, &rt) ? 1 : 0;
         if (status) fprintf(stderr, "Could not write screenshot %s\n", shot);
@@ -192,7 +192,7 @@ int main(int argc, char **argv)
             hud_state hs;
             hud_state_simple(&hs, cam.yaw, 0.0f);
             hs.ret_x = rt.w * 240.0f / rt.h;
-            hud_draw(hd, rt.color, rt.w, rt.h, world_palette(w), &hs);
+            hud_draw(hd, rt.color, rt.w, rt.h, rt.w * 480 / rt.h, world_palette(w), &hs);
         }
         SDL_UpdateTexture(tx, NULL, rt.color, rt.w * 4);
         SDL_RenderClear(ren);

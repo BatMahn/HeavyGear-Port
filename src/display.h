@@ -8,14 +8,19 @@ enum {
     DISPLAY_ORIGINAL_HUD = 1u << 1,
     DISPLAY_AA4          = 1u << 2,
     DISPLAY_VSYNC        = 1u << 3,
-    DISPLAY_HEIGHT_MASK  = 3u << 4
+    DISPLAY_HEIGHT_MASK  = 7u << 4,
+    DISPLAY_VIDEO_MASK   = 7u << 7
 };
 
-enum { DISPLAY_OPTION_COUNT = 5 };
+enum { DISPLAY_OPTION_COUNT = 6 };
 
 /* Parse a key=value setting. Invalid options leave the previous value intact. */
 int display_option(unsigned *settings, const char *option);
 int display_height(unsigned settings);
+int display_video_filter(unsigned settings);
+/* A height of zero selects the drawable's backing pixels. */
+void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,
+                         int *width, int *height, int *hud_width);
 const char *display_label(int option);
 const char *display_choice(unsigned settings, int option);
 unsigned display_cycle(unsigned settings, int option, int direction);

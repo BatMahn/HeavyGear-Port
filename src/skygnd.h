@@ -15,7 +15,7 @@ typedef struct {
     char  skytexture[32], horizontexture[32], hardwarehorizon[32];
     float horizontile;
     int   skycolor[6];     /* sw above, hw sky alpha, sw below, sky tile rate (<= 256), hw above, hw below */
-    int   fogswitch;
+    int   fogswitch;       /* 0 off. Negative values enable Direct3D fog only (0x1008d1f4). */
     int   fogcolor[4];
     float skyspeed;
     float density[3];      /* Y, M, Z */

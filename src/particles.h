@@ -65,8 +65,8 @@ typedef struct {
     float  zoom;           /* the eyepoint's +0x18 (1) */
     int    software;       /* the SOFTWARE look (DAT_1014a5e8 == 0) */
     void  *ctx;
-    /* 1 if the segment a -> b is blocked by the scene (0x100229d9); may be NULL */
-    int  (*blocked)(void *ctx, const float a[3], const float b[3]);
+    /* 1 if the segment a -> b is blocked, ignoring the emitting vehicle when supplied; may be NULL */
+    int  (*blocked)(void *ctx, int emitter, const float a[3], const float b[3]);
 } part_view;
 
 typedef struct particles particles;
@@ -85,6 +85,9 @@ const part_spec *particles_spec(const particles *p, int type);
 void particles_tracer(particles *p, int clock, const float at[3], const float d[3]);
 void particles_missile(particles *p, int clock, const float at[3], const float d[3]);
 void particles_smoke(particles *p, int clock, const float at[3], const float d[3]);
+void particles_damage_smoke(particles *p, int clock, int emitter, const float at[3], const float d[3]);
+/* A foot on the ground (0x10086007), with the vehicle's velocity in units per tick. */
+void particles_footstep(particles *p, int clock, int emitter, const float at[3], const float velocity[3]);
 void particles_spray(particles *p, int clock, const float at[3], const float v[3], int wtype);
 /* a beam fired (0x100baf31): id the caller's beam slot, kind the weapon's +0x10 (2 laser, 4 rail gun, 6
  * accelerator), life its life (ticks), pts its 16 points (0x10018a9c: mount to end, in 15 steps) */

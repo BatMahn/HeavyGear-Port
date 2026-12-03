@@ -26,10 +26,17 @@ void  hg_axis_init(hg_axis *a, int rest, int min, int max, int rate, int shift, 
 /* one frame of t ticks with the switches held; returns the variable's value */
 float hg_axis_step(hg_axis *a, int t, int plus, int minus, int reset);
 float hg_axis_value(const hg_axis *a);
+/* Take over an axis with an absolute value from another input device. */
+void  hg_axis_set(hg_axis *a, float value);
+/* Apply a raw torso axis sample with the original Joystick Auto Center behavior. */
+float hg_axis_joystick(hg_axis *a, float sample, float *previous, int auto_center);
 
 /* the records the port drives (0x10114c88 zoom_factor, 0x101148e8 pilot_tilt, 0x10114968 pilot_pan, 0x10114a68
  * eyepoint_tilt, 0x10114ae8 eyepoint_pan_delta, 0x10114bc8 track_distance_delta, 0x10114c28 track_height_delta) */
-enum { AX_ZOOM, AX_PILOT_TILT, AX_PILOT_PAN, AX_EYE_TILT, AX_EYE_PAN, AX_TRACK_DIST, AX_TRACK_HEIGHT, AX_COUNT };
+enum {
+    AX_ZOOM, AX_PILOT_TILT, AX_PILOT_PAN, AX_EYE_TILT, AX_EYE_PAN, AX_TRACK_DIST, AX_TRACK_HEIGHT,
+    AX_TORSO_PAN, AX_TORSO_TILT, AX_COUNT
+};
 void  hg_axes_init(hg_axis ax[AX_COUNT]);
 
 #endif

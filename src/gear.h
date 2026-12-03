@@ -28,6 +28,7 @@ typedef struct {
     int ammo;
     int kind;          /* the equipment record's kind (8..16: where it is mounted) */
     int power_bonus;   /* added to its shots' power (the slot's +0x28, by the ammunition: 0, 5 or 10) */
+    int recoil_bonus;  /* the slot's +0x24: standard 0, high-power 1, low-recoil -1 */
     const char *name;  /* the HUD's short name, e.g. "LAC" */
     const char *icon;  /* the HUD icon shape */
     const char *icon_hit;   /* the damaged one (the weapon table's next name, +0x10) */
@@ -50,6 +51,7 @@ typedef struct {
     int         speed_points, stealth, sensors, handling, weight, capacity, head_flags;
     int         power_spare;   /* +0xbbf: the torso's second option field is 9 */
     int         jump_jets;     /* the torso's option bit 12 (0x1003d3e9): the gear block's +0x514 = 10 jumps */
+    unsigned    pilot;
     float       internal_factor;
 } gear;
 
@@ -62,5 +64,7 @@ float gear_weapon_max_range(int type);
 
 /* load gear `name` (e.g. "gdhuntea"); 0 on success */
 int gear_load(hg_archive *a, const char *name, gear *g);
+/* Replace the abilities in a loaded design with those of the pilot launching it. */
+void gear_set_pilot(gear *g, unsigned abilities);
 
 #endif

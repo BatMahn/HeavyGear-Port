@@ -2,6 +2,30 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.2.0 (2026-12-02)
+
+- **Display and cockpit.** Missions support widescreen layouts up to 4:1 and 4× antialiasing. The cockpit keeps its
+  faction-specific panels, and the wider HUD places its side readouts near the edges. Bind radar, compass and MFD
+  controls in Cockpit Controls. The HUD reads and writes the original `MERCS.HUD` layout.
+- **Rendering.** Direct3D uses the mission's hardware ambient and honors signed fog settings. Fog uses world height
+  in both renderers, and Software lighting follows object rotation.
+- **Controls.** Remap keyboard controls and save named profiles. Flight sticks support per-device calibration,
+  axis reversal and button mapping. Relative mouse aim and controller rumble are optional.
+- **Briefings and careers.** Story and training briefings show the supplied rotating 3D scenes with camera controls.
+  The gear editor exposes internal component options. Tour of Duty records faction points, changes to the front line, promotions
+  and unit transfers. Mission Command generates the mission on Accept, and the briefing marks its region.
+  Generated objectives and scenery use their assigned map positions. A missing required asset leaves the
+  previous generated mission intact.
+- **Combat.** Shots and the reticle test individual vehicle and structure polygons. Detached parts tumble, and
+  handheld weapons can be dropped or recovered with P in single player. Weapons keep their remaining ammunition.
+  Guided missiles can lock onto structures and carry their target through the burst.
+  Stationary gears hold their position at idle. Turning or aligning the feet can still engage the original creep.
+- **LAN.** Players choose stock loadouts in the lobby and receive the same mission preview. Team starts, objective
+  progress, structure destruction, mine effects, missile locks and gear poses synchronize in current-version rounds.
+  Public and direct mission chat use F1 and F2–F7. Destruction notices can use the game's configured translation file.
+  The debriefing shows the round result, objectives, statistics and scores and waits for the host’s result when
+  packets arrive out of order.
+
 ## v1.1.3 (2026-12-02)
 
 - **Single-player pause.** Alt+P and Pause freeze the mission and audio. The Esc menu and switching away also pause

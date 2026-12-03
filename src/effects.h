@@ -19,6 +19,7 @@
 
 #define FX_TYPES 0x4d
 #define FX_SLOTS 256
+#define FX_BODIES 128
 
 typedef struct {
     void *ctx;
@@ -45,6 +46,7 @@ typedef struct {
     float x, y, z;
     int   left, age;
     int   body;            /* debris in flight (0x107f74a0's bodies) */
+    int   keep;            /* a recoverable weapon remains after the flight releases the mesh */
     int   mount;           /* a muzzle flash fixed to vehicle `mount` (0x100bd13f), -1 none */
     float mo[3], myaw;     /* its offset from that vehicle's origin, and the vehicle's yaw, at the start */
     float v[3], w[3], m[9], r;   /* w: the turn a tick about x, y, z (degrees); m: the orientation */
@@ -58,6 +60,8 @@ typedef struct {
     const int  *count;         /* per type, the pool size */
     fx_slot     s[FX_SLOTS];
     int         n;
+    fx_slot     part[FX_BODIES]; /* detached vehicle meshes, handed over by the vehicle */
+    int         flying;         /* detached parts and chunks share the original flight limit */
     int         low_lod;       /* 0x101244f8 == 2 */
     fx_burn     burn[32];
     int         owner;         /* who the effects started next belong to (-2 none, the original's 0xfffffffe) */
@@ -71,6 +75,10 @@ void effects_init(effects *fx, const effects_ops *ops, const char (*model)[17], 
 int  effects_start(effects *fx, int type, float x, float y, float z, int follow);
 /* throw n chunks of debris from (x, y, z) (0x1001ce0a: n 4, 8 or 16 by what was struck); how many went */
 int  effects_debris(effects *fx, float x, float y, float z, int n);
+/* Fly an existing mesh from its final attached pose (0x1001e89f). Returns 0 when the pool is full. */
+int  effects_detach(effects *fx, int object, const float pos[3], const float matrix[9], int keep);
+/* Stop updating a recovered weapon before attaching it to another gear. */
+void effects_reclaim(effects *fx, int object);
 /* a destroyed gear's burning (0x100533d2): 0x712 ticks of bursts and debris about (x, y, z) */
 void effects_wreck(effects *fx, float x, float y, float z);
 /* a muzzle flash (types 0x17..0x21, not 0x4c) at the firing vehicle's weapon: the original hangs the effect object on

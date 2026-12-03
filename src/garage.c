@@ -113,6 +113,172 @@ static int armor_step(int a, int b)
     return r < 0.75 ? (r < 0.5 ? 0 : -1) : -2;
 }
 
+static const char *clip_name(int clip)
+{
+    static const char *const names[] = {"Standard", "AT", "HE", "APDS", "Energy", "Particle"};
+    return clip >= 0 && clip < (int)(sizeof names / sizeof names[0]) ? names[clip] : "";
+}
+
+static int salvo_size(int weapon)
+{
+    if (weapon >= 0xf && weapon <= 0x12) return 4;
+    if ((weapon >= 0x13 && weapon <= 0x15) || weapon == 0x1a) return 3;
+    if (weapon == 0x16 || weapon == 0x17) return 6;
+    return weapon == 0x19 ? 2 : 1;
+}
+
+int garage_part_types(int id, int level, int choices[4])
+{
+    int type = garage_type(id);
+    if (type == 1) {
+        choices[0] = 45;
+        choices[1] = 46;
+        return 2;
+    }
+    if (type < 5 || fld(id, F_MAXSPEED) < 2 || fld(id, F_MAXSPEED) > 4) return 0;
+    int n = 1;
+    choices[0] = 0;
+    if (level >= 2) choices[n++] = 1;
+    if (level >= 19) choices[n++] = 2;
+    if (level >= 22) choices[n++] = 3;
+    return n;
+}
+
+const char *garage_part_type_name(int id, unsigned options)
+{
+    static const char *const ammo[] = {"Normal", "Anti-Tank", "Explosive", "Anti-Armor"};
+    unsigned type = options >> 16;
+    if (garage_type(id) == 1) return type == 46 ? "Electric" : "Normal";
+    return type < sizeof ammo / sizeof ammo[0] ? ammo[type] : ammo[0];
+}
+
+unsigned garage_step_hp(int id, unsigned options, int delta)
+{
+    if (garage_type(id) != 1) return options;
+    int base = fld(id, F_HP), hp = (int)(options & 0xffff) + delta;
+    if (hp < base - 50) hp = base - 50;
+    if (hp > base + 50) hp = base + 50;
+    return (options & 0xffff0000u) | (unsigned)hp;
+}
+
+const char *garage_armor_name(int choice)
+{
+    static const char *const names[] = {"Durasheet", "Armoplast", "Duranium", "Alloy", "Ceramics", "Composite"};
+    return choice >= 0 && choice < (int)(sizeof names / sizeof names[0]) ? names[choice] : "";
+}
+
+int garage_armor_material(int current, int lower, int level, int direction)
+{
+    /* 0x100f1043 offers Armoplast first, then Durasheet, then Duranium if unlocked. */
+    static const int upper[] = {1, 0, 2}, under[] = {3, 4, 5};
+    const int *list = lower ? under : upper;
+    int n = lower || level >= shell_option_tech[2] ? 3 : 2;
+    int i = 0;
+    while (i + 1 < n && list[i] != current) i++;
+    return list[(i + n + direction) % n];
+}
+
+int garage_armor_bonus(int choice)
+{
+    /* 0x101c3824 + option * 0x98 + 8. The lower materials add structure and weight. */
+    return choice >= 0 && choice <= 2 ? choice * 5 : 0;
+}
+
+int garage_step_armor(int id, int armor, int material, int delta)
+{
+    if (garage_type(id) < 0) return armor;
+    int limit = fld(id, F_ARMOR) + garage_armor_bonus(material);
+    int next = armor + delta;
+    if (next < 0) return 0;
+    return next > limit ? limit : next;
+}
+
+/* The option groups in the original detail screens (0x100f4d7e through 0x100f9350). */
+typedef struct { const char *name; int option, count; } detail_slot;
+static const detail_slot torso_slots[] = {
+    {"Skeleton", 6, 3}, {"Electronics", 9, 2}, {"Hydraulics", 11, 3}, {"Jump Jets", 51, 1}
+};
+static const detail_slot arm_slots[] = {
+    {"Upper Actuator", 14, 5}, {"Elbow Actuator", 14, 5}, {"Wrist Actuator", 14, 5},
+    {"Hydraulics", 22, 2}, {"Supports", 19, 3}
+};
+static const detail_slot leg_slots[] = {
+    {"Ankle Actuator", 24, 5}, {"Knee Actuator", 24, 5}, {"Thigh Actuator", 24, 5},
+    {"Supports", 29, 3}, {"Hydraulics", 32, 2}
+};
+/* The offered head features, with their original flag positions. Seismic (bit 3) is disabled. */
+static const int head_slots[] = {0, 1, 2, 4, 5, 6, 7, 9, 10, 11};
+
+int garage_detail_count(int id)
+{
+    switch (garage_type(id)) {
+    case 0: return id == 7 || id == 15 ? 0 : (int)(sizeof torso_slots / sizeof *torso_slots);
+    case 2: return (int)(sizeof head_slots / sizeof *head_slots);
+    case 3: return (int)(sizeof arm_slots / sizeof *arm_slots);
+    case 4: return (int)(sizeof leg_slots / sizeof *leg_slots);
+    default: return 0;
+    }
+}
+
+static const detail_slot *details(int type)
+{
+    return type == 0 ? torso_slots : type == 3 ? arm_slots : leg_slots;
+}
+
+static int detail_available(int option, int level)
+{
+    return shell_option_offered[option] && level >= shell_option_tech[option];
+}
+
+unsigned garage_detail_step(int id, unsigned options, int row, int level, int direction)
+{
+    if (row < 0 || row >= garage_detail_count(id) || !direction) return options;
+    int type = garage_type(id);
+    if (type == 2 || (type == 0 && row == 3)) {
+        int bit = type == 2 ? head_slots[row] : 12;
+        int option = type == 2 ? 34 + bit - (bit >= 9) : 51;
+        unsigned flag = 1u << bit;
+        if ((options & flag) || detail_available(option, level)) options ^= flag;
+        return options;
+    }
+    const detail_slot *slot = &details(type)[row];
+    unsigned shift = (unsigned)row * 4u;
+    int choice = (int)(options >> shift & 15u);
+    int move = direction > 0 ? 1 : -1;
+    if (choice >= slot->count) choice = move > 0 ? slot->count - 1 : 0;
+    for (int j = 0; j < slot->count; j++) {
+        choice = (choice + move + slot->count) % slot->count;
+        if (detail_available(slot->option + choice, level))
+            return (options & ~(15u << shift)) | (unsigned)choice << shift;
+    }
+    return options;
+}
+
+int garage_detail_read(int id, unsigned options, int row, int level, garage_detail *detail)
+{
+    if (row < 0 || row >= garage_detail_count(id)) return 0;
+    int type = garage_type(id), option, on = 1;
+    if (type == 2 || (type == 0 && row == 3)) {
+        int bit = type == 2 ? head_slots[row] : 12;
+        option = type == 2 ? 34 + bit - (bit >= 9) : 51;
+        on = (options >> bit & 1u) != 0;
+        detail->name = shell_option_name[option];
+        detail->value = on ? "On" : detail_available(option, level) ? "Off" : "Locked";
+    } else {
+        const detail_slot *slot = &details(type)[row];
+        int choice = (int)(options >> (row * 4) & 15u);
+        option = slot->option + (choice < slot->count ? choice : 0);
+        detail->name = slot->name;
+        detail->value = shell_option_name[option];
+    }
+    detail->load = on ? opt_weight(option) : 0;
+    detail->capacity = on ? opt_cap(option) : 0;
+    detail->strength = on ? opt_of(option)->strength : 0;
+    detail->structure = on ? opt_of(option)->struct_add : 0;
+    detail->editable = garage_detail_step(id, options, row, level, 1) != options;
+    return 1;
+}
+
 int garage_item_text(int id, char *out, size_t n)
 {
     if (id < 0 || id >= SHELL_EQUIP_IDS || !n) return 0;
@@ -172,12 +338,9 @@ int garage_item_text(int id, char *out, size_t n)
     default: {
         /* weapons, 0x10170d53: the salvo by the ammunition type (+0x3e, 0x1011b472), the load +0x1e (0x1011b531),
          * the clip's name (0x102588a8 + n x 0x10 by +0x36) */
-        static const char *const clip[6] = {"Standard", "AT", "HE", "APDS", "Energy", "Particle"};
-        int a = fld(id, F_MAXSPEED), salvo = a >= 0xf && a <= 0x12 ? 4 : a >= 0x13 && a <= 0x15 ? 3 : a == 0x16 || a == 0x17 ? 6
-                : a == 0x19 ? 2 : a == 0x1a ? 3 : 1, c = fld(id, F_HP);
         return snprintf(out, n, "%s\nRange: %d\nPower: %d\nAmmo: %d\nSalvo: %d\nLoad: %d\nClip: %s", name,
-                        fld(id, F_STEALTH), fld(id, F_STRENGTH), fld(id, F_SPEED), salvo, fld(id, F_1E) + armor,
-                        c >= 0 && c < 6 ? clip[c] : "");
+                        fld(id, F_STEALTH), fld(id, F_STRENGTH), fld(id, F_SPEED), salvo_size(fld(id, F_MAXSPEED)),
+                        fld(id, F_1E) + armor, clip_name(fld(id, F_HP)));
     }
     }
 }
@@ -301,6 +464,62 @@ static int head_bits_sum(int id, unsigned o, int sensors)
     int v = fld(id, sensors ? F_HP : F_STEALTH);
     for (int b = 0; b < 11; b++) if (o & bit[b]) v += sensors ? opt_of(34 + b)->sensors : opt_of(34 + b)->stealth;
     return v;
+}
+
+/* FUN_100a7b0a: the selected part's live options and armour, with its structure scaled by design load (0x10119eed). */
+int garage_selected_text(int id, int armor, unsigned options, int b30, int b31, int load, int capacity,
+                         char *out, size_t len)
+{
+    int type = garage_type(id);
+    if (type < 0 || !len) return 0;
+    int weight, cap, max_speed;
+    part_stats(id, options, &weight, &cap, &max_speed);
+    weight += armor * opt_of(b30)->load;
+    if (type >= 5) {
+        unsigned clip = options >> 16;
+        int ammo = !clip ? fld(id, F_HP) : clip <= 3 ? (int)clip : 0;
+        return snprintf(out, len, "Range: %d\nPower: %d\nAmmo: %d\nSalvo: %d\nLoad: %d\nClip: %s",
+                        fld(id, F_STEALTH), fld(id, F_STRENGTH), fld(id, F_SPEED), salvo_size(fld(id, F_MAXSPEED)),
+                        weight, clip_name(ammo));
+    }
+
+    float ratio = capacity ? (float)load / (float)capacity : 0;
+    float scale = ratio > 1.26f ? 0.25f : ratio > 1.2 ? 0.5f : ratio > 1.15 ? 0.6f : ratio > 1.1 ? 0.75f : 1.0f;
+    int idx[5], n = opts_of(type, options, idx);
+    int strength = fld(id, F_STRENGTH), speed = fld(id, F_SPEED), stealth = fld(id, F_STEALTH);
+    int structure = n ? struct_sum(id, idx, n) : fld(id, F_STRUCT);
+    for (int i = 0; i < n; i++) {
+        const shell_option_stat *o = opt_of(idx[i]);
+        strength += o->strength;
+        speed += o->speed;
+        if (type == 0) stealth += o->stealth;
+    }
+    if (type == 1) {
+        int hp = (int)(options & 0xffff);
+        speed = (int)sqrt((double)hp) + opt_of(idx[0])->speed;
+        stealth = opt_of(idx[0])->stealth + (hp < 400 ? 1 : hp < 600 ? 0 : -hp_class(hp));
+        structure = hp <= 950 ? hp : 950 + 10 * ((hp - 950) / 50);
+    }
+    structure = (int)((double)structure * scale);
+    switch (type) {
+    case 0:
+        stealth += armor_step(armor, fld(id, F_ARMOR));
+        return snprintf(out, len, "Strength: %d\nMax Speed: %d KPH\nSpeed: %d KPH\nArmor: %d\nStruct: %d\nStealth: %d\n"
+                        "Load: %d\nMax Load: %d", strength, max_speed * 6, speed * 6, armor, structure, stealth,
+                        weight + opt_of(b31)->load, cap);
+    case 1:
+        return snprintf(out, len, "Speed: %s%d KPH\nArmor: %d\nStructure: %d\nStealth: %d\nLoad: %d", speed > 0 ? "+" : "",
+                        speed * 6, armor, structure, stealth, weight);
+    case 2:
+        return snprintf(out, len, "Armor: %d\nStructure: %d\nSensors: %d\nStealth: %d\nLoad: %d", armor, structure,
+                        head_bits_sum(id, options, 1), head_bits_sum(id, options, 0), weight);
+    case 3:
+        return snprintf(out, len, "Strength: %d\nArmor: %d\nStructure: %d\nLoad: %d\nMax Load: %d", strength,
+                        armor, structure, weight, cap);
+    default:
+        return snprintf(out, len, "Speed: %s%d KPH\nArmor: %d\nStructure: %d\nStealth: %d\nLoad: %d\nMax Load: %d",
+                        speed > 0 ? "+" : "", speed * 6, armor, structure, stealth, weight, cap);
+    }
 }
 
 int garage_design_text(const int *ids, const int *armor, const unsigned *opts, int n, int b30, int b31, char *out,

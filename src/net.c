@@ -28,6 +28,7 @@ enum { T_JOIN = 1, T_WELCOME, T_ROSTER, T_DATA, T_RDATA, T_ACK, T_BYE };
 #define HDR 15        /* "HGN1", type, from u16, to u16, seq u32, size u16 */
 #define RESEND_MS 200
 #define MAXQ 512      /* reliable messages in flight */
+#define RECV_WINDOW 512
 #define INQ 256       /* messages waiting for net_recv */
 
 typedef struct {
@@ -35,8 +36,8 @@ typedef struct {
     char name[17];
     struct sockaddr_in addr;
     unsigned seq_out;                 /* next reliable sequence to this peer */
-    unsigned seen[64];                /* reliable sequences delivered from it (a ring) */
-    int  nseen;
+    unsigned seq_in;                  /* last contiguous reliable sequence delivered */
+    unsigned received[RECV_WINDOW];   /* sequences delivered ahead of seq_in */
 } peer;
 
 typedef struct { int used, to; unsigned seq, last; int len; unsigned char d[HDR + NET_MAX_MSG]; } pending;
@@ -44,14 +45,18 @@ typedef struct { int from, len; unsigned char d[NET_MAX_MSG]; } inmsg;
 
 struct net {
     SOCKET s;
-    int host, me, started, next_id;
+    int host, me, started, next_id, removed;
     peer p[NET_MAX_PLAYERS + 1];      /* the host's: the joiners (p[0] unused); a joiner's: p[0] the host */
     net_player roster[NET_MAX_PLAYERS];
     int nroster;
+    net_player round[NET_MAX_PLAYERS];
+    int nround;
     pending q[MAXQ];
     inmsg in[INQ];
     int in_head, in_n;
     unsigned join_sent;
+    unsigned roster_seq;
+    int roster_dirty;
     char name[17];
     char sname[33];                   /* the session's (game's) name, the host's */
     int  max;                         /* the most players the host takes (B49's count) */
@@ -73,22 +78,22 @@ static void put32(unsigned char *p, unsigned v) { put16(p, v & 0xffff); put16(p 
 static unsigned get16(const unsigned char *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
 static unsigned get32(const unsigned char *p) { return get16(p) | get16(p + 2) << 16; }
 
-static int sock_open(int port, char *err, int errlen)
+static SOCKET sock_open(int port, char *err, int errlen)
 {
 #ifdef _WIN32
     static int wsa;
-    if (!wsa) { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d)) { snprintf(err, errlen, "WSAStartup"); return -1; } wsa = 1; }
+    if (!wsa) { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d)) { snprintf(err, errlen, "WSAStartup"); return INVALID_SOCKET; } wsa = 1; }
 #endif
     SOCKET s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s == INVALID_SOCKET) { snprintf(err, errlen, "socket"); return -1; }
+    if (s == INVALID_SOCKET) { snprintf(err, errlen, "socket"); return INVALID_SOCKET; }
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     a.sin_port = htons((unsigned short)port);
-    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { snprintf(err, errlen, "bind port %d", port); CLOSESOCK(s); return -1; }
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { snprintf(err, errlen, "bind port %d", port); CLOSESOCK(s); return INVALID_SOCKET; }
     sock_nonblock(s);
-    return (int)s;
+    return s;
 }
 
 static void raw_send(net *n, const struct sockaddr_in *to, const unsigned char *d, int len)
@@ -122,25 +127,67 @@ static int frame(unsigned char *d, int type, int from, int to, unsigned seq, con
     return HDR + len;
 }
 
-/* a message over one link (to a peer); reliable ones wait for the peer's ACK */
+static unsigned next_sequence(unsigned seq)
+{
+    return seq == 0xffffffffu ? 1 : seq + 1;
+}
+
+/* Reserve enough room for a broadcast across all its links before accepting it. */
+static int route_ready(const net *n, peer *const *links, int count)
+{
+    if (!count) return 1;
+    int rooms = MAXQ;
+    for (int i = 0; i < MAXQ; i++) {
+        const pending *q = &n->q[i];
+        if (!q->used) continue;
+        rooms--;
+        for (int k = 0; k < count; k++)
+            if (q->to == links[k]->id && links[k]->seq_out - q->seq >= RECV_WINDOW - 1) return 0;
+    }
+    return rooms >= count;
+}
+
+/* A message over one link. The route has reserved space for reliable messages. */
 static void link_send(net *n, peer *pr, int type, int from, int to, int reliable, const void *buf, int len)
 {
     unsigned char d[HDR + NET_MAX_MSG];
-    if (len > NET_MAX_MSG) return;
-    unsigned seq = reliable ? ++pr->seq_out : 0;
+    unsigned seq = reliable ? next_sequence(pr->seq_out) : 0;
     int l = frame(d, reliable && type == T_DATA ? T_RDATA : type, from, to, seq, buf, len);
-    raw_send(n, &pr->addr, d, l);
-    if (!reliable) return;
-    for (int i = 0; i < MAXQ; i++)
-        if (!n->q[i].used) {
+    if (reliable) {
+        pr->seq_out = seq;
+        for (int i = 0; i < MAXQ; i++) {
+            if (n->q[i].used) continue;
             n->q[i].used = 1;
             n->q[i].to = pr->id;
             n->q[i].seq = seq;
             n->q[i].last = net_ms();
             n->q[i].len = l;
             memcpy(n->q[i].d, d, (size_t)l);
-            return;
+            break;
         }
+    }
+    raw_send(n, &pr->addr, d, l);
+}
+
+static int route_links(net *n, int from, int to, peer *out[NET_MAX_PLAYERS])
+{
+    int used = 0;
+    if (!n->host) {
+        if (n->p[0].used) out[used++] = &n->p[0];
+        return used;
+    }
+    for (int i = 1; i <= NET_MAX_PLAYERS; i++)
+        if (n->p[i].used && n->p[i].id != from && (!to || n->p[i].id == to)) out[used++] = &n->p[i];
+    return used;
+}
+
+static int route_data(net *n, int from, int to, int reliable, const void *buf, int len)
+{
+    peer *links[NET_MAX_PLAYERS];
+    int count = route_links(n, from, to, links);
+    if (reliable && !route_ready(n, links, count)) return -1;
+    for (int i = 0; i < count; i++) link_send(n, links[i], T_DATA, from, to, reliable, buf, len);
+    return 0;
 }
 
 static void deliver(net *n, int from, const unsigned char *buf, int len)
@@ -155,40 +202,50 @@ static void deliver(net *n, int from, const unsigned char *buf, int len)
 
 static void roster_build(net *n)
 {
-    n->nroster = 0;
-    for (int id = 1; id < 256 && n->nroster < NET_MAX_PLAYERS; id++) {
-        const char *nm = NULL;
-        if (id == n->me) nm = n->name;
-        else { peer *pr = peer_by_id(n, id); if (pr) nm = pr->name; }
-        if (!nm) continue;
-        net_player *q = &n->roster[n->nroster];
-        q->id = id;
-        q->slot = n->nroster++;
-        snprintf(q->name, sizeof q->name, "%s", nm);
+    n->nroster = 1;
+    n->roster[0] = (net_player){.id = n->me, .slot = 0};
+    snprintf(n->roster[0].name, sizeof n->roster[0].name, "%s", n->name);
+    for (int i = 1; i <= NET_MAX_PLAYERS && n->nroster < NET_MAX_PLAYERS; i++) {
+        const peer *p = &n->p[i];
+        if (!p->used) continue;
+        int at = n->nroster++;
+        while (at > 0 && n->roster[at - 1].id > p->id) {
+            n->roster[at] = n->roster[at - 1];
+            at--;
+        }
+        n->roster[at] = (net_player){.id = p->id};
+        memcpy(n->roster[at].name, p->name, sizeof n->roster[at].name);
     }
+    for (int i = 0; i < n->nroster; i++) n->roster[i].slot = i;
 }
 
 static void roster_send(net *n)
 {
+    peer *links[NET_MAX_PLAYERS];
+    int count = route_links(n, n->me, 0, links);
+    n->roster_dirty = !route_ready(n, links, count);
+    if (n->roster_dirty) return;
     unsigned char b[NET_MAX_MSG];
     int l = 2;
-    b[0] = (unsigned char)n->nroster;
+    const net_player *players = n->started ? n->round : n->roster;
+    const int size = n->started ? n->nround : n->nroster;
+    b[0] = (unsigned char)size;
     b[1] = (unsigned char)n->started;
-    for (int i = 0; i < n->nroster; i++) {
-        put16(b + l, (unsigned)n->roster[i].id);
-        memcpy(b + l + 2, n->roster[i].name, 16);
+    for (int i = 0; i < size; i++) {
+        put16(b + l, (unsigned)players[i].id);
+        memcpy(b + l + 2, players[i].name, 16);
         l += 18;
     }
-    for (int i = 1; i <= NET_MAX_PLAYERS; i++)
-        if (n->p[i].used) link_send(n, &n->p[i], T_ROSTER, n->me, n->p[i].id, 1, b, l);
+    for (int i = 0; i < count; i++) link_send(n, links[i], T_ROSTER, n->me, links[i]->id, 1, b, l);
 }
 
 static net *net_new(int port, const char *name, char *err, int errlen)
 {
-    int s = sock_open(port, err, errlen);
-    if (s < 0) return NULL;
+    SOCKET s = sock_open(port, err, errlen);
+    if (s == INVALID_SOCKET) return NULL;
     net *n = calloc(1, sizeof *n);
-    n->s = (SOCKET)s;
+    if (!n) { CLOSESOCK(s); snprintf(err, errlen, "could not allocate the game session"); return NULL; }
+    n->s = s;
     snprintf(n->name, sizeof n->name, "%s", name && name[0] ? name : "Player");
     return n;
 }
@@ -233,12 +290,31 @@ void net_close(net *n)
     free(n);
 }
 
-static int seen(peer *pr, unsigned seq)
+/* 1 already delivered, 0 within the receive window, -1 temporarily too far ahead. */
+static int received(const peer *pr, unsigned seq)
 {
-    for (int i = 0; i < 64 && i < pr->nseen; i++) if (pr->seen[i] == seq) return 1;
-    pr->seen[pr->nseen++ % 64] = seq;
-    if (pr->nseen >= 128) pr->nseen = 64;
-    return 0;
+    unsigned distance = seq - pr->seq_in;
+    if (!distance || distance >= 0x80000000u || pr->received[seq % RECV_WINDOW] == seq) return 1;
+    /* Sequence zero is reserved by the wire format. Leave the same window space at wrap. */
+    return distance <= RECV_WINDOW ? 0 : -1;
+}
+
+static void mark_received(peer *pr, unsigned seq)
+{
+    pr->received[seq % RECV_WINDOW] = seq;
+    unsigned next = next_sequence(pr->seq_in);
+    while (pr->received[next % RECV_WINDOW] == next) {
+        pr->received[next % RECV_WINDOW] = 0;
+        pr->seq_in = next;
+        next = next_sequence(next);
+    }
+}
+
+static void ack(net *n, const peer *pr, unsigned seq)
+{
+    unsigned char b[HDR];
+    int len = frame(b, T_ACK, n->me, pr->id, seq, NULL, 0);
+    raw_send(n, &pr->addr, b, len);
 }
 
 static void drop_peer(net *n, peer *pr)
@@ -246,7 +322,22 @@ static void drop_peer(net *n, peer *pr)
     int id = pr->id;
     memset(pr, 0, sizeof *pr);
     for (int i = 0; i < MAXQ; i++) if (n->q[i].used && n->q[i].to == id) n->q[i].used = 0;
-    if (n->host) { roster_build(n); roster_send(n); }
+    if (n->host) {
+        roster_build(n);
+        if (!n->started) roster_send(n);
+    }
+}
+
+int net_remove_player(net *n, int id)
+{
+    if (!n || !n->host || n->started || id == n->me) return -1;
+    peer *p = peer_by_id(n, id);
+    if (!p) return -1;
+    unsigned char datagram[HDR + 1];
+    int size = frame(datagram, T_BYE, n->me, id, 0, "K", 1);
+    for (int i = 0; i < 3; i++) raw_send(n, &p->addr, datagram, size);
+    drop_peer(n, p);
+    return 0;
 }
 
 void net_poll(net *n)
@@ -263,7 +354,7 @@ void net_poll(net *n)
                 memcpy(r, "HGR1", 4);
                 r[4] = (unsigned char)n->nroster;
                 r[5] = (unsigned char)(n->max ? n->max : NET_MAX_PLAYERS);
-                memcpy(r + 6, n->sname[0] ? n->sname : n->name, 32);
+                snprintf((char *)r + 6, 33, "%s", net_session_name(n));
                 sendto(n->s, (const char *)r, 6 + 33, 0, (const struct sockaddr *)&a, sizeof a);
             }
             continue;
@@ -277,13 +368,15 @@ void net_poll(net *n)
         if (type == T_JOIN) {
             if (!n->host) continue;
             if (!pr) {
-                if (n->started || (n->max && n->nroster >= n->max)) continue;
+                if (n->started || n->nroster >= (n->max ? n->max : NET_MAX_PLAYERS)) continue;
                 for (int i = 1; i <= NET_MAX_PLAYERS && !pr; i++)
                     if (!n->p[i].used) {
                         pr = &n->p[i];
                         memset(pr, 0, sizeof *pr);
                         pr->used = 1;
-                        pr->id = n->next_id++;
+                        while (peer_by_id(n, n->next_id)) n->next_id = n->next_id == 65535 ? 2 : n->next_id + 1;
+                        pr->id = n->next_id;
+                        n->next_id = n->next_id == 65535 ? 2 : n->next_id + 1;
                         pr->addr = a;
                         snprintf(pr->name, sizeof pr->name, "%.*s", len < 16 ? len : 16, (const char *)pl);
                     }
@@ -305,20 +398,44 @@ void net_poll(net *n)
         }
         if (type == T_BYE) {
             if (n->host) drop_peer(n, pr);
-            else n->started = -1;   /* the host left: the session is gone */
+            else {
+                n->started = -1;
+                n->removed = len == 1 && pl[0] == 'K';
+            }
             continue;
         }
-        if (seq) {   /* reliable: acknowledge, deliver once */
-            unsigned char k[HDR];
-            int kl = frame(k, T_ACK, n->me, from, seq, NULL, 0);
-            raw_send(n, &a, k, kl);
-            if (seen(pr, seq)) continue;
+        if (seq) {
+            int status = received(pr, seq);
+            if (status > 0) ack(n, pr, seq);
+            if (status) continue;
         }
-        if (type == T_WELCOME) { n->me = (int)get16(pl); continue; }
+        if (type == T_DATA || type == T_RDATA) {
+            int local = !n->host || !to || to == n->me;
+            if (seq && local && n->in_n >= INQ) continue;
+            if (n->host) {
+                from = pr->id;
+                if (to != n->me && route_data(n, from, to, seq != 0, pl, len)) continue;
+            }
+            if (local) deliver(n, from, pl, len);
+        }
+        /* A reliable data packet is acknowledged only after storage and relay have accepted it. */
+        if (seq) {
+            mark_received(pr, seq);
+            ack(n, pr, seq);
+        }
+        if (type == T_WELCOME) {
+            if (!n->host && len >= 2) n->me = (int)get16(pl);
+            continue;
+        }
         if (type == T_ROSTER) {
+            if (n->host || len < 2 || !pl[0] || pl[0] > NET_MAX_PLAYERS || pl[1] > 1 ||
+                len != 2 + pl[0] * 18 || n->started || !seq ||
+                (n->roster_seq && (seq == n->roster_seq || seq - n->roster_seq >= 0x80000000u)))
+                continue;
+            n->roster_seq = seq;
             n->nroster = 0;
             n->started = pl[1];
-            for (int i = 0; i < pl[0] && i < NET_MAX_PLAYERS && 2 + i * 18 + 18 <= len; i++) {
+            for (int i = 0; i < pl[0]; i++) {
                 net_player *q = &n->roster[n->nroster];
                 q->id = (int)get16(pl + 2 + i * 18);
                 memcpy(q->name, pl + 4 + i * 18, 16);
@@ -327,17 +444,9 @@ void net_poll(net *n)
             }
             continue;
         }
-        if (type == T_DATA || type == T_RDATA) {
-            if (n->host && to != n->me) {   /* relay: to one joiner, or to every other one */
-                for (int i = 1; i <= NET_MAX_PLAYERS; i++)
-                    if (n->p[i].used && n->p[i].id != from && (to == 0 || n->p[i].id == to))
-                        link_send(n, &n->p[i], T_DATA, from, to, type == T_RDATA, pl, len);
-                if (to != 0) continue;
-            }
-            deliver(n, from, pl, len);
-        }
     }
     unsigned now = net_ms();
+    if (n->host && n->roster_dirty) roster_send(n);
     if (!n->host && !n->me && now - n->join_sent > 300) {   /* knock until welcomed */
         int l = frame(d, T_JOIN, 0, 1, 0, n->name, (int)strlen(n->name));
         raw_send(n, &n->p[0].addr, d, l);
@@ -354,14 +463,9 @@ void net_poll(net *n)
 
 int net_send(net *n, int to, int reliable, const void *buf, int len)
 {
-    if (!n || len > NET_MAX_MSG) return -1;
-    if (n->host) {
-        for (int i = 1; i <= NET_MAX_PLAYERS; i++)
-            if (n->p[i].used && (to == 0 || n->p[i].id == to)) link_send(n, &n->p[i], T_DATA, n->me, to, reliable, buf, len);
-    } else if (n->p[0].used) {
-        link_send(n, &n->p[0], T_DATA, n->me, to, reliable, buf, len);
-    }
-    return 0;
+    if (!n || n->started < 0 || !n->me || len < 0 || len > NET_MAX_MSG || (len && !buf) ||
+        (n->host && to && !peer_by_id(n, to))) return -1;
+    return route_data(n, n->me, to, reliable, buf, len);
 }
 
 int net_recv(net *n, int *from, void *buf, int max)
@@ -386,15 +490,24 @@ int net_players(const net *n, net_player *out)
     return n->nroster;
 }
 
+int net_round_players(const net *n, net_player *out)
+{
+    if (!n || !n->nround) return net_players(n, out);
+    if (out) memcpy(out, n->round, sizeof(net_player) * (size_t)n->nround);
+    return n->nround;
+}
+
 void net_start(net *n)
 {
-    if (!n || !n->host) return;
-    n->started = 1;
+    if (!n || !n->host || n->started) return;
     roster_build(n);
+    n->nround = net_players(n, n->round);
+    n->started = 1;
     roster_send(n);
 }
 
-int net_started(const net *n) { return n ? n->started : 0; }
+int net_started(const net *n) { return n && (n->me || n->started < 0) ? n->started : 0; }
+int net_removed(const net *n) { return n && n->removed; }
 
 void net_set_session(net *n, const char *name, int max)
 {
@@ -418,12 +531,13 @@ struct net_find {
 net_find *net_find_open(int port)
 {
     char err[64];
-    int s = sock_open(0, err, sizeof err);
-    if (s < 0) return NULL;
+    SOCKET s = sock_open(0, err, sizeof err);
+    if (s == INVALID_SOCKET) return NULL;
     int one = 1;
-    setsockopt((SOCKET)s, SOL_SOCKET, SO_BROADCAST, (const char *)&one, sizeof one);
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&one, sizeof one);
     net_find *f = calloc(1, sizeof *f);
-    f->s = (SOCKET)s;
+    if (!f) { CLOSESOCK(s); return NULL; }
+    f->s = s;
     f->port = port ? port : NET_DEFAULT_PORT;
     return f;
 }
@@ -460,11 +574,15 @@ void net_find_poll(net_find *f)
         char host[32];
         snprintf(host, sizeof host, "%s", inet_ntoa(a.sin_addr));
         int port = ntohs(a.sin_port), k;
-        /* one session answers twice when it is on this machine (the broadcast and the loopback): one entry */
-        for (k = 0; k < f->n; k++)
-            if (f->found[k].port == port && (!strcmp(f->found[k].host, host) || !memcmp(f->found[k].name, d + 6, 32))) break;
-        if (k < f->n && strcmp(host, "127.0.0.1") && !strcmp(f->found[k].host, "127.0.0.1")) {}   /* keep the LAN address */
-        else if (k < f->n) { f->seen[k] = now; continue; }
+        /* A local host can answer through the broadcast and through loopback. */
+        int loopback = a.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+        for (k = 0; k < f->n; k++) {
+            const net_session *ss = &f->found[k];
+            if (ss->port != port) continue;
+            if (!strcmp(ss->host, host) || ((loopback || !strcmp(ss->host, "127.0.0.1")) &&
+                                            !strncmp(ss->name, (const char *)d + 6, 32))) break;
+        }
+        if (k < f->n && loopback) snprintf(host, sizeof host, "%s", f->found[k].host);
         if (k == f->n) { if (f->n >= NET_MAX_SESSIONS) continue; f->n++; }
         net_session *ss = &f->found[k];
         snprintf(ss->host, sizeof ss->host, "%s", host);

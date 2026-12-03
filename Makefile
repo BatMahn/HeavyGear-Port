@@ -32,7 +32,8 @@ endif
 CORE := src/hgprj.c src/unpack.c src/fsutil.c src/wtb.c src/tex.c src/bwd.c src/material.c src/mission.c src/anim.c src/hgrand.c
 VIEW := $(CORE) src/raster.c src/world.c src/skygnd.c src/shp.c src/hud.c src/gear.c src/sim.c src/gearmodel.c src/units.c src/views.c src/input.c src/radar.c src/combat.c src/particles.c src/structures.c src/objectives.c src/radio.c src/effects.c
 AUDIO := src/audio.c src/sfx.c src/codecs.c
-SHELL_SRC := src/mpscreens.c src/randmsn.c src/tour.c src/pcx.c src/smk.c src/shell.c src/debrief.c src/barracks.c src/options.c src/brf.c src/career.c src/zlite.c src/front.c src/squad.c src/garage.c src/modelview.c src/garagepic.c src/garagepanel.c src/design.c src/vdf.c
+CAREER_SRC := src/career.c src/zlite.c
+SHELL_SRC := src/mpscreens.c src/randmsn.c src/tour.c src/pcx.c src/smk.c src/shell.c src/debrief.c src/barracks.c src/options.c src/brf.c $(CAREER_SRC) src/front.c src/controls_screen.c src/squad.c src/garage.c src/modelview.c src/garagepic.c src/garagepanel.c src/design.c src/vdf.c
 
 all: hgprj$(EXE) test_data$(EXE) hgview$(EXE) heavygear$(EXE)
 
@@ -48,8 +49,8 @@ test_unpack$(EXE): tests/test_unpack.c src/unpack.c src/career.c src/zlite.c src
 hgview$(EXE): tools/hgview.c $(VIEW) $(AUDIO) src/display.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(LDFLAGS) -o $@ tools/hgview.c $(VIEW) $(AUDIO) src/display.c $(SDL_LIBS) $(LDLIBS)
 
-heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/*.h
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
+heavygear$(EXE): tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c src/*.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(AV_CFLAGS) $(LDFLAGS) -o $@ tools/heavygear.c $(VIEW) $(SHELL_SRC) $(AUDIO) src/movie.c src/player.c src/escmenu.c src/display.c src/net.c src/mp.c src/controller.c src/keymap.c $(SDL_LIBS) $(NET_LIBS) $(AV_LIBS) $(LDLIBS)
 
 test_audio$(EXE): tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_audio.c src/audio.c src/codecs.c src/options.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
@@ -89,8 +90,8 @@ test_particles$(EXE): tests/test_particles.c src/particles.c src/particles.h src
 test_combat$(EXE): tests/test_combat.c src/combat.c src/gear.c $(CORE) src/*.h
 	$(CC) $(CFLAGS) -o $@ tests/test_combat.c src/combat.c src/gear.c $(CORE) $(LDLIBS)
 
-test_debrief$(EXE): tests/test_debrief.c src/debrief.c src/debrief.h src/career.h
-	$(CC) $(CFLAGS) -o $@ tests/test_debrief.c src/debrief.c $(LDLIBS)
+test_debrief$(EXE): tests/test_debrief.c src/debrief.c $(CAREER_SRC) src/fsutil.c src/unpack.c src/*.h
+	$(CC) $(CFLAGS) -o $@ tests/test_debrief.c src/debrief.c $(CAREER_SRC) src/fsutil.c src/unpack.c $(LDLIBS)
 
 test_modes$(EXE): tests/test_modes.c src/barracks.c src/options.c src/squad.c src/career.c src/zlite.c src/fsutil.c src/unpack.c src/*.h
 	$(CC) $(CFLAGS) -o $@ tests/test_modes.c src/barracks.c src/options.c src/squad.c src/career.c src/zlite.c src/fsutil.c src/unpack.c $(LDLIBS)
@@ -98,13 +99,16 @@ test_modes$(EXE): tests/test_modes.c src/barracks.c src/options.c src/squad.c sr
 test_display$(EXE): tests/test_display.c src/display.c src/escmenu.c src/fsutil.c src/*.h
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_display.c src/display.c src/escmenu.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
 
-test_rmg$(EXE): tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CORE) src/*.h
-	$(CC) $(CFLAGS) -o $@ tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CORE) $(LDLIBS)
+test_rmg$(EXE): tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CAREER_SRC) $(CORE) src/*.h
+	$(CC) $(CFLAGS) -o $@ tests/test_rmg.c src/randmsn.c src/tour.c src/brf.c $(CAREER_SRC) $(CORE) $(LDLIBS)
+
+test_keymap$(EXE): tests/test_keymap.c src/keymap.c src/keymap.h src/fsutil.c
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -o $@ tests/test_keymap.c src/keymap.c src/fsutil.c $(SDL_LIBS) $(LDLIBS)
 
 test_net$(EXE): tests/test_net.c src/net.c src/net.h
 	$(CC) $(CFLAGS) -o $@ tests/test_net.c src/net.c $(NET_LIBS) $(LDLIBS)
 
-check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_display$(EXE) test_debrief$(EXE) test_audio$(EXE) test_particles$(EXE) test_unpack$(EXE) test_data$(EXE) test_sim$(EXE) test_combat$(EXE) test_objectives$(EXE) test_radio$(EXE) test_effects$(EXE) test_squad$(EXE) test_garage$(EXE)
+check: test_keymap$(EXE) test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_display$(EXE) test_debrief$(EXE) test_audio$(EXE) test_particles$(EXE) test_unpack$(EXE) test_data$(EXE) test_sim$(EXE) test_combat$(EXE) test_objectives$(EXE) test_radio$(EXE) test_effects$(EXE) test_squad$(EXE) test_garage$(EXE)
 	./test_unpack$(EXE)
 	./test_rmg$(EXE)
 	./test_net$(EXE)
@@ -112,6 +116,7 @@ check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_display$(EXE) test_de
 	./test_debrief$(EXE)
 	./test_modes$(EXE)
 	./test_display$(EXE)
+	./test_keymap$(EXE)
 	./test_particles$(EXE)
 	./test_sim$(EXE)
 	./test_combat$(EXE)
@@ -123,6 +128,6 @@ check: test_net$(EXE) test_rmg$(EXE) test_modes$(EXE) test_display$(EXE) test_de
 	./test_data$(EXE) $(if $(strip $(GAME)),"$(GAME)")
 
 clean:
-	rm -f hgprj hgview heavygear test_data test_unpack test_sim test_combat test_objectives test_radio test_effects test_squad test_garage test_particles test_rmg test_audio test_debrief test_modes test_display test_net *.exe
+	rm -f hgprj hgview heavygear test_data test_unpack test_sim test_combat test_objectives test_radio test_effects test_squad test_garage test_particles test_rmg test_audio test_debrief test_modes test_display test_keymap test_net *.exe
 
 .PHONY: all check clean run_test_views clean_test_views

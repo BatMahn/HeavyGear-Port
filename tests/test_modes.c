@@ -36,6 +36,17 @@ int main(void)
     c.type = 1; c.stat[8] = (1 << 10) | (1 << 12); c.stat[7] = 12; c.stat[2] = 11;
     barracks_build(&c, &b);
     CHECK(b.nunit == 2 && b.unit[1] == 12 && b.unit_sel == 1 && b.rank_pic == 0x87, "south units %d", b.nunit);
+    CHECK(barracks_award_units(&c) == 0, "the original waits for a Tour victory before awarding transfers");
+    c.stat[5] = 1;
+    CHECK(barracks_award_units(&c) == 1u << 11, "the first South victory adds Green Hell");
+    CHECK(barracks_award_units(&c) == 0, "the same unit is only awarded once");
+    c.stat[0] = 13200;
+    c.stat[20] = c.stat[5] = 3;
+    c.stat[25] = 4 << 12 | 4 << 6 | 2;
+    CHECK(barracks_award_units(&c) == ((1u << 13) | (1u << 14) | (1u << 15) | (1u << 16) | (1u << 18)),
+          "later South transfers use the unadjusted priority and saved mission history");
+    c = (career_char){.type = 0, .stat = {[0] = 8100, [5] = 1, [8] = 1 << 1, [21] = 2, [22] = 3}};
+    CHECK(barracks_award_units(&c) == (0x1du | (1u << 6) | (1u << 8)), "North transfers use the Strike record");
     CHECK(!strcmp(barracks_priority_name(0), "C9") && !strcmp(barracks_priority_name(26), "A1"), "priority names");
     career_char pilots[] = {{.type = 0}, {.type = 3}, {.type = 2}};
     career careers = {.c = pilots, .count = 3, .last = {0, 1, 2}};

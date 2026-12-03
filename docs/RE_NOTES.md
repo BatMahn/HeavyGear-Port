@@ -137,6 +137,9 @@ Parser: 0x100c5e73, called through 0x100c5e01.
   inside is world = Mblock . Mobj (rotation 0x10051fb0 order 0: Ry . Rx . Rz). A parentless block object whose world y
   is below 0 is stood on the ground's height there (0x1009de8e, 0x10022591); "BOLD" boulders are also aligned to the
   ground's slope (not done).
+- INCL at 0x100c2341 recurses into 0x100c1152 with the global block state intact. RANDLOC1 stages its BLKX
+  at 0x1009d585 before including OBJECT01, whose BLK consumes that placement. The port shares this state
+  through mission includes. Mixed-version LAN keeps the older client's per-file placement.
 - Ground tiles (xxx_GRND) are OBJs in a plain BLK with their world coordinates in the model itself.
 - Object models come as triples (`o_1tents`, `oa1tents`, `oc1tents`). Models whose name starts with 'o' load an **SDF**
   record of the same name (the type string at 0x10122d50 is "SDF", in the 0x100c1152 loader). The SDF holds up to 10 model
@@ -237,7 +240,8 @@ software renderer's) and an RGB colour (the 3D renderers').
   j = i * intensity / 128, where the intensity is SKYGND's globalintensity in software, hardwareintensity in 3D,
   gintensity in Gouraud mode (0x1008ceab -> 0x1004b249, clamped 0..128). When j > 0, L += j and RGB += gl * j >> 7.
 - L starts at the ambient: the LITE ambient in software, SKYGND's hardwareambient in 3D, gambient in Gouraud mode.
-  RGB starts at `hambient`.
+  RGB starts at `hambient`. The Direct3D setup copies `hardwareambient` at 0x1008d233 and 0x100b813d.
+  At 0x1004b44a the original transforms the directional light into the posed model's space.
 - `l1` and `l2` (SKYGND, normalized): j = i * 255 / 128; when j > 0, RGB += colour * j >> 7. They don't touch L.
 - Point lights (0x10138d14 list) add to L and full white to RGB when in range.
 - Each RGB channel is clamped to 0..255.
@@ -264,9 +268,10 @@ software renderer's) and an RGB colour (the 3D renderers').
 ## Fog (0x1004b93a)
 
 - Visibility is 1 up to `density` Z, then falls linearly to 0 at the far distance (0x10152ed8: the eyepoint's far,
-  VIEW * 2.5). The distance is the vertex's view depth (its `+8`). `density` Y adds a height term on the vertex's
-  `+0x2c` (not yet used; what `+0x2c` holds is not traced).
-- The 3D renderers fog toward `fogcolor`. The software renderer moves the luma row instead (`fogswitch` -1 / 1).
+  VIEW * 2.5). The distance is the vertex's view depth (its `+8`). `density` Y applies to world height. The
+  projection at 0x10091d9b copies the incoming vertex's world Y to the projected vertex's `+0x2c`.
+- The 3D renderers fog toward `fogcolor`. The software renderer moves the luma row. At 0x1008d1f4, Software
+  clamps negative `fogswitch` values to zero and hardware retains the signed value. The hardware path tests for nonzero.
 
 ## Horizon and sky (0x1008dff3)
 
@@ -386,8 +391,10 @@ Drawn first each frame, for both looks:
   range in height. The range spans the original 4:3 viewport's width, and 0x10078928 divides the view coordinates
   by that scale without dividing by depth. The bounds check (0x10078797) covers from the map eye to y = 0 or
   the signed PLNT +0x30 height if it is below zero (0x10087ca8). The map skips the sky pass (0x10087d36).
-  Its material callbacks use map colors and outlines (0x10089416, 0x10089672). The port uses unfogged mission
-  materials, and extends the map horizontally in wider viewports. Contact markers use the same projection.
+  Its material callbacks close each polygon's outline (0x10089416 / 0x10089672 -> 0x1008bd80 mode 0xa000), on black.
+  Terrain uses palette index 1. The index table at 0x1011f218 gives vehicles 0x0c / 0x04 / 0x14 and registered
+  structures 0x0f / 0x07 / 0xf5 by friendly / hostile / neutral. Bearing text and the yellow view lines are drawn
+  over the map. The port extends the projection horizontally in wider viewports.
 - Weapons (0x100b9e60): HNWEPNBX, the weapon's icon (by type, table 0x10119382, 0xd6 bytes per type) at the hot spot,
   the name and ammunition with the font.
 - Shapes are drawn with their own offsets from the given point (0x100cb3b0 software, 0x100d0d79 3D). Font glyph bytes
@@ -525,11 +532,21 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   lags into +0x7c; the speed target (+0x28) = (+0x7c - 1/64) x the top speed (+0x4d4); halved and negated when
   skating backwards (+0x59). The turn rate (+0x38) = turn / 1024 x 90 x 1.1 (0x101013a8, or x 1.5 / x 0.55 by the
   gear's state) x cos(an angle, 0x1006f3e6).
+- 0x10060f19 adds 1/512 to the inactive throttle when the absolute turn input is at least 1e-7 or the
+  feet-to-torso alignment flag is set. In a retail Tour Hunter, both throttle values read exactly 1/64 at idle
+  and during a stationary crouch. The earlier reading of the turn threshold as zero was incorrect.
 - 0x1004e6a0 (the gear builder): top speed = speed points x 47.1744 (0x10101154). The points are the sum of the
   engine-type equipment's table values (0x100eb862 + id x 0xaa, plus the options in 0x100ff068 by the record's
   bitfields), less an overload penalty from weight / capacity (0x1003d251: 0, -2 ... -8).
 - 0x1005d75c integrates: acceleration = (target velocity - velocity) / 45 when the frame is under 45 ticks (else /
   the frame), position += (frame x acceleration / 2 + velocity) x frame; gravity 0.0296 (0x10110088).
+- Grounded vehicles with negligible vertical velocity suppress gravity (0x1005dfe8). The move clears the driven
+  ground flag (vehicle +0x7c), then sets it if the height above the surface is below 1e-7 (0x1005ec67 / 0x1005ed65).
+  X87 subtracts the standing height and the surface before rounding. A rounded resting height can therefore be
+  slightly above the usable contact threshold. In a fresh mission-one Hunter capture at height 318.272766, the
+  standing height 245.272751 and surface 73.0 leave a positive residual. The flag and horizontal acceleration
+  alternate each frame until the Hunter leaves that plane. The regression in tests/test_sim.c replays the captured
+  frame sizes and matches z = 69704.50 and vz = -5.000 after 310 ticks, to within 0.01 units in position.
 - MEASURED (tools/ref/simlog.py, mission 1, the Hunter): top speed 330.221 (7 points), so 5.155 units per tick at
   full throttle, shown as 40 km/h. The keys 1..9 set the throttle to 0, 1/9 .. 8/9 (x 1/64) and 0 to full. Left /
   Right put -1024 / 1024 in the turn. The heading turns at 85.0 degrees per second at full speed (+0x38 reads 77.196,
@@ -811,9 +828,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 
 - A shot whose weapon has +0x86 bit 0 (copied to the shot's +0x7e) takes the slot's target (+0x18 / +0x1c: id and
   type 0x200 vehicle / 0x400 object). Each tick (when its age passes +0x82) the acceleration (+0x24..) becomes the unit
-  vector to the target less the velocity's unit vector (vertical only without +0x7e bit 0x20); within 3000 the
-  velocity x 0.95; within 100 the shot is flagged 0x8000 and strikes the target. A destroyed target leaves it
-  unguided.
+  vector to the target less the velocity's unit vector (vertical only without +0x7e bit 0x20). Within 3000 the
+  velocity is multiplied by 0.95 once per simulation frame, after movement (0x1001ab58). Within 100 the shot is
+  flagged 0x8000 and strikes on its next step. A destroyed target leaves it unguided. The port's earlier
+  per-tick reduction prevented the mission-one infantry's ATM from catching the moving Orca.
 - Beams fill a pool of 20 (0x107b7ce0): each tick of their life the ray from the mount along the aim (0x100bcf44) is
   tested; a hit within the weapon's +0x50 counts; kinds 4 and 6 last one tick.
 
@@ -1023,6 +1041,9 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - Firing (0x100ba550): a guided weapon's slot takes the vehicle's target (+0x18 / +0x1c) only when 0x80; else 0 (the
   shot flies unguided). The AI (0x10005570 / 0x10005a87 / 0x100075e2 / 0x1000784d -> 0x10006672) sets 0x80 when
   rand % 100 < its +0x1e4, always for vehicle kinds 5 and 8.
+- The steering function (0x1001aec9) resolves the 0x400 target kind via the GT object table (0x1009e9a0).
+  Destroying the target clears the lock. The port carries the selected target with each burst, including a
+  single remaining round, and shares it with peers that understand the optional WE fields.
 - Tones (0x10021a8d, the cockpit view only, the gear running, state +0x4f0 == 2): AFXHDMLD (pan -5000) once 0x40 is
   set without 0x80; AFXHDMLG (pan 5000) once 0x80 is set with the selected slot ready (+8 == 1).
 - Reticle (0x1005413c): a guided weapon shows HNRMISLE unlocked, the next shape (name index 61) locked.
@@ -1170,9 +1191,9 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   toward it)), used when n is within the shot's life; the point = position + velocity x n). The heat limit
   (0x10006473, the +0x1be selection: an AI weapon whose heat +0x44 would bring +0x4e8 to +0x1e0 isn't chosen; heat isn't modelled). Firing a guided weapon rolls the
   lock (0x10006672): rand(100) < +0x1e4, or classes 5 / 8 always.
-- Shots leave along the vehicle's aim (RE_NOTES "Weapons and shots"): the AI's torso twist (control +4, 0x1000d61d
-  -> 0x1000f705: the error / 11520 held to 1/64, x 11520, / 1.5 for gears) and pitch (control +0, x 3840) aren't
-  modelled: the port's AI aims along its heading, pitched at the target.
+- Shots and sight checks follow the posed eye and current tilt, including the aim-distance lag from 0x100bcd98.
+  The AI's torso twist (control +4, 0x1000d61d -> 0x1000f705) and pitch (control +0, 0x1000d64b) track the target
+  through the movement lags. Beams follow that ray each frame.
 - Group leaders (0x107c8ee0 + group x 0x6c): the GPS leader (0x10042603); a destroyed leader (0x10059e9d) or none
   (0x100429f6) gives way to 0x1000b9d3: the first member in the group's list (0x1000fe66: not flagged 6) that isn't
   the old leader.
@@ -1655,18 +1676,92 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   is past the far distance - unless its playing or wanted animation is one of 4 .. 8, 0xd, 0x11, 0x15, 0x17 .. 0x19
   (0x10013cd8).
 
-## Leftovers found (not done)
+## Movement contacts and weapon handling
 
+- 0x1005d75c calls 0x10056c90 for the player or vehicles in state 2 or 4. It tests vehicles (0x100571d7) before
+  scenery (0x10057e1e / 0x10022f92). The port sweeps against the other vehicle's +0x53c radius and removes inward
+  velocity at vehicle contact. A scene polygon contact reflects the direction about the polygon normal and quarters
+  the speed and residual travel (0x10057060). The remaining original branches handle movable objects and vehicle classes.
+- 0x1005815c / 0x100589ad handle impact reactions. Above 1/3 unit per tick they use bands of relative vehicle speed
+  (own speed against scenery) times six, at 31, 51, 71 and 101. The port uses the original damage bands, collision
+  knockdown chances and the collision damage option at hgdif.cfg +3. It counts a continuous contact once.
+- A ready hand grenade (weapon kind 0x3d, slot +0x20 != -2) sets gear +0x562 bit 0x800 instead of starting a burst
+  (0x100bc53d / 0x100bc69b / 0x100ba550). The animation's stance=1 event (0x10013b90) signals the slot at 0x100baa53.
+  The slot begins counting its 45-tick interval at 0x100bab8e. Verified with stock Hunter walking and running clips.
+- Shell shots at 0x100bb4de add recoil for the local player at half throttle or above with the wheels up. The weapon's
+  unsigned +0x74 plus the slot's +0x24 less the gear's +0xbd7 handling gives 5, 15, 20, 25 or 45 degrees for a deficit
+  of 1, 2, 3, 4 or more. Ammunition classes 0..3 give slot modifiers 0, 1, 1 and -1 (0x1004f122 / 0x100504a6).
+  The control step (0x10061b10) subtracts the accumulated kick from the tilt lag's target, clamped at -46 degrees
+  for that step, then clears the accumulator. The arm-actuator and unprotected hydraulics crits each reduce positive
+  handling by one (0x1005bc7b / 0x1005bdac).
+
+## Player pose and movement effects
+
+- The torso pan and tilt keyboard axis limits are 90 and 60 degrees (0x101140a8 / 0x10114028). The skeletal pose
+  applies twist / 1.5 and tilt / 6 to TRSO, uses the aim point for RASH's pitch and applies half the tilt and twist
+  at the head. The camera uses the eye matrix and one tenth of its roll. The firing direction includes one quarter
+  of the twist and full tilt. A Hunter capture of the standing and aiming eyepoints is checked by test_data.
+- Footplant dust uses type 21 (0x10086007 / 0x10085992) at the lower posed sole (0x100408a3), with eight nodes and
+  181 ticks of life. Leg loss starts the 3620-tick emitter timer at +0xc39 (0x1005d995). Type 7 smoke rises at 400
+  from the left sole while down, or at 5 from root y + 150 otherwise (0x1005d9cc). The port uses the archived PartSpec
+  texture sequences, a 543-tick puff life, and excludes the emitting gear's own hitbox from its visibility test.
+- Infantry damage branches around ordinary part destruction at 0x1005aa88 and plays one of AFXINFD1 through
+  AFXINFD3. The class 9 death clip is state 0x18 plus the animation set and 0x1000 (0x1003f7b0). The port plays it
+  through and holds the final pose with the meshes intact. The vehicle contact path (0x10058796 / 0x10058f0d)
+  can kill infantry on impact when damage is enabled.
 - The jets' flames: 0x10060491 (the control), with jumps left (+0x510 > 0) and a burn running (+0x518), calls
   0x1005359c each step: effect 0x19 (0x1001b372) at the vehicle's mount objects in slots 4 and 5 (+0x4a8 / +0x4ac: the
-  0x126 + k table the builders fill with the weapon zones' POF objects in record order, 0x1004e6a0 / 0x1004f86d).
-- The grenade throw: firing (slot +8 == 1) a weapon whose kind (+0x10) is 0x3d with the slot's +0x20 != -2 sets +0x562
-  bit 0x800 instead of firing at once (0x100bc53d, 0x100bc69b, 0x100ba550); the throw animation's event releases it.
-- The collisions (0x1005d75c -> 0x10056c90: the player's vehicle, or one in state 2 / 4; 0x100571d7 vehicles,
-  0x10057e1e, 0x10022f92 the scene, sliding along the struck polygon; then 0x1005815c on a vehicle, 0x100589ad on an
-  object, the AFXHGCOO sounds by the speed) - traced as far as this.
-- The leg smoke (0x1007f8a9: a type-7 system with its own update / draw, 0x1007e99d / 0x1007eb46, from 0x1001b... and the
-  move's +0xc39 timer) and the foot dust (0x10086007): their systems' functions aren't followed.
+  0x126 + k table the builders fill with the weapon zones' POF objects in record order, 0x1004e6a0 / 0x1004f86d). The
+  1.2 effects table lacks kind 0x19, and stock jet-equipped Mamba GQGMAMB1 has four mount slots.
+
+## Waypoints, contacts and vision
+
+- Autopilot uses head option bit 4. An original Hunter replay selected Echo and steered at rest while leaving the
+  throttle at zero. The 5 key set throttle to `4/9 / 64`, and Right immediately turned autopilot off. The port
+  uses the AI's steering and obstacle probe, advances to the next visible unvisited waypoint and stops after the last.
+- Target indices in MTBL actions use all eight bits. Mission 8 gives Draco 40 city targets including structure 79.
+  The shot and explosion paths record the last attacker group for the objective test at 0x100684db. The test
+  consumes a matching hit. Reticle scanning (0x100b0bd8) opens target selection to objects missing from the radar list.
+- The software infrared change at 0x100306a3 blends toward the mission's PALG slot 12 across 181 ticks
+  (0x100b9670). Enhanced vision uses the outline path at 0x10026788. Mission terrain draws dark red and vehicle
+  parts draw blue in the reference scene. The port models the Direct3D infrared effect with a green scene tint.
+- Vehicle shadows are registered at 0x10096fca and follow the ground height plus 10 (0x10096db1).
+  The polygon callback at 0x100987ad projects model polygons straight down. Infantry and distant gears use
+  the square path at 0x100983f6. Software draws black and Direct3D uses black with alpha 128 for model shadows.
+  The port depth-tests them against the rendered scene. All faces in one projected plane use the same inverse
+  depth at each sample so overlapping coplanar triangles shade it once.
+- The Auto Target Missile ability marks the last visible enemy projectile of kind 0x3e or 0x3f with the HMISLTGT
+  shape. The native HUD reproduced the mark in the same viewport and cleared it for friendly projectiles or an
+  untrained pilot. Intercepting projectiles is a separate simulation path.
+
+## Tour of Duty faction points and front line
+
+- The Tour debrief at 0x100dfc31 copies the eight faction counters and 19 front-line coordinates into the input
+  for 0x1010f690. The routine awards victory, intel, supply and reinforcements by mission type and faction.
+  The winning faction advances the selected area's front line by 0.01 and receives 10 base reinforcements.
+  The other faction receives five. The active mission uses the updated campaign values when generating its successor.
+- HGSIM 0x1005a1ef counts the player's kills by the defeated vehicle's faction and armor class. Version 1 vehicles
+  take that class from equipment kind 1 (0x1004fba8). Class 4 vehicles use bucket 6. The debrief combines buckets 2
+  and 3 and takes the low byte of each sum. Casualties cost intel and reinforcements and add to the other side's
+  victory score.
+- The port assigns one winning faction from the mission outcome. A South victory in the original set bit 3 and
+  saved points `0 0 0 5 / 3 4 0 10` for a type 2 mission with zero casualties. A live South abort set the North
+  win bit and saved `3 0 0 10 / 0 0 0 5`. Executing the original x86 routine for 480 inputs reproduced the same
+  totals and front coordinates as the port.
+- The debrief's transfer action at 0x100eeb51 uses base combat priority, the win streak, mission-type counters
+  and the five packed six-bit kill counts. It adds the newly available units to stat 8. The Barracks selects the
+  active unit in stat 7. The port also evaluates existing saves when they enter the Barracks so previously earned
+  offers are available there.
+
+## Weapon groups and self-destruct
+
+- The English `INPUTW.MAP` assigns Shift+1 through Shift+3 to group membership for the selected weapon
+  (0x100bc3c0). Semicolon arms the selected group. Num Lock, Keypad Divide and Keypad Multiply select groups 1
+  through 3 with 0x100bc0e4 and arm the group once per pull. Backslash toggles group fire for Space, using the original
+  group-fire voice. 0x100bc53d arms groupable slots with weapon flag 4 and restores the selected slot afterward.
+- `SELF_DESTRUCT` (Ctrl+Alt+X) sets control byte 0x4c at 0x1003c777. The handler at 0x1006061b switches a running
+  gear to state 7 and sets a deadline 362 ticks ahead. At 0x10061db5 the game destroys it after that deadline and
+  opens the tracking camera for state 4. The port keeps the countdown on the mission clock so pausing freezes it.
 
 ## The target display (F9; traced: HGSIM 0x100ad8cb, 0x10053140, 0x10026610 mode 4) - tools/heavygear.c, world_draw_flat
 
@@ -1689,6 +1784,42 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
     0x10148df0 set only 21 % of the time, else 0x10), as 0x2000 | colour; any other -> 1.
   - Window type +6 == 1 flickers the display (30 % to blank, 70 % back; 0x1014cac0), above 2 blanks it: +6 is set
     only through 0x10021a02 (window +0x12c), which nothing calls.
+
+## HUD layout and cockpit controls
+
+- HGSIM 1.2 writes 40 bytes to `mercs.hud` at 0x10065220. The seven little-endian mode values belong to
+  windows 2, 11, 18, 22, 27, 28 and 29. The weapon display flag, compass flag and radar mode follow.
+  0x10065304 loads the file. F11 applies the saved layout at 0x1006539d and resets the default layout at
+  0x100654cf. The reset mode row is 1, 8, 9, 10, 0, 12, 13.
+- Tested the seven dispatches and all 14 modes on windows 2 and 18 with assigned commands in a scratch
+  retail installation. Window 2 has no active draw callback on the stock cockpit. Window 11 retains its
+  dedicated target outline draw. Window 18 uses 0x10065779. Modes 3, 4, 5 and 7 request the rear, forward,
+  down and ordnance cameras. Mode 6 draws the inset radar when permitted by difficulty byte 9, and mode 9
+  draws the throttle and speed. The secondary forward viewport at 640 × 480 is 103 × 81 pixels from (517, 229).
+- The Cockpit Controls builders use B65 for the category, device and action columns and B66 for the modifier
+  and input lists. The port adds direct key capture, alternate bindings and named profiles. The mission
+  dispatcher uses the same map for key presses and held input. Controller actions use the normal default
+  operations independently of the keyboard bindings.
+
+## Narrated briefing scenes
+
+- 0x100725fb loads the objective record at the current narration index. 0x10110644 strips its suffix and
+  loads type BRF, including the references ending in `.txt`. 0x101106dd reads six camera floats, a prop count,
+  then 49 bytes per prop. Each prop holds a 13-byte WTB filename, position, Euler angles and axis scales.
+- The prop group rotates about the midpoint of the loaded prop origins (0x100729a4). The briefing viewport
+  draws the alternate map background under the scene and restores the operational map at the end. Stock
+  missions reference 38 available 3D scenes and two assets absent from the archive.
+- At 0x10071ce2, arrow keys change camera pitch and heading by five degrees per event. The numeric keypad moves
+  the camera 100 units per event along the world axes. The next objective's scene reloads its initial camera.
+
+## LAN lobby setup
+
+- The host now shares the mission preview's seed and type before launch. The same generation choices fill
+  the briefing without writing scenario assets or advancing Tour history. The host and guests stage the
+  required records before replacing the generated assets. The scenario file is published last.
+- B46 and B47 select stock gear by the existing GDF catalog. The launch message carries player IDs and
+  catalog indices in the finalized roster order. The guest checks those IDs against its round roster before
+  building the mission. Older port clients participate using the mission's default gear.
 
 ## Radio texts with the voices off (traced: 0x10016aa0, 0x10016f28, 0x100177d4, 0x1009a... language lookups)
 
@@ -1778,14 +1909,26 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - The HP spinner (B07HPSPN and its four buttons) and the type spinner (B07_TYPE, its arrows): hidden with nothing
   selected (FUN_10011726 / FUN_100126b0), both shown for an engine (FUN_1001170e / FUN_10012698), the type spinner
   for a weapon whose +0x3e is 2 .. 4.
-- With an item selected the text is the item's own (0x1016d114 torso, 0x10170721 engine, 0x1016eaaf arms,
-  0x1016f7f9 legs, 0x1016df7f head, 0x10171388 weapons) from its options and armour: not done.
+- With an item selected the text uses its live options and armour (0x1016d114 torso, 0x10170721 engine, 0x1016eaaf
+  arms, 0x1016f7f9 legs, 0x1016df7f head, 0x10171388 weapons). Load over capacity sets the structure multiplier
+  to 0.75 / 0.6 / 0.5 / 0.25 above 1.1 / 1.15 / 1.2 / 1.26 (0x10119eed). The selected piece is outlined in green.
+- Engine horsepower is limited to its stock value ±50 (0x100a93c3). Engine type offers Normal and Electric. Compatible
+  guns offer the alternate ammunition choices at levels 2, 19 and 22 (0x100a9633). The casing can be set to 0 through
+  the equipment record's armour plus the material bonuses (0x100a9352). Changing materials applies the difference in
+  those bonuses to the design's pieces (0x100a9c39).
 
-## Medals at the debriefing (0x100df8e4, 0x100e0c.. - 0x100e10..: 22 awards, FUN_10112695 has / FUN_101126af award)
+## Awards at the debriefing (0x100df8e4)
 
-- Medal 0x12 (0x100e0df9): when not held, medal 0x11 held and the HGCAR word at the frame's -0x15564 above 0, it is
-  awarded and its name (0x102565d8) and "\n" (0x10254f90) appended to the debriefing's medal text. The port awards no
-  medals yet (the chain's HGCAR fields aren't mapped).
+- The victory medal names come from 0x10256258. The port lists medals whose counters increased on the current
+  debriefing, including awards from carried counters.
+- The 22 saved flags tested by 0x10112695 are pilot abilities. For example, Armor Bonus 2 (0x100e0df9) requires
+  Armor Bonus 1 and at least one critical zone destroyed (HGCAR +0x138). The accuracy and evasion checks divide
+  integers before comparing the ratio. The launch applies the selected pilot's flags (0x10111ec1). In a capture
+  with all flags set, the shell wrote 0xf, 0x1f and 0xeff in the GDF header at +0x30, +0x34 and +0x38.
+- Both builders grant +5 or +10 armor and reduce skate engagement from 181 to 90 ticks for Skater. The version 1
+  builder additionally applies speed, recoil, sensor and stealth bonuses (0x10050db8). The version 2 builder
+  stores the component sums directly (0x1004f665 onward). The damage handler and firing routines use their own
+  flag tests (0x1005b892, 0x100bb297, 0x100bb88d).
 
 ## The tour's scoring (traced: HGSHELL 0x100df8e4 from its asm, 0x1011275d) - src/debrief.c, front_mission_over
 
@@ -1804,8 +1947,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - A counted success (tour, or the story's first) counts the record's medal counters (+0xac + i x 4, 0x1011275d) by
   the faction (0x10111766, [-0x15480]): faction 1 counter 2 once a kill, counter 0 for types 6 / 8; faction 0
   counter 8 once a kill, counter 6 when stat 7 is 0x12 and counter 6 is 0. 0x1011275d: counter i + 1; five of 2 make
-  one of 3; five of 8 one of 9, four of 9 one of 10; counter 6 is set to 1. The medal awards that follow
-  (0x100e0679 .. 0x100e0fe3: the flags through 0x10112695 / 0x101126af, by stats and the counters) aren't done.
+  one of 3; five of 8 one of 9, four of 9 one of 10; counter 6 is set to 1. The pilot ability flags are processed
+  afterward (0x100e0679 .. 0x100e0fe3).
 
 ## B04's second branch (FUN_100fcfcf)
 
@@ -1814,6 +1957,11 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   0x1a ? 9 : 0); 1: 3, else %3 -> 0 / 4 / (0x1a ? 9 : 3); 2: 1, else %2 -> 7 / (0x1a ? 9 : 7); 3: 1, else %3 -> 0 / 4
   / 5; 4: 0, else %5 -> 4 / 7 / 2 / 1 / (0x1a ? 9 : 0); 5: 5, else %3 -> 1 / 2 / 7; 6 and 8: 1, else %2 -> 7 / 2; 7: 7,
   else %3 -> 2 / 1 / (0x1a ? 9 : 7); 9: 1 or 7; others %3 -> 2 / 1 / 7.
+
+- A scratch 1.2 session created no RAN or history files when entering Mission Command. Accept generated the
+  bundle before opening the briefing. 0x10106b18 copies the selected region from variable 0x19 to the map.
+  0x100af3a6 draws the archived B05SGEAR icon centred at x = left + region * floor(width / 17) and
+  y = top + floor(height * front[region]).
 
 ## B01, B08, the briefing map (FUN_101398eb, FUN_10145504, FUN_10112881)
 
@@ -1849,8 +1997,9 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   with light scale 255. It takes the material's palette ramp at 0x10026e58 and the first vertex's shade at 0x10026c44
   (the light row scaled by 7/31 and rounded). The horizon uses palette indices 192 and 223 (0x1008d277) and skips
   its texture (0x1008fa09). The cloud layer still uses its own Sky switch at 0x1008fa81.
-- The port applies those draw choices to loaded geometry and keeps animated effects textured. The original also
-  substitutes texture slot 0 during material loading for selected model prefixes (0x100c6017 through 0x100c6742).
+- 0x100018cf substitutes WG for WX when the draw flags are set. The supplied alternate frames are XELs, used
+  by the port's software renderer. The original also substitutes texture slot 0 during material loading
+  for selected model prefixes (0x100c6017 through 0x100c6742).
 - B63's return: FUN_10019126 runs the game object's (the shell's +0x44: FUN_1011e6cb, 0x365b bytes, vtable
   0x101c5bc8) second method FUN_1002abb8: an open multiplayer session closed (dpDestroy, the result kept at +0x3c).
 
@@ -1884,6 +2033,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   the language table FUN_1018c099) calls it for the session's type (+0x1077) with (side, +0x6c) = (0, 0), (0, 1),
   (1, 1), (1, 0). M99MSCN1 (free for all) includes start00 .. start07 (a nav each) and en00star .. en07star (the
   players' records, written by the shell: not traced; only EN00STAR.BWD / EN01STAR.BWD are named in HGSHELL).
+- The simulation's destruction notices use the victim's name and the phrases from 0x1009968d / 0x100996a5.
+  At 0x1003342f and 0x100363be, self-inflicted and uncredited destruction share the plain notice. A kill credited
+  to another player also names that player. The sim reads the two phrases from the configured `sim file` in
+  `LANG.INI`, using the `:ENGLISH:` and `:TRANSLATED:` text blocks with built-in English when they are absent.
 - The generated ground (RANDMESH, a copy of an Mnn_GRND record) and the Mnn_GRND records sit inside a BLKX block
   (scale 1, turn 0, a position such as (-15000, 0, 25000)): their OBJs are the ground too (the port took a BLKX in a
   ground record as not ground; no story mission's ground changes).
@@ -1931,6 +2084,19 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - 0x50 is put on a part's object by 0x100963c2 (0x10096474: a destroyed zone with 0x1005ab68's last argument set; also
   0x1001e89f); the 0x100 on vehicle parts has no setter found (0x10003d68's callers: 0x1002cc03 an attached object,
   0x1002f02b the 0x107cb500 objects from their +0x74 flags).
+- 0x100964e4 takes the destroyed zone's subtree. 0x1001e89f takes a free entry from the 128 detached-object
+  slots and a shared flight body, starts 0x1001e76f's random throw from the current pose, and sets flag 0x50
+  through 0x10095980. Zone-zero descendants and parts originally marked 0x70 take the immediate cleanup path.
+  0x1001eb67 expires the dropped objects after 1810 ticks during play. The port transfers the existing part meshes
+  to its effect pool and applies the damage nibble in the two lit looks. Projectile damage to loose objects
+  remains unimplemented.
+- INPUTW.MAP maps P to pickup_drop_wpn. At 0x1005f85a it starts a crouch, and at 0x1005fa63 it waits for the
+  animation's held middle pose. The action is latched for the crouch. 0x1002c9c5 releases a WRF or WBZ mesh and
+  saves the weapon record in a list, placing voluntary drops on the ground. 0x1002d0ea finds the newest gun
+  strictly within 1000 units of the gear's origin, skipping the one just dropped. 0x1002cc03 attaches it to
+  RAHN and restores its ammunition. The port transfers the rendered object and the muzzle record as well as
+  the combat slot. The arm and torso destruction paths in 0x1005a9c6 can also release a weapon. Its flight
+  body returns to the shared pool when it settles, leaving the gun in the world as in 0x1001eab0.
 - 0x100012c5 (re-checked): the software branch hands I76DRAW row << 3 (no | 7), the 3D branch row << 3 | 7.
 
 ## The near plane and the cockpit's own vehicle (traced: HGSIM 0x100b8496, 0x10092667, 0x10090d53, 0x10037a72)
@@ -1945,6 +2111,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 
 - 0x100229d9 tests every object; vehicle parts reach far from the vehicle's origin (the Orca 1,634, the Raptor 3,995,
   v23vgun1 4,509, Draco 2,709, v60wfish 2,328), so a port-side cull must use each vehicle's own reach.
+- Vehicle and structure rays use the posed WTB polygons after bounds rejection. The vehicle's render visibility
+  is independent of shot collision, so the player's full gear can be hit in cockpit view.
 
 ## Running the original for reference (findings from Windows 98 / Wine attempts)
 
@@ -2035,3 +2203,6 @@ The original runs mission 1 in the 8-bit software renderer under Wine 9 (first f
   nearest under the mouse (FUN_100c0cb2, 0x100c0efb); delete piece removes it (0x100a9db6 -> 0x100bf2c0); clear asks
   (0x1023d828) and on yes empties the design (0x100a8bbf -> 0x100c0c6a).
 - The equipment table has 470 ids (0..469; the last the Naga's shoulder weapons), in the shell and in the sim.
+- The internal option groups change equipment records for the torso, head, arms and legs. The original option
+  descriptions and availability are generated from HGSHELL. The port stages edits in its Details panel, then
+  rebuilds the design when accepted. The editor's own Accept writes the GDF and records the selected gear in the career.

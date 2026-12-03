@@ -4,6 +4,8 @@
  */
 #include "../src/combat.h"
 #include "../src/gear_tables.h"
+#include "../src/pilot.h"
+#include "../src/structures.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -42,6 +44,12 @@ static float tgt_at[3];
 static int tpos(void *ctx, int id, float out[3]) { (void)ctx; (void)id; memcpy(out, tgt_at, sizeof tgt_at); return 1; }
 static combatant guided_victim;
 static combatant *gvic(void *ctx, int id) { (void)ctx; (void)id; return &guided_victim; }
+static void hit_structure(void *ctx, int id, int owner, int power)
+{
+    int *hit = ctx;
+    CHECK(id == STRUCT_ID && owner == 0 && power > 0, "guided structure impact");
+    (*hit)++;
+}
 static int always(void *ctx, int owner, const float p0[3], const float p1[3], float *t, int *zone)
 {
     (void)ctx; (void)owner; (void)p0; (void)p1;
@@ -103,6 +111,49 @@ static void check_beam_mounts(void)
           "the beam follows its updated direction");
 }
 
+static void check_grenade_release(void)
+{
+    static combat_shots shots;
+    combatant c = {0};
+    c.gr.nweapons = 2;
+    c.gr.weapon[0].type = 0x1c;
+    c.gr.weapon[1].type = 2;
+    c.state[0] = c.state[1] = 1;
+    c.ammo[0] = c.ammo[1] = 2;
+    c.animate_throw = 1;
+    const float from[3] = {0, 0, 0}, aim[3] = {0, 0, 2000};
+    combat_weapons_tick(&c, 0, 1, from, aim, NULL, NULL, &shots);
+    CHECK(c.throw_phase == THROW_WINDUP && c.state[0] == 1, "pulling the grenade's trigger starts a throw");
+    for (int tick = 0; tick < 200; tick++) combat_weapons_tick(&c, 0, 0, from, aim, NULL, NULL, &shots);
+    CHECK(shots.serial == 0 && c.ammo[0] == 2, "winding up spends neither a grenade nor a projectile");
+    c.sel = 1;
+    c.throw_phase = THROW_RELEASE;
+    for (int tick = 0; tick < 200; tick++) combat_weapons_tick(&c, 0, 0, from, aim, NULL, NULL, &shots);
+    CHECK(shots.serial == 1 && c.ammo[0] == 1 && c.ammo[1] == 2, "the release fires the queued grenade exactly once");
+}
+
+static void check_recoil(void)
+{
+    const float from[3] = {0}, aim[3] = {0, 0, 10000};
+    const int handling[] = {13, 13, 13, 18, 13, 13};
+    const int bonus[] = {-1, 0, 1, 1, 0, 0};
+    const float expected[] = {15, 20, 25, 0, 0, 0};
+    for (int i = 0; i < 6; i++) {
+        combatant c = {0};
+        combat_shots shots = {0};
+        c.gr.nweapons = 1;
+        c.gr.weapon[0].type = i == 5 ? 33 : 5;    /* heavy autocannon or beam */
+        c.gr.weapon[0].recoil_bonus = bonus[i];
+        c.gr.handling = handling[i];
+        c.recoil_enabled = i != 4;
+        c.state[0] = 1;
+        c.ammo[0] = 10;
+        for (int tick = 0; tick < 200 && !shots.serial; tick++)
+            combat_weapons_tick(&c, 0, 1, from, aim, NULL, NULL, &shots);
+        CHECK(shots.serial == 1 && c.recoil == expected[i], "recoil case %d: %.0f expected %.0f", i, c.recoil, expected[i]);
+    }
+}
+
 /* the shells' pools: two of each kind, models of radius 50 */
 static int cap2(void *ctx, int kind) { (void)ctx; (void)kind; return 2; }
 static float rad50(void *ctx, int kind) { (void)ctx; (void)kind; return 50.0f; }
@@ -125,6 +176,7 @@ static void rep(void *ctx, int subject, int verdict) { (void)ctx; (void)verdict;
 
 int main(void)
 {
+    check_recoil();
     combatant c;
     hunter(&c);
     /* LAC (power 85) on the torso (armor 85): no penetration, no chip damage */
@@ -180,6 +232,17 @@ int main(void)
         int f = 0;
         for (int t = 1; t <= 60; t++) f += combat_weapons_tick(&g, 0, 1, from, to, NULL, NULL, &gs);
         CHECK(f == 2 && g.ammo[0] == 239 && g.ammo[1] == 239 && g.ammo[2] == 240, "group fire %d", f);
+        hunter(&g);
+        g.gr.nweapons = 3;
+        for (int k = 1; k < 3; k++) { g.gr.weapon[k] = g.gr.weapon[0]; g.ammo[k] = 240; g.state[k] = 1; }
+        g.wgroup[1] = g.wgroup[2] = 1;
+        CHECK(!combat_select_group(&g, 2) && g.sel == 0, "an empty group preserves weapon selection");
+        CHECK(combat_select_group(&g, 1) && g.sel == 1, "a numbered group selects its first usable slot");
+        for (int t = 1; t <= 300; t++) combat_weapons_tick(&g, 0, COMBAT_FIRE_GROUP, from, to, NULL, NULL, &gs);
+        CHECK(g.ammo[0] == 240 && g.ammo[1] == 239 && g.ammo[2] == 239, "holding a group fires one volley");
+        combat_weapons_tick(&g, 0, 0, from, to, NULL, NULL, &gs);
+        for (int t = 1; t <= 60; t++) combat_weapons_tick(&g, 0, COMBAT_FIRE_SINGLE, from, to, NULL, NULL, &gs);
+        CHECK(g.ammo[0] == 240 && g.ammo[1] == 238 && g.ammo[2] == 239, "single fire still uses the selected slot");
     }
     /* a shot flies at 140 a tick for 560 ticks (range 78400), level */
     combat_world w = {NULL, none, flat, nobody, NULL, NULL, NULL, NULL};
@@ -199,6 +262,7 @@ int main(void)
         CHECK(l == 180 && r == 1, "beam strikes: laser %d (want 180), rail gun %d (want 1)", l, r);
     }
     check_beam_mounts();
+    check_grenade_release();
 
 
     {
@@ -281,6 +345,48 @@ int main(void)
             if (q->active && d < best) best = d;
         }
         CHECK(best < 2500, "guided missile's closest pass %g", best);
+    }
+
+    /* Near-target slowdown happens once per frame. An ATM must retain enough speed to catch a moving target. */
+    {
+        static combat_shots gs;
+        gs.flight_by_frame = 1;
+        gs.shot[0] = (combat_shot){.active = 1, .type = 27, .power = 750, .vz = 50, .life = 400, .target = 1};
+        hunter(&guided_victim);
+        guided_victim.strike_zone = 2;
+        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
+        int hit = 0;
+        for (int t = 1; t <= 220 && gs.shot[0].active; t++) {
+            tgt_at[0] = tgt_at[1] = 0;
+            tgt_at[2] = 2000 + 8.8f * t;
+            hit += combat_shots_tick(&gs, &gw);
+            if (t % 10 == 0) hit += combat_shots_frame(&gs, &gw, 10);
+        }
+        CHECK(hit == 1 && guided_victim.dead, "an ATM catches and destroys the moving target");
+    }
+
+    /* A single-round burst still produces a start event. Loss of lock after the pull leaves its target intact. */
+    {
+        static combat_shots gs;
+        combatant sh = {0};
+        sh.gr.nweapons = 1;
+        sh.gr.weapon[0].type = 27;
+        sh.ammo[0] = sh.state[0] = 1;
+        sh.lock = STRUCT_ID;
+        const float from[3] = {0, 0, 0}, to[3] = {0, 0, 1000};
+        combat_weapons_tick(&sh, 0, COMBAT_FIRE_SINGLE, from, to, NULL, NULL, &gs);
+        sh.lock = -1;
+        for (int i = 0; i < 200 && !gs.shot[0].active; i++)
+            combat_weapons_tick(&sh, 0, 0, from, to, NULL, NULL, &gs);
+        CHECK(sh.burst_started == 1 && sh.ammo[0] == 0, "single-round burst was recorded");
+        CHECK(gs.shot[0].active && gs.shot[0].target == STRUCT_ID, "ATM kept the lock acquired at launch");
+        tgt_at[0] = gs.shot[0].x;
+        tgt_at[1] = gs.shot[0].y;
+        tgt_at[2] = gs.shot[0].z + 50;
+        int hits = 0;
+        combat_world gw = {&hits, none, flat, nobody, hit_structure, NULL, tpos, NULL};
+        combat_shots_tick(&gs, &gw);
+        CHECK(hits == 1 && !gs.shot[0].active, "proximity strike reaches the structure damage path");
     }
 
     /* arming (0x100af2a0): a lofted guided shot (type 9, +0x86 0x61) aimed a little up steers only once it comes back

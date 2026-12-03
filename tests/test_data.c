@@ -95,11 +95,13 @@ static int check_rgb_pcx(void)
     return ok ? 0 : -1;
 }
 
-static int check_mission_strings(void)
+static int check_mission_includes(void)
 {
     static const uint8_t map[16] = {0};
     static const uint8_t scene[] = {
         'B','W','D',0, 0,0,0,0, 0,0,0,0,
+        'B','L','K','X',44,0,0,0,
+        1,0,0,0, 1,0,0,0, 1,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 100,0,0,0, 0,0,0,0, 200,0,0,0,
         'I','N','C','L',15,0,0,0, 0,0,'c','h','i','l','d',
         'B','T','A','G',12,0,0,0, 'E','C','H','O',
         'N','A','V','P',40,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 'G','a','t','e',
@@ -108,9 +110,14 @@ static int check_mission_strings(void)
         'L','T','B','L',14,0,0,0, 0,0,'L','U','M','A',
         'E','T','A','G',8,0,0,0,
     };
-    static const uint8_t child[] = {
+    enum { CHILD_OBJ = 12 + 16 + 32, CHILD_END = CHILD_OBJ + 68 };
+    static const uint8_t child[CHILD_END + 8] = {
         'B','W','D',0, 0,0,0,0, 0,0,0,0,
         'V','I','E','W',16,0,0,0, 0,0,0,0, 0x34,0x12,0,0,
+        'B','L','K',0,32,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 10,0,0,0, 10,0,0,0, 10,0,0,0,
+        [CHILD_OBJ] = 'O','B','J',0,68,0,0,0, 0,0,0xff,0xff,7,0,
+        [CHILD_OBJ + 8 + 0x1e] = 15, [CHILD_OBJ + 8 + 0x26] = 20,
+        [CHILD_END] = 'E','N','D','B',8,0,0,0,
     };
     const struct { const char *name; const uint8_t *data; size_t size; } files[] = {
         {"HEAVYG.MAP", map, sizeof map}, {"HEAVYG.PRJ", map, 0},
@@ -136,9 +143,14 @@ static int check_mission_strings(void)
         if (!mission_load(&m, a, "test", err, sizeof err)) {
             if (m.view_distance == 0x1234 && m.nnav == 2 && !strcmp(m.nav[0].tag, "ECHO") &&
                 !strcmp(m.nav[0].name, "Gate") && !m.nav[1].name[0] &&
-                !strcmp(m.music, "02") && !strcmp(m.luma, "LUMA")) result = 0;
+                !strcmp(m.music, "02") && !strcmp(m.luma, "LUMA") &&
+                m.nobj == 1 && m.obj[0].in_block && m.obj[0].x == 115 && m.obj[0].z == 220) result = 0;
             mission_free(&m);
         }
+        if (!mission_load_mode(&m, a, "test", 1, err, sizeof err)) {
+            if (m.nobj != 1 || m.obj[0].x != 15 || m.obj[0].z != 20) result = -1;
+            mission_free(&m);
+        } else result = -1;
         hga_close(a);
     }
 
@@ -184,7 +196,7 @@ int main(int argc, char **argv)
     if (check_wtb_fields()) { fprintf(stderr, "test_data: WTB field handling failed\n"); return 1; }
     if (check_empty_shape()) { fprintf(stderr, "test_data: an empty SHP was accepted\n"); return 1; }
     if (check_rgb_pcx()) { fprintf(stderr, "test_data: RGB PCX decoding failed\n"); return 1; }
-    if (check_mission_strings()) { fprintf(stderr, "test_data: mission strings crossed a chunk boundary\n"); return 1; }
+    if (check_mission_includes()) { fprintf(stderr, "test_data: mission include or chunk boundary handling failed\n"); return 1; }
     if (argc < 2) { printf("test_data: no game folder given - skipped\n"); return 0; }
     char err[256];
     hg_archive *a = hga_open(argv[1], err, sizeof err);
@@ -287,17 +299,27 @@ int main(int argc, char **argv)
     }
     printf("gear weapons: %d of %d match the original\n", (int)(sizeof gears / sizeof gears[0]) - gear_bad,
            (int)(sizeof gears / sizeof gears[0]));
-    /* the campaign's briefings parse (the other BRF records, *_BRF2 / *_BRF3 / M51GEO*, are the narration's object
-     * scenes, another format); mission 1's as the original shows it */
-    int brf_ok = 0, brf_bad = 0;
+    /* Campaign briefings and the 3D scenes referenced by their narration. */
+    int brf_ok = 0, brf_bad = 0, brf_scenes = 0, brf_missing = 0;
     for (int i = 0; i < SHELL_CAMPAIGN; i++) {
         if (!shell_campaign[i].briefing[0]) continue;
         size_t len;
         uint8_t *d = hga_load(a, shell_campaign[i].briefing, "BRF", &len, NULL);
         if (!d) continue;   /* M00_BRF1 isn't shipped; RANDBRF1 is written by the shell (FUN_101103d5) */
         hg_brf *b = malloc(sizeof *b);
-        if (d && b && !brf_parse(d, len, b)) brf_ok++;
-        else { printf("brf %s: not parsed\n", shell_campaign[i].briefing); brf_bad++; }
+        if (b && !brf_parse(d, len, b)) {
+            brf_ok++;
+            for (int j = 0; j < b->nobjective; j++) {
+                brf_scene scene;
+                int result = brf_scene_load(a, b->objective_file[j], &scene);
+                if (!result) brf_scenes++;
+                else if (result > 0) brf_missing++;
+                else {
+                    printf("briefing scene %s: not parsed\n", b->objective_file[j]);
+                    brf_bad++;
+                }
+            }
+        } else { printf("brf %s: not parsed\n", shell_campaign[i].briefing); brf_bad++; }
         free(b);
         free(d);
     }
@@ -315,7 +337,7 @@ int main(int argc, char **argv)
         free(b);
         free(d);
     }
-    printf("campaign briefings: %d parsed, %d bad\n", brf_ok, brf_bad);
+    printf("campaign briefings: %d parsed, %d 3D scenes, %d unshipped, %d bad\n", brf_ok, brf_scenes, brf_missing, brf_bad);
     /* the gear editor (src/design.c): every stock design rebuilt from its trailing data matches its parts, equipment
      * records, gear block and trailing data - but the bytes the original leaves from earlier saves of its session
      * (an empty part's +4 / +8, the name buffer past its end, the items' pointer and unused attach bytes) and the
@@ -386,8 +408,25 @@ int main(int argc, char **argv)
             }
             /* the camera (0x100373fc): the eye lifted by its own offset's y, 0x100c4c26 */
             if (fabsf(gm.eye[1] + gm.eye_local[1] - 171.3f) > 0.2f || fabsf(gm.stand - 245.3f) > 0.1f) pose_bad++;
+            /* Mission 1 under Wine, with the twist settled at 8.50 degrees and tilt at 8.96. */
+            gearmodel_controls control = {0, 0, 8.50253f, 8.96396f, 50000};
+            anim_player held = {0};
+            gearmodel_animate(&gm, &held, 0, 1, &control);
+            const float observed[3] = {8.9883f, 167.2455f, 51.9766f};
+            if (gm.eye_rec < 0 || gm.eye_rec >= 96) pose_bad++;
+            else {
+                const float *e = gm.rec_m[gm.eye_rec];
+                for (int k = 0; k < 3; k++) {
+                    float camera = gm.eye[k] + e[k * 3 + 1] * gm.eye_local[1];
+                    if (fabsf(camera - observed[k]) > 0.5f) pose_bad++;
+                }
+            }
+            const float *muzzle = gm.rec[45];
+            if (fabsf(muzzle[0] - 173.85f) > 6 || fabsf(muzzle[1] - 55.49f) > 6 ||
+                fabsf(muzzle[2] - 324.48f) > 6) pose_bad++;
+            gearmodel_stand(&gm, a, ty, ki, gr.nweapons, gr.version);
         }
-        printf("gear pose: the Hunter standing %s\n", pose_bad ? "DIFFERS" : "as the original");
+        printf("gear pose: the Hunter standing and aiming %s\n", pose_bad ? "DIFFERS" : "as the original");
         /* the walk (0x1003fbb7 / 0x10013d53): GRFWALKF (41 frames at 30 a second, footsteps on 5 and 25) picked at
          * half throttle, blended in over 10 steps, then stepped 1 frame a 6-tick frame (ftol(30 x 6 / 181 + 0.5));
          * a foot comes down at frame 5 and 25; the soles stay on the ground (the standing height kept) */
@@ -405,7 +444,7 @@ int main(int argc, char **argv)
             for (steps = 0; steps < 200; steps++) {
                 anim_pick(&ap, &in, &fl);
                 anim_advance(&ap, a, 6, &fl, 0);
-                gearmodel_animate(&gm, &ap, fl, 1);
+                gearmodel_animate(&gm, &ap, fl, 1, NULL);
                 if (ap.footstep) { feet++; ap.footstep = 0; }
                 if (fabsf(gm.stand - 245.3f) > 0.1f) walk_bad++;
             }
@@ -413,6 +452,17 @@ int main(int argc, char **argv)
             printf("gear walk: GRFWALKF rate %d, %d footsteps in 200 frames %s\n", ap.rate, feet, walk_bad ? "DIFFERS" : "ok");
             pose_bad += walk_bad;
         }
+    }
+    {
+        anim_player ap;
+        anim_player_init(&ap);
+        anim_in in = {.cls = 9, .set = 0x100, .thr = 1.0f / 64, .dying = 1};
+        unsigned flags = 0;
+        anim_pick(&ap, &in, &flags);
+        for (int i = 0; i < 100 && !ap.dead_done; i++) anim_advance(&ap, a, 32, &flags, 0);
+        int ok = ap.cur == 0x1118 && ap.an && ap.dead_done && ap.frame == ap.an->frames - 1;
+        printf("infantry death: DRFDEADS %s\n", ok ? "played through to its last pose" : "DIFFERS");
+        pose_bad += !ok;
     }
     hga_close(a);
     return pose_bad || wtb_bad || tex_bad || xel_bad || start_bad || fnt_bad || gear_bad || brf_bad || animation_bad;

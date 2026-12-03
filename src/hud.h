@@ -7,6 +7,7 @@
 
 #include "gear.h"
 #include "hgprj.h"
+#include "radar.h"
 
 #include <stdint.h>
 
@@ -23,6 +24,7 @@ enum { HUD_RADAR_FRIEND, HUD_RADAR_ENEMY, HUD_RADAR_NEUTRAL, HUD_RADAR_NAV, HUD_
 #define HUD_MENU_MAX 8
 enum { HUD_MENU_ITEM = 5, HUD_MENU_SPACER = 3, HUD_MENU_EXIT = 6 };
 enum { HUD_MENU_SLIDER = 1, HUD_MENU_CHOICE = 2 };
+enum { HUD_MFD_W = 103, HUD_MFD_H = 81 };
 
 typedef struct {
     float heading;              /* the engine's degrees */
@@ -43,6 +45,8 @@ typedef struct {
     int   ret_on;
     float ret_x, ret_y;
     int   ret_shape;
+    int   missile_on;
+    float missile_x, missile_y;
     /* the target (a vehicle): its box or an edge arrow, its compass marker */
     int   tgt;
     int   tgt_in_view;
@@ -64,6 +68,9 @@ typedef struct {
                                  * the target / nav marks draw over the world's top-down render) */
     int   hud_original;         /* keep the instruments in the centred 4:3 layout */
     int   hud_off;              /* 0x10118e90 == 0 (F11, or the map): no window draws, the message bar and warn do */
+    hg_hud_layout layout;
+    int   inset_radar;          /* the stock mission's radar zoom / display permission (hgdif.cfg +9) */
+    const uint32_t *inset;      /* a 103 x 81 secondary camera image at the retail placement */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
     int paused;                 /* draw the manual pause overlay even with the instruments hidden */
     int   frame;                /* animation counter (the nav marker's frames) */

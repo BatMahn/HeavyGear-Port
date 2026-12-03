@@ -26,6 +26,7 @@ const char *shell_screen(const shell *s);
  * else NULL. */
 const char *shell_mouse(shell *s, int x, int y, int down);
 void   shell_cancel_mouse(shell *s);
+int    shell_button_at(const shell *s, int x, int y);
 /* the campaign table entry (0x101ace60; 1..32 the story's missions, 35..38 training) the briefing screens show;
  * loads its BRF. 0 on success. */
 int    shell_set_mission(shell *s, int entry);
@@ -35,9 +36,12 @@ int    shell_mission(const shell *s);
 const struct hg_brf_s *shell_brf(const shell *s);
 /* the briefing given (the random mission's, src/randmsn.h) for campaign entry `entry` */
 void   shell_set_brf(shell *s, int entry, const struct hg_brf_s *b);
+void   shell_set_briefing_scene(shell *s, int part, uint64_t start);
 /* the briefing maps' front line from the game record (FUN_10112881: the record's +0x324, the story's table copied in
- * for the story); NULL goes back to the campaign entry's table */
-void   shell_set_front(shell *s, const float *ys);
+ * for the story). NULL uses the campaign entry's table. A Tour region of -1 omits the mission marker. */
+void   shell_set_front(shell *s, const float *ys, int region);
+void   shell_set_tour_points(shell *s, const int32_t points[8]);
+void   shell_set_tour_unit(shell *s, int popup, int unit);
 /* the last mission's outcome for the debriefing: 2 accomplished, 1 failed */
 void   shell_set_outcome(shell *s, int outcome);
 /* the debriefing's statistics text (lines split by '\n') */
@@ -54,6 +58,7 @@ void   shell_set_squad(shell *s, const char *name1, int face1, const char *gear1
 void   shell_set_briefing_gear(shell *s, const unsigned char *gdf, size_t len, const char (*extra)[9],
                                const float place[3], const char *const *weapons, int nweapons);
 void   shell_briefing_gear_turn(shell *s, float turn);
+void   shell_set_lobby_gear(shell *s, const char *gdf);
 /* the briefing's gear is over the game's level: drawn dark under the priority message (FUN_1008f502) */
 void   shell_briefing_gear_dark(shell *s, int dark);
 /* the gear editor (B07): the category button shown selected ("B07TRSO"), the left list's items from its first
@@ -65,7 +70,13 @@ void   shell_set_garage(shell *s, const char *cat, const char *const *items, int
 void   shell_garage_ids(shell *s, const int *ids, int n);
 /* the editor's statistics panel: the combat priority line, the design's weapons (short names, colours) and the text */
 void   shell_garage_panel(shell *s, const char *priority, const char *const *weapons, const int *colour, int n,
-                          const char *stats);
+                          const char *stats, int stats_offset, const char *hp, const char *type);
+void   shell_garage_armor(shell *s, const char *upper, const char *thickness, const char *lower);
+void   shell_garage_selection(shell *s, const int rec_item[96], int selected);
+/* The Details panel previews an option word. Pass id -1 to close it. */
+void   shell_garage_details(shell *s, int id, unsigned options, int level);
+enum { SHELL_DETAIL_NONE = -1, SHELL_DETAIL_ACCEPT = -2, SHELL_DETAIL_CANCEL = -3 };
+int    shell_garage_detail_at(const shell *s, int x, int y);   /* row * 2 + arrow (0 left, 1 right) */
 /* the list's turner (src/garagepic.h): on while the editor is up, every item of the category's list (ids, n) but the
  * dragged one (its id, -1 none) turns by the time since the last call */
 void   shell_garage_spin(shell *s, int on, const int *ids, int n, int dragged, uint64_t ms);
@@ -92,10 +103,14 @@ const char *shell_popup_name(const shell *s);
 /* a list (FUN_10002f9f) by its picture's name (B20CLIST): items, the selected one */
 int    shell_list_set(shell *s, const char *name, const char *const *items, int n, int sel);
 int    shell_list_selected(const shell *s, const char *name);
+void   shell_list_select(shell *s, const char *name, int sel);
+int    shell_list_pick(shell *s, const char *name, int x, int y);
 /* a text entry (FUN_10013137) in a rectangle (absolute, inclusive) */
 int    shell_edit_set(shell *s, int x0, int y0, int x1, int y1, int max, const char *text);
 const char *shell_edit_text(const shell *s);
-enum { SHELL_KEY_BACKSPACE = 8, SHELL_KEY_LEFT = 0x25, SHELL_KEY_RIGHT = 0x27, SHELL_KEY_DELETE = 0x2e };
+enum { SHELL_KEY_BACKSPACE = 8, SHELL_KEY_LEFT = 0x25, SHELL_KEY_UP, SHELL_KEY_RIGHT, SHELL_KEY_DOWN,
+       SHELL_KEY_DELETE = 0x2e, SHELL_KEY_PAD2 = 0x62, SHELL_KEY_PAD4 = 0x64, SHELL_KEY_PAD6 = 0x66,
+       SHELL_KEY_PAD8 = 0x68, SHELL_KEY_PAD_PLUS = 0x6b, SHELL_KEY_PAD_MINUS = 0x6d };
 /* key down (Windows key codes, as the original's key events) and typed characters */
 void   shell_key(shell *s, int key);
 void   shell_char(shell *s, int ch);

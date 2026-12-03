@@ -61,6 +61,7 @@ void views_track(views *v, int now, const float eye[3], float heading, float sta
 void views_ordinance(const float pos[3], const float vel[3], camera *cam);
 /* Remember the last player missile, open its camera while it flies, and return to the previous view on impact. */
 void views_note_missiles(views *v, const combat_shots *shots, int player);
+const combat_shot *views_last_missile(const views *v, const combat_shots *shots);
 void views_open_missile(views *v, const combat_shots *shots);
 const combat_shot *views_follow_missile(views *v, const combat_shots *shots);
 /* the camera's horizontal field for its zoom (+0x18 scales the focal length) */

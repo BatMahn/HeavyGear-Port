@@ -44,6 +44,23 @@ void garage_design_stats(const int *ids, const int *armor, const unsigned *opts,
 /* the statistics panel's text for a design with nothing selected (FUN_100a7b0a -> FUN_1016c0cc) */
 int  garage_design_text(const int *ids, const int *armor, const unsigned *opts, int n, int b30, int b31, char *out,
                         size_t len);
+int  garage_selected_text(int id, int armor, unsigned options, int b30, int b31, int load, int capacity,
+                          char *out, size_t len);
+int  garage_part_types(int id, int level, int choices[4]);
+const char *garage_part_type_name(int id, unsigned options);
+unsigned garage_step_hp(int id, unsigned options, int delta);
+const char *garage_armor_name(int choice);
+int  garage_armor_material(int current, int lower, int level, int direction);
+int  garage_armor_bonus(int choice);
+int  garage_step_armor(int id, int armor, int material, int delta);
+typedef struct {
+    const char *name, *value;
+    int load, capacity, strength, structure;
+    int editable;
+} garage_detail;
+int  garage_detail_count(int id);
+int  garage_detail_read(int id, unsigned options, int row, int level, garage_detail *detail);
+unsigned garage_detail_step(int id, unsigned options, int row, int level, int direction);
 int  garage_list(int cat, int north, int model, int level, int *ids, int max);
 /* a design's parts: the equipment ids of a GDF's records (n, at most max); -1 if it isn't a GDF */
 int  garage_design(const unsigned char *gdf, size_t len, int *ids, int max);

@@ -16,6 +16,7 @@
 
 #include "hgprj.h"
 
+#include <SDL3/SDL_keyboard.h>
 #include <stdint.h>
 
 typedef struct front front;
@@ -30,6 +31,7 @@ void   front_cancel_mouse(front *f);
 /* the arrow keys held now (the gear editor turns the design while one is, FUN_100f1516) */
 void   front_keys(front *f, int left, int right);
 void   front_key(front *f, int vk);     /* Windows key codes: 8 Backspace, 0x25 / 0x27 Left / Right, 0x2e Delete */
+bool   front_controls_key(front *f, SDL_Scancode scan, SDL_Keymod mod, bool repeat);
 void   front_char(front *f, int ch);
 /* what the front end wants: FRONT_QUIT, FRONT_LAUNCH (then front_scenario), FRONT_MOVIE (then front_movie), else
  * FRONT_RUN; reported once */
@@ -40,6 +42,8 @@ const squad *front_squad(const front *f);
 void   front_squad_update(front *f);
 /* the player's gear for the launch (a GDF name), "" before the briefing */
 const char *front_player_gear(const front *f);
+/* UINT_MAX keeps the abilities in the mission's own GDF (training and network games). */
+unsigned front_pilot_abilities(const front *f);
 /* after the mission: whether wingman 1 / 2 was killed (they die in the game at the debriefing's continue) */
 void   front_squad_lost(front *f, int first, int second);
 
@@ -47,11 +51,12 @@ void   front_squad_lost(front *f, int first, int second);
 const char *front_movie(const front *f);
 /* back from the mission: success advances the story (traced: HGSHELL 0x100df8e4) */
 void   front_mission_over(front *f, int success);
-/* a multiplayer launch: the session the sim takes over (NULL otherwise); after the mission, front_mp_over with the
- * scores' text closes it and shows B39 */
+/* The sim takes over the LAN session. On return, B39 shows the outcome, scores and mission statistics. */
 struct net;
 struct net *front_net(front *f);
-void   front_mp_over(front *f, const char *results);
+const unsigned char *front_mp_gears(const front *f);
+int front_mp_rules(const front *f);
+void   front_mp_over(front *f, int outcome, const char *scores, const char *objectives, const char *stats);
 /* the mission's statistics for the debriefing (shell_set_stats) */
 void   front_mission_stats(front *f, const char *text);
 void   front_mission_objectives(front *f, const char *text);

@@ -46,6 +46,7 @@ typedef struct {
     float turn;           /* +0xc / 1024: -1 (left) .. 1 */
     float torso_pan;      /* +4: degrees, -90..90 */
     float torso_tilt;     /* +0: degrees, -60..60 */
+    float recoil;         /* the temporary offset to the tilt target from the previous frame's shots */
     int   reverse;        /* +0x5a: toggles reverse (+0x59) */
     int   skate;          /* +0x56 */
     int   jump;           /* +0x1e jumpjet_enabled */
@@ -88,7 +89,9 @@ typedef struct {
     int   skate_wait;       /* +0x607 / +0x60f */
     int   skate_ticks;      /* +0x60b */
     int   crouched;         /* +0x562 bit 0x10 */
-    int   on_ground;        /* vehicle +0x7c */
+    int   on_ground;        /* feet supported, also used by animation and stance controls */
+    int   ground_drive;     /* the player's vehicle +0x7c, compared against the original's contact epsilon */
+    float ground_clearance; /* height of the feet above the surface, used for the airborne pose (+0x158) */
     int   jumps;            /* +0x514 (0: none; -1 no jets) */
     int   jump_time;        /* +0x510 */
     int   jumping;          /* +0x518 */
@@ -106,6 +109,11 @@ typedef struct {
 typedef float (*sim_ground_fn)(void *ctx, float x, float z);
 /* the ground with its polygon's normal (may be NULL: flat) */
 typedef float (*sim_ground_n_fn)(void *ctx, float x, float z, float n[3]);
+/* Resolve a movement and its velocity before sampling the terrain at the new position. */
+typedef void (*sim_motion_fn)(void *ctx, sim_gear *g, float move[3], float velocity[3]);
+/* Sweep along a unit direction, keeping the earliest hit before *distance. An overlap can separate. */
+int sim_sweep_sphere(const float from[3], const float direction[3], const float centre[3], float radius,
+                     float *distance, float normal[3]);
 
 void sim_gear_init(sim_gear *g, float x, float y, float z, float heading, float top_speed, float stand);
 /* the jets of a torso record (id: its +4, 0x1004e6a0's switch): 10 jumps, lift 0.148 x the torso's factor */
@@ -113,10 +121,13 @@ void sim_gear_jets(sim_gear *g, int has_jets, int torso_id);
 /* one step of dt ticks (the move, then the control, as the original's frame); running: the engine runs (state 2);
  * returns SIM_EV_ bits */
 int  sim_gear_step(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ctx);
+int  sim_gear_step_contact(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ground_ctx,
+                           sim_motion_fn motion, void *motion_ctx);
 /* one 5 ms tick for the AI: throttle 0..1 (below 0: reverse), turn -1 (left) .. 1 (right) */
 void sim_gear_tick(sim_gear *g, float throttle, float turn, sim_ground_fn ground, void *ctx);
-/* the same with the torso's twist control (+4, degrees; the AI's weave and fire controllers) */
-void sim_gear_tick_pan(sim_gear *g, float throttle, float turn, float pan, sim_ground_fn ground, void *ctx);
+/* The AI's torso twist (+4, degrees) and jump command (+0x1e) along with drive controls. */
+void sim_gear_tick_ai(sim_gear *g, float throttle, float turn, float pan, int jump, sim_ground_fn ground, void *ctx,
+                      sim_motion_fn motion, void *motion_ctx);
 /* the speed in units per second */
 float sim_gear_speed(const sim_gear *g);
 /* the HUD's speed (0x100b336b): |velocity| x 6 x 1.38, truncated, negative with the speed */

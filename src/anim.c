@@ -523,11 +523,20 @@ void anim_advance(anim_player *p, hg_archive *a, int ticks, unsigned *flags, int
             p->knock = 1;
         }
     } else if (s == 0xd || s == 0x11 || s == 8 || s == 0x19 || s == 0x15) {
+        /* A long update can cross the release (0x10013b90) and the next footstep without posing either frame. */
+        if (*flags & ANIM_GRENADE)
+            for (int i = 0; i < an->nev; i++) {
+                const anim_event *marker = &an->ev[i];
+                if (marker->stance == 1 && marker->frame > p->frame && marker->frame <= p->frame + step) {
+                    *flags |= ANIM_STANCE;
+                    break;
+                }
+            }
         if (p->frame + step < len) p->frame = (p->frame + step) % len;
         else { *flags &= ~(unsigned)ANIM_GRENADE; p->next = p->prev; }
     } else if (s == 0x18) {
         if (p->frame + step < len) p->frame = (p->frame + step) % len;
-        else p->dead_done = 1;
+        else { p->frame = len - 1; p->dead_done = 1; }
     } else p->frame = (p->frame + step) % len;
 }
 

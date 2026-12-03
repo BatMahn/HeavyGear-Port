@@ -34,16 +34,21 @@ net *net_join(const char *host, int port, const char *name, char *err, int errle
 void net_close(net *n);
 /* receive and resend; call often (every frame at least) */
 void net_poll(net *n);
-/* to: a player's id, 0 every other player; reliable: resent until acknowledged */
+/* Send to a player's id, or to every other player with 0. Reliable packets retry until acknowledged.
+ * Returns -1 if the route is closed or the reliable send queue has no room. */
 int  net_send(net *n, int to, int reliable, const void *buf, int len);
 /* the next message for this player: its size (-1 none), *from the sender's id */
 int  net_recv(net *n, int *from, void *buf, int max);
 int  net_me(const net *n);
 int  net_is_host(const net *n);
 int  net_players(const net *n, net_player *out);   /* returns the count */
+int  net_round_players(const net *n, net_player *out); /* stable vehicle slots after the round starts */
 /* the host stops taking joins and tells everyone the final roster (the game starts) */
 void net_start(net *n);
 int  net_started(const net *n);
+/* A lobby host removes a connected guest. The round roster stays fixed after launch. */
+int  net_remove_player(net *n, int id);
+int  net_removed(const net *n);
 /* the session's name and the most players it takes (B49: the game's name and count), the host's */
 void net_set_session(net *n, const char *name, int max);
 const char *net_session_name(const net *n);

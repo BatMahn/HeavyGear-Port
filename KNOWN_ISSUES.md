@@ -1,67 +1,76 @@
-# Known issues (v1.0.0)
+# Known issues
 
-The port plays the story campaign, training, Tour of Duty and LAN multiplayer. Everything it does is traced from the
-original binaries (docs/RE_NOTES.md has the addresses). What follows is what the port doesn't do yet, or does
-differently from the original, by area.
+The port plays the story campaign, training, Tour of Duty and LAN multiplayer. `docs/RE_NOTES.md` records comparisons
+with the original binaries. This file tracks remaining gaps and differences.
 
 ## Player gear
 
-- From a standstill the traced movement covers 2,142 units in 532 ticks where the running original covered 1,929.
-  The vehicle record's +0x84 bit 2, which gives the speed a 0.5 s lag, has no setter anywhere in HGSIM; the gap isn't
-  explained.
-- As traced, a stopped gear creeps at top / 512 (the original's always-true |turn| >= 0 test) and straffing in the
-  movement code never runs (Shift + arrows only play the side-step animations).
-- Collisions with objects and vehicles (0x10056c90, 0x1005815c / 0x100589ad, with their knockdowns) aren't done.
-- Recoil and its compensation (the builder's +0xbd7 sums, the weapons' +0x74) aren't traced, so neither are the
-  arm-actuator and hydraulics crits' effects.
-- Not done: jump-jet flames (effect 0x19 at mount slots 4 / 5, 0x1005359c: the port's gear model doesn't keep the
-  builder's slot order), the grenade throw (0x3d sets +0x562 bit 0x800; the throw animation's release event isn't
-  traced), the lost leg's smoke and the foot dust (0x1007f8a9 / 0x10086007 particle systems), and the TRHP / RASH /
-  HDHD aim rotations on the skeleton (the torso's twist and tilt are done).
-- The held torso keys' rates (90 / 30 degrees a second), the mouse's 0.25 degree a pixel and the tilt's sign are the
-  port's choices.
+- The player uses the original ground-contact threshold for drive acceleration. A mission-one Hunter replay
+  matches the original with its recorded frame timings. AI movement advances in single ticks and uses a simpler ground
+  test.
+- A gear at zero throttle creeps at top / 512 when turning or aligning its feet to the torso. Shift + arrows
+  play the side-step animations. The original's movement code does not translate that pose into lateral motion.
+- Movement collisions use swept vehicle radii and rebound from scene polygons. Hard impacts can damage or knock down
+  gears. Mine contacts apply the original rebound and leg damage. Gear and vehicle impacts can kill infantry.
+  Other special-object collision cases remain incomplete.
+- Shots and the targeting reticle test the posed polygons of vehicles and structures. Detached parts tumble and
+  expire using the debris simulation. Single-player handheld weapons can be dropped, exchanged and recovered.
+  LAN rounds currently use the starting loadout throughout the mission.
+- The original calls for effect 0x19 at builder mount slots 4 and 5 during a jump-jet burn. The supplied effects
+  table lacks that kind. Jet movement and burn audio play in the port.
+- The mouse sensitivity of 0.25 degrees per pixel and the gamepad axes' sensitivity and dead zones are port choices.
 - The AI's vehicles step every tick without the original's 1/16 velocity dead zone (with one tick a step it would hold
   them still).
 
 ## AI
 
 - The original's mode rules, combat states (cover included), obstacle probe, aircraft altitude, torso weave, twist and
-  tilt, fire at structures and weapon choice are in. The probe takes every object of a walkable kind with a flat
-  polygon as passable, as traced; the drawn torso twist is applied in the vehicle's frame (exact for the standing pose).
-- Structures can't be locked by the missile seeker; a structure target's HUD box is sized by its bounding radius.
+  tilt, fire at structures and weapon choice are in. AI decisions and missile guidance update once per simulation frame.
+  The probe allows a walkable object with a flat polygon, as traced. The drawn torso twist uses the vehicle's frame.
+- Guided missiles can lock onto structures. The HUD target box still uses the structure's bounding radius.
 
 ## HUD and views
 
-- The F8 satellite map renders mission materials. The original uses a dedicated satellite-map palette and outlines.
-- Window 11's other MFD modes (0x100654a8 cycles 14; their draws aren't followed) aren't done; NEXT_RADAR_MODE and MFD
-  cycling have no default key in GAMEKEY.MAP, as in the original.
-- The in-sim menu keeps the original Shadows and Joystick Auto Center choices for compatibility.
-  Their effects remain incomplete, and 3Dsound shows Off.
+- The F8 satellite map uses the original terrain and contact outline colours. Special scene material and animated
+  effects cases in its polygon callbacks are still missing.
+- Software infrared fades to the original mission palette. In the Direct3D look the green tint is applied to the
+  rendered scene, so individual material and fog colours can differ. Enhanced vision approximates edge visibility.
+- The radar, compass, MFD cycling and saved HUD commands start unassigned, as in the original. Several
+  cycled MFD windows lack an active renderer in retail 1.2. The secondary camera views use their original
+  viewport and the port's scene renderer.
+- Flight sticks use SDL device profiles for calibration and button mappings. SDL gamepads use their standard mapping.
+  Auto Center controls the behavior of the flight stick’s torso axes.
+  The Shadows option controls vehicle shadows. Shadows from projectiles and temporary lights remain incomplete.
+  3Dsound shows Off.
 - The free eye (view 2) is debug-only in the original; the port's Ctrl+` free camera stands in.
 
 ## Rendering
 
 - The SOFTWARE look's intensity is one table row lighter than the traced path (| 7, calibrated on mission 1's ground):
   the traced path gives one row darker than the original's frame and the difference isn't found.
-- The 3D look: mission 1's shaded hill on the left is darker in the original (about 0.8 of the port's); not found.
-- The damage brightness nibble (0x1005c1f8 / 0x10026610) isn't applied: its flags 0x100 / 0x50 aren't set on the
-  port's drawn parts.
-- Point lights light per polygon; the original lights each vertex once a frame from the first polygon that holds it.
-- The cockpit's roll follows the gear's roll. The head's own pose roll remains unimplemented.
+- Earlier Direct3D comparisons showed a darker shaded hill in the original mission 1. The current hardware ambient
+  and fog settings still need a fresh comparison in the retail Direct3D renderer.
+- Detached parts use the original damage light adjustment in the software and Direct3D looks. Other object flags
+  that enable damage lighting remain incomplete.
 - The unused `M27_GRND` record references 45 ground tiles in MechWarrior 2's older layout. The port can parse them
   for inspection. Mission 27 uses `M26_GRND`, whose 81 tiles all load.
-- With Textures Off, the port keeps animated effects textured. The original's per-model material flags can change
-  how these effects are drawn.
+- Software rendering uses the supplied WG animation frames when Textures Off selects a WX effect. Other
+  per-model material substitutions remain incomplete.
 
 ## Front end
 
-- The gear editor: the selected piece's statistics text (one builder per type, 0x1016d114 ..), the selection's
-  highlight, the details popup and the armour / thickness panel aren't done.
-- The briefing narration plays its WAVs; the 3D units on its map (0x100725fb / 0x10072251) aren't drawn.
-- Medal awards (0x100e0679 .. 0x100e0fe3, 22 conditions in 0x100df8e4) aren't given.
-- Tour of Duty: B04's map region and points panel, B01's unit panel and B08's insignia aren't drawn.
-- B65 (controls) isn't done; B64's Graphics Type offers "Software 640" and "Direct3D" (the original lists the
-  system's devices). With the game's hgsnd.cfg saying software, missions start in the SOFTWARE look (L toggles).
+- The gear editor shows internal options in a compact Details panel. The original's component cutaway artwork
+  and layout are missing.
+- Briefing narration shows the supplied 3D scenes. Mission 3's mountain starts outside the viewport and can be
+  brought into view with the arrow keys.
+  The second scenes for missions 9 and 11 are absent from the stock archive and fall back to the operational map.
+- Victory medals and the implemented pilot abilities are listed on the debriefing. Missile interceptions and
+  some ability effects tied to special gear options remain incomplete.
+- Tour of Duty saves faction points, regional front-line changes and unit transfer offers. A complete Tour
+  playthrough with combat outcomes still needs coverage.
+- B65 saves the port's keyboard and device settings in `hgcontrols.cfg` and named profiles in separate files.
+  B64's Graphics Type offers "Software 640" and "Direct3D" (the original lists the
+  system's devices). With the game's hgsnd.cfg saying software, missions start in the SOFTWARE look (Ctrl+L toggles).
 - The list-zeroing flag (HGCAR +0x218) is set only by the original's typed cheat codes, which the port doesn't read.
 - The briefing's gear above the game's level is drawn dark only for a game whose gear is above it (the lists keep to
   the level).
@@ -70,12 +79,16 @@ differently from the original, by area.
 
 - LAN play over the port's own UDP transport: ANET2's wire format isn't traced, so the port can't play against the
   original, and only "LAN (UDP/IP)" is offered (no IPX, Internet lobby, modem or null modem).
-- Missions come from the original's generator in its multiplayer mode; the players' EN00STAR .. EN07STAR records
-  aren't written as the shell does: they start at the template's start navs, each on his own team, and the template's
-  objectives don't end the session.
-- Not done: B49's password, B46's reject / encrypt / gear selector, B60's channels, the mission description, the
-  death movies (state 0x4b), the sim's CH / CO / SN / AI / DI / TC / CA messages (chat in the lobby uses the port's
-  own tags), localized kill messages, DA +0x3a / +0x3e (sent as 0).
+- Generated multiplayer rounds bind the players to the stock EN00STAR through EN07STAR objective tags in memory.
+  Team missions assign the two groups in lobby order. Mixed versions retain the older round rules. The port's host
+  synchronizes objective progress, destroyed structures and contact-triggered mine detonations. Some special
+  networked objective cases still need coverage.
+- The LAN lobby uses stock gear selections shared with the host at launch. Mixed-version sessions use the
+  mission's default loadout. B49's password, encrypted chat, B60's channels and the death movies (state 0x4b)
+  remain open. Lobby chat uses the port's own tags. Mission chat uses CH for public and direct messages. The sim's
+  CO / SN / AI / DI / TC / CA messages remain open.
+- Peers receive the gear’s stance, torso twist and tilt plus the aim point and missile lock used by remote weapon
+  bursts. Spread, shot timing and lag compensation can still differ between peers.
 
 ## Sound
 
@@ -91,4 +104,4 @@ differently from the original, by area.
 - The releases have FFmpeg built in for the movies (Indeo 5); a build of your own needs FFmpeg for them, otherwise
   they're skipped.
 - Generated missions (Tour of Duty, multiplayer) are written into the game folder as RAN*.BWD / RAND*.BWD files, as
-  the original does.
+  the original does. Run simultaneous sessions from separate writable game folders.

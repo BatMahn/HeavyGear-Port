@@ -45,6 +45,7 @@ void squad_default(squad *s, int mask, const int alive[10], int north);
 /* the game's tech level for the gear lists (0x10112146 / 0x1011238e(0)): its type (2 the story), experience (stat 0),
  * the side's prestige (the record's +0x8c [2] North, [6] South) and chapter (stat 7) */
 int  squad_tech_level(int type, int stat0, int prestige, int chapter);
+int  squad_base_priority(int type, int stat0);
 /* a GDF's tech (0x1005bb6d), its side (+0xb8: 0 North, 1 South) and display name; -1 if it isn't a gear the list
  * takes (no extra data, +0xd0) */
 int  squad_gear_info(const unsigned char *gdf, size_t len, int *side, char *name, size_t nlen);

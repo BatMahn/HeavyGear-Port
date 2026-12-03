@@ -67,7 +67,7 @@ int main(int argc, char **argv)
     world_stats(w, &no, &nm, &nt, &nmiss);
     static units us;
     if (!(getenv("HGVIEW_UNITS") && !strcmp(getenv("HGVIEW_UNITS"), "0"))) {
-        units_spawn(&us, w, a);
+        units_spawn(&us, w, a, 0);
         for (int i = 0; i < us.n; i++)
             printf("unit %s group %d slot %d%s: %.0f %.0f %.0f heading %.0f, %d parts, stand %.1f\n", us.u[i].gear, us.u[i].group,
                    us.u[i].slot, us.u[i].placed ? "" : " (no start)", us.u[i].s.x, us.u[i].s.y, us.u[i].s.z,

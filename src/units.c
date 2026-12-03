@@ -14,6 +14,7 @@
 #include "objectives.h"
 
 #define PI_F 3.14159265f
+#define HAND_WEAPON 10
 
 static int same_ci(const char *a, const char *b)
 {
@@ -90,7 +91,7 @@ static float v1_top_speed(hg_archive *a, const char *gdf)
 static float internal_scale = 6.0f;
 void units_set_internal_scale(float k) { internal_scale = k; }
 
-void units_spawn(units *us, world *w, hg_archive *a)
+void units_spawn(units *us, world *w, hg_archive *a, int reserved)
 {
     memset(us, 0, sizeof *us);
     hg_rand_reset();   /* InitRandom (0x10089da0) runs as the sim starts */
@@ -103,7 +104,7 @@ void units_spawn(units *us, world *w, hg_archive *a)
     for (int i = 0; i < m->ngps; i++) if (m->gps[i].role == 0) pgroup_any = m->gps[i].group & 15;
     us->pgroup = pgroup_any >= 0 ? pgroup_any : 0;
     for (int g = 0; g < 16; g++) us->gobj[g] = -2;
-    for (int i = 0; i < m->ngps && us->n < UNITS_MAX; i++) {
+    for (int i = 0; i < m->ngps && us->n < UNITS_MAX - reserved; i++) {
         const mission_gps *gp = &m->gps[i];
         int g = gp->group & 15;
         if (gp->role == 0) {   /* the player */
@@ -165,81 +166,285 @@ void units_spawn(units *us, world *w, hg_archive *a)
                                              * slots face 0 with the leader at 90) */
             }
         }
-        /* on the ground at the standing height; class 5 (the Orca) starts at its cruise height, the gear block's
-         * +0x520 = 4000 set for classes 5 and 8 (0x100c4e37 on; MEASURED: mission 1's Orca at ground + 4000, while
-         * its class 8 Redjackets stand on their soles, a difference not traced) */
+        /* 0x100c4f34 stores the landed height before replacing +0x520 with the cruise height.
+         * Mission 1's unpowered Orca starts at ground level. Its Redjackets start on their soles. */
         float gy = ground_at(w, x, z);
-        float h = u->gm.vclass == 5 ? 4000.0f : u->gm.stand;
-        sim_gear_init(&u->s, x, gy + h, z, hd, u->s.top_speed, h);
-        u->alt_land = h;   /* +0x588 = +0x520 (0x100c4e37 on) */
+        float h = u->gm.vclass == 5 ? 0.0f : u->gm.stand;
+        sim_gear_init(&u->s, x, gy + h, z, hd, u->s.top_speed, u->gm.stand);
+        sim_gear_jets(&u->s, u->cb.gr.jump_jets, u->cb.gr.torso_id);
+        u->alt_land = u->gm.stand;
         u->s.vclass = u->gm.vclass_raw ? u->gm.vclass_raw : 1;   /* the class's control rules (0x10060491) */
         for (int k = 0; k < u->gm.nparts; k++) {
             u->obj[k] = world_add_object(w, u->gm.part[k].model, 0, 0, 0, 0);
+            world_map_side(w, u->obj[k], u->side, 0);
             if (!u->placed) world_show_object(w, u->obj[k], 0);
         }
     }
-    units_update(us, w);
+    units_update(us, w, NULL);
 }
 
-void units_update(units *us, world *w)
+void units_pose_basis(const unit *u, unit_basis *basis)
+{
+    basis->s = sinf(u->s.heading * PI_F / 180.0f);
+    basis->c = cosf(u->s.heading * PI_F / 180.0f);
+    basis->torsoroot = -1;
+    /* Gears and infantry already carry the torso turn in their skeletal poses. */
+    if (u->gm.vclass != 1 && u->gm.vclass != 9 && u->s.twist.cur != 0.0f) {
+        for (int r = 0; r < u->gm.nrec && r < 96; r++) {
+            if (memcmp(u->gm.rec_tag[r], "TRSO", 4)) continue;
+            basis->torsoroot = r;
+            basis->ts = sinf(u->s.twist.cur * PI_F / 180.0f);
+            basis->tc = cosf(u->s.twist.cur * PI_F / 180.0f);
+            break;
+        }
+    }
+}
+
+void units_part_pose(const unit *u, int part, const unit_basis *basis, float pos[3], float matrix[9])
+{
+    const gearmodel_part *p = &u->gm.part[part];
+    float x = p->x, y = p->y, z = p->z, s = basis->s, c = basis->c;
+    int top = basis->torsoroot;
+    if (top >= 0) {
+        for (int r = p->rec, n = 0; r >= 0 && r < 96 && n < 96; r = u->gm.rec_parent[r], n++) {
+            if (r != top) continue;
+            const float *pivot = u->gm.rec[top];
+            float dx = x - pivot[0], dz = z - pivot[2];
+            x = pivot[0] + dx * basis->tc + dz * basis->ts;
+            z = pivot[2] - dx * basis->ts + dz * basis->tc;
+            float sa = s * basis->tc + c * basis->ts;
+            c = c * basis->tc - s * basis->ts;
+            s = sa;
+            break;
+        }
+    }
+    pos[0] = u->s.x + x * basis->c + z * basis->s;
+    pos[1] = u->s.y + y;
+    pos[2] = u->s.z - x * basis->s + z * basis->c;
+    for (int k = 0; k < 3; k++) {
+        matrix[k] = c * p->m[k] + s * p->m[6 + k];
+        matrix[3 + k] = p->m[3 + k];
+        matrix[6 + k] = -s * p->m[k] + c * p->m[6 + k];
+    }
+}
+
+static int hand_part(const gearmodel *g)
+{
+    for (int i = 0; i < g->nparts; i++) {
+        int r = g->part[i].rec;
+        if (g->part[i].zone == HAND_WEAPON && r >= 0 && r < g->nrec &&
+            (!memcmp(g->rec_tag[r] + 1, "WRF", 3) || !memcmp(g->rec_tag[r] + 1, "WBZ", 3)))
+            return i;
+    }
+    return -1;
+}
+
+static int hand_muzzle(const gearmodel *g)
+{
+    for (int i = 0; i < g->npof; i++)
+        if (!strcmp(g->pof[i].name, "pof_hwrh")) return i;
+    return -1;
+}
+
+static int hand_slot(const combatant *c)
+{
+    for (int i = 0; i < c->gr.nweapons; i++)
+        if (c->gr.weapon[i].kind == HAND_WEAPON) return i;
+    return -1;
+}
+
+/* 0x1002c9c5 / 0x1002d2c3 detach the same object and copy its weapon record to the drop list. */
+static int drop_hand_weapon(units *us, world *w, effects *fx, unit *u, int part, int slot)
+{
+    gearmodel *g = &u->gm;
+    combatant *c = &u->cb;
+    int muzzle = hand_muzzle(g);
+    if (part < 0 || slot < 0 || muzzle < 0 || u->obj[part] < 0 || us->ndropped >= UNITS_MAX ||
+        c->gr.weapon[slot].type < 0 || c->zone_gone[HAND_WEAPON - 1]) return 0;
+    int rec = g->part[part].rec, pof = g->pof[muzzle].rec;
+    if (pof < 0 || pof >= g->nrec || g->rec_parent[pof] != rec) return 0;
+
+    unit_dropped_weapon *d = &us->dropped[us->ndropped++];
+    d->weapon = c->gr.weapon[slot];
+    d->part = g->part[part];
+    d->object = u->obj[part];
+    d->ammo = c->ammo[slot];
+    d->usable = c->state[slot] >= 0;
+    d->armor = c->armor[HAND_WEAPON - 1];
+    d->internal = c->internal[HAND_WEAPON - 1];
+    d->ztotal = c->ztotal[HAND_WEAPON - 1];
+    memcpy(d->tag, g->rec_tag[rec], sizeof d->tag);
+    memcpy(d->offset, g->rec_off[rec], sizeof d->offset);
+    memcpy(d->muzzle, g->rec_off[pof], sizeof d->muzzle);
+
+    float at[3], matrix[9];
+    unit_basis basis;
+    units_pose_basis(u, &basis);
+    units_part_pose(u, part, &basis, at, matrix);
+    world_set_close(w, d->object, 0);
+    if (!fx || !effects_detach(fx, d->object, at, matrix, 1)) {
+        int ground;
+        float y = world_ground_height(w, at[0], at[2], &ground);
+        if (ground) at[1] = y;
+        world_move_object(w, d->object, at[0], at[1], at[2], u->s.heading);
+        world_set_object_matrix(w, d->object, matrix);
+        world_show_object(w, d->object, 1);
+    }
+    u->obj[part] = -1;
+    c->gr.weapon[slot] = (gear_weapon){.type = -1, .kind = HAND_WEAPON};
+    c->state[slot] = -1;
+    c->ammo[slot] = c->left[slot] = c->timer[slot] = 0;
+    c->gr.has_zone[HAND_WEAPON - 1] = 0;
+    c->armor[HAND_WEAPON - 1] = c->internal[HAND_WEAPON - 1] = 0;
+    c->ztotal[HAND_WEAPON - 1] = 0;
+    if (c->sel == slot) combat_cycle(c);
+    g->anim_set = 0;
+    return 1;
+}
+
+/* 0x1002cc03 attaches the recovered gun and its muzzle to the recipient's right hand (RAHN). */
+static int attach_hand_weapon(unit *u, world *w, const unit_dropped_weapon *d, int part, int slot)
+{
+    gearmodel *g = &u->gm;
+    combatant *c = &u->cb;
+    int hand = -1;
+    for (int i = 0; i < g->nrec; i++)
+        if (!memcmp(g->rec_tag[i], "RAHN", 4)) { hand = i; break; }
+    if (hand < 0) return 0;
+    int parent = -1;
+    for (int r = hand; r >= 0 && r < g->nrec && parent < 0; r = g->rec_parent[r]) {
+        for (int i = 0; i < g->nparts; i++)
+            if (g->part[i].rec == r) { parent = i; break; }
+        if (g->rec_parent[r] >= r) break;
+    }
+    if (parent < 0 || gearmodel_part_gone(g, parent, c->zone_gone)) return 0;
+
+    int muzzle = hand_muzzle(g);
+    int rec = part >= 0 ? g->part[part].rec : g->nrec;
+    int pof = muzzle >= 0 ? g->pof[muzzle].rec : -1;
+    int rec_cap = (int)(sizeof g->rec / sizeof g->rec[0]);
+    int new_pof = pof <= rec || pof >= g->nrec;
+    if ((part < 0 && g->nparts >= GEARMODEL_MAX) ||
+        (muzzle < 0 && g->npof >= GEARMODEL_MAX_POF) ||
+        g->nrec + (part < 0) + new_pof > rec_cap ||
+        (slot < 0 && c->gr.nweapons >= GEAR_MAX_WEAPONS)) return 0;
+
+    if (part < 0) {
+        rec = g->nrec++;
+        part = g->nparts++;
+    }
+    if (muzzle < 0) {
+        muzzle = g->npof++;
+        memcpy(g->pof[muzzle].name, "pof_hwrh", 9);
+    }
+    /* Records are posed in parent-before-child order. Reuse a mounted muzzle only when it follows its gun. */
+    if (new_pof) pof = g->nrec++;
+    g->pof[muzzle].rec = pof;
+    g->part[part] = d->part;
+    g->part[part].parent = parent;
+    g->part[part].rec = rec;
+    memcpy(g->rec_tag[rec], d->tag, sizeof d->tag);
+    g->rec_parent[rec] = hand;
+    memcpy(g->rec_off[rec], d->offset, sizeof d->offset);
+    memcpy(g->rec_q[rec], (float[4]){0, 0, 0, 1}, sizeof g->rec_q[rec]);
+    memcpy(g->rec_tag[pof], "HWRH", 5);
+    g->rec_parent[pof] = rec;
+    memcpy(g->rec_off[pof], d->muzzle, sizeof d->muzzle);
+    memcpy(g->rec_q[pof], (float[4]){0, 0, 0, 1}, sizeof g->rec_q[pof]);
+    u->obj[part] = d->object;
+    world_map_side(w, d->object, u->side, 0);
+    u->reach = 0;
+
+    if (slot < 0) slot = c->gr.nweapons++;
+    int had_selection = c->state[c->sel] >= 0;
+    c->gr.weapon[slot] = d->weapon;
+    c->state[slot] = d->usable && d->ammo > 0 ? 1 : -1;
+    c->ammo[slot] = d->ammo;
+    c->left[slot] = c->timer[slot] = c->wgroup[slot] = 0;
+    if (!had_selection && c->state[slot] >= 0) c->sel = slot;
+    c->gr.has_zone[HAND_WEAPON - 1] = 1;
+    c->zone_gone[HAND_WEAPON - 1] = 0;
+    c->armor[HAND_WEAPON - 1] = d->armor;
+    c->internal[HAND_WEAPON - 1] = d->internal;
+    c->ztotal[HAND_WEAPON - 1] = d->ztotal;
+    g->anim_set = anim_weapon_set(&d->weapon.type, &d->weapon.kind, 1, c->gr.version, g->infantry);
+    return 1;
+}
+
+int units_pickup_weapon(units *us, world *w, effects *fx, int player)
+{
+    if (player < 0 || player >= us->n) return 0;
+    unit *u = &us->u[player];
+    if (u->gm.vclass_raw != 1 || u->cb.dead || u->cb.stun || u->cb.zone_gone[2] || !u->s.crouched || !u->s.on_ground ||
+        !u->ap.an || u->ap.blending || (u->ap.cur & 255) != 3 || u->ap.frame < u->ap.an->frames / 2)
+        return 0;
+    int part = hand_part(&u->gm), slot = hand_slot(&u->cb);
+    int available = us->ndropped;
+    int dropped = drop_hand_weapon(us, w, NULL, u, part, slot);
+    if (slot >= 0 && u->cb.gr.weapon[slot].type >= 0) return 0;   /* the current gun could not be detached */
+    /* 0x1002d0ea walks newest first within 1000 units of the gear's root, skipping the gun just dropped. */
+    for (int i = available - 1; i >= 0; i--) {
+        const unit_dropped_weapon *d = &us->dropped[i];
+        float x, y, z, sine, cosine;
+        if (world_object_pose(w, d->object, &x, &y, &z, &sine, &cosine)) continue;
+        float dx = x - u->s.x, dy = y - u->s.y, dz = z - u->s.z;
+        if (dx * dx + dy * dy + dz * dz >= 1000.0f * 1000.0f) continue;
+        if (!attach_hand_weapon(u, w, d, part, slot)) break;
+        effects_reclaim(fx, d->object);
+        --us->ndropped;
+        memmove(&us->dropped[i], &us->dropped[i + 1], (size_t)(us->ndropped - i) * sizeof *d);
+        return 1;
+    }
+    return dropped;
+}
+
+int units_drop_damaged_weapons(units *us, world *w, effects *fx, int player)
+{
+    int changed = 0;
+    for (int i = 0; i < us->n; i++) {
+        unit *u = &us->u[i];
+        if (!u->placed || u->gm.vclass_raw != 1 || u->cb.gr.crit_type == 5 || !u->cb.zone_gone[2]) continue;
+        int dropped = drop_hand_weapon(us, w, fx, u, hand_part(&u->gm), hand_slot(&u->cb));
+        if (dropped && i == player) changed = 1;
+    }
+    return changed;
+}
+
+void units_update(units *us, world *w, effects *fx)
 {
     for (int i = 0; i < us->n; i++) {
         unit *u = &us->u[i];
-        if (u->player) continue;
-        /* a destroyed vehicle stays where it fell as a wreck (0x10059e9d sets its state 4; the vehicle stays in the
-         * table), less its destroyed parts. Not done: its fall and smoke (the state 4 animation), it keeps its pose */
-        if (u->cb.dead && !u->shown_dead) {
-            for (int k = 0; k < u->gm.nparts; k++)
-                if (gearmodel_part_gone(&u->gm, k, u->cb.zone_gone))
-                    world_show_object(w, u->obj[k], 0);
-            u->shown_dead = 1;
-        }
-        if (u->cb.dead) continue;
-        float s = sinf(u->s.heading * PI_F / 180), c = cosf(u->s.heading * PI_F / 180);
-        /* the torso's turn (0x1005d75c: the dum_trso object, +0x48c, turned by the twist / 1.5 for classes 1 / 9, the
-         * twist for the others, 0x1009556a): about its record's origin, it and the records under it */
-        int tr = -1;
-        for (int r = 0; r < u->gm.nrec && r < 96; r++) if (!memcmp(u->gm.rec_tag[r], "TRSO", 4)) { tr = r; break; }
-        /* gears and infantry (0x1005d75c, 0x1005ffa6 / 0x10060357): the object turned order 1 by (the tilt / 3 / 2 about
-         * x, the twist / 1.5 about y, 0): R = Ry(twist / 1.5) Rx(tilt / 6); classes 4 / 10 by the twist alone; others
-         * by the twist (their pitch, +0x6c with the 0x560 bit 0x2000, isn't done) */
-        float ta = 0, tx = 0;
-        if (tr >= 0) {
-            ta = u->s.twist.cur;
-            if (u->gm.vclass_raw == 1 || u->gm.vclass_raw == 9) { ta /= 1.5f; tx = u->s.tilt.cur / 6.0f; }
-        }
-        float ts = sinf(ta * PI_F / 180), tc = cosf(ta * PI_F / 180);
-        float xs = sinf(tx * PI_F / 180), xc = cosf(tx * PI_F / 180);
-        const float rt[9] = {tc, ts * xs, ts * xc, 0, xc, -xs, -ts, tc * xs, tc * xc};   /* Ry(ta) Rx(tx) */
+        /* Infantry keep their meshes while DEADS plays (0x1005aa88 branches around part destruction). */
+        int infantry = u->gm.vclass == 9;
+        unit_basis basis;
+        units_pose_basis(u, &basis);
         for (int k = 0; k < u->gm.nparts; k++) {
-            if (gearmodel_part_gone(&u->gm, k, u->cb.zone_gone))
-                world_show_object(w, u->obj[k], 0);
-            const gearmodel_part *p = &u->gm.part[k];
-            float px = p->x, py = p->y, pz = p->z, pm[9];
-            memcpy(pm, p->m, sizeof pm);
-            int under = 0;
-            for (int r = p->rec, n = 0; r >= 0 && r < 96 && n < 96; r = u->gm.rec_parent[r], n++)
-                if (r == tr) { under = 1; break; }
-            if (under && (ta != 0 || tx != 0)) {
-                const float *o = u->gm.rec[tr];
-                float dx = px - o[0], dy = py - o[1], dz = pz - o[2];
-                px = o[0] + rt[0] * dx + rt[1] * dy + rt[2] * dz;
-                py = o[1] + rt[3] * dx + rt[4] * dy + rt[5] * dz;
-                pz = o[2] + rt[6] * dx + rt[7] * dy + rt[8] * dz;
-                for (int r = 0; r < 3; r++)
-                    for (int q = 0; q < 3; q++)
-                        pm[r * 3 + q] = rt[r * 3] * p->m[q] + rt[r * 3 + 1] * p->m[3 + q] + rt[r * 3 + 2] * p->m[6 + q];
+            int object = u->obj[k];
+            if (object < 0) continue;
+            int gone = !infantry && gearmodel_part_gone(&u->gm, k, u->cb.zone_gone);
+            if (u->player && !gone) continue;  /* the cockpit and its MFD choose their own attached parts */
+            float pos[3], matrix[9];
+            units_part_pose(u, k, &basis, pos, matrix);
+            if (gone) {
+                if (fx && u->placed) {
+                    u->obj[k] = -1;
+                    world_set_close(w, object, 0);
+                    int z = u->gm.part[k].zone - 1;
+                    if (z >= 0 && z < GEAR_ZONES && effects_detach(fx, object, pos, matrix, 0)) {
+                        int level = u->cb.zone_gone[z] ? 15 : 0;
+                        if (!level && u->cb.ztotal[z] > 0) {
+                            float left = (u->cb.armor[z] + u->cb.internal[z]) * 1.5f / (float)u->cb.ztotal[z];
+                            level = left >= 15 ? 0 : 15 - (int)left;
+                        }
+                        world_set_damage_light(w, object, level);
+                        continue;
+                    }
+                }
+                world_show_object(w, object, 0);
+                continue;
             }
-            world_move_object(w, u->obj[k], u->s.x + px * c + pz * s, u->s.y + py, u->s.z - px * s + pz * c,
-                              u->s.heading);
-            {   /* the part's posed rotation under the vehicle's yaw */
-                const float ry[9] = {c, 0, s, 0, 1, 0, -s, 0, c};
-                float m[9];
-                for (int r = 0; r < 3; r++)
-                    for (int q = 0; q < 3; q++)
-                        m[r * 3 + q] = ry[r * 3] * pm[q] + ry[r * 3 + 1] * pm[3 + q] + ry[r * 3 + 2] * pm[6 + q];
-                world_set_object_matrix(w, u->obj[k], m);
-            }
+            world_move_object(w, object, pos[0], pos[1], pos[2], u->s.heading);
+            world_set_object_matrix(w, object, matrix);
         }
     }
 }
@@ -293,24 +498,24 @@ int units_hit(const units *us, const world *w, int owner, const float p0[3], con
         float lo[3] = {cx - rr, cy - rr, cz - rr}, hi[3] = {cx + rr, cy + rr, cz + rr};
         float tt;
         if (!seg_box(p0, p1, lo, hi, &tt)) continue;
-        float s = sinf(u->s.heading * PI_F / 180), c = cosf(u->s.heading * PI_F / 180);
+        if (tt > bt) continue;
+        unit_basis basis;
+        units_pose_basis(u, &basis);
         for (int k = 0; k < u->gm.nparts; k++) {
-            const gearmodel_part *p = &u->gm.part[k];
-            if (gearmodel_part_gone(&u->gm, k, u->cb.zone_gone)) continue;
-            float mn[3], mx[3];
-            if (world_object_bounds(w, u->obj[k], mn, mx)) continue;
-            /* into the part's frame: world = R(heading) * local + position, R: x' = x c + z s, z' = -x s + z c */
-            float px = u->s.x + p->x * c + p->z * s, py = u->s.y + p->y, pz = u->s.z - p->x * s + p->z * c;
-            float a[3], b[3];
-            const float *q[2] = {p0, p1};
-            float *r[2] = {a, b};
+            if (u->obj[k] < 0 || gearmodel_part_gone(&u->gm, k, u->cb.zone_gone)) continue;
+            float pos[3], matrix[9], a[3], b[3];
+            units_part_pose(u, k, &basis, pos, matrix);
+            const float *from_to[2] = {p0, p1};
+            float *model_space[2] = {a, b};
             for (int e = 0; e < 2; e++) {
-                float dx = q[e][0] - px, dz = q[e][2] - pz;
-                r[e][0] = dx * c - dz * s;
-                r[e][1] = q[e][1] - py;
-                r[e][2] = dx * s + dz * c;
+                float dx = from_to[e][0] - pos[0], dy = from_to[e][1] - pos[1], dz = from_to[e][2] - pos[2];
+                for (int axis = 0; axis < 3; axis++)
+                    model_space[e][axis] = matrix[axis] * dx + matrix[3 + axis] * dy + matrix[6 + axis] * dz;
             }
-            if (seg_box(a, b, mn, mx, &tt) && tt < bt) { bt = tt; best = i; *zone = p->zone; }
+            if (world_model_segment(w, u->obj[k], a, b, &bt)) {
+                best = i;
+                *zone = u->gm.part[k].zone;
+            }
         }
     }
     if (best >= 0) *t = bt;
@@ -347,8 +552,9 @@ static int ai_band(int t, float d)
 
 static int ai_slot_ok(const combatant *c, int k)
 {
+    if (k < 0 || k >= c->gr.nweapons) return 0;
     int t = c->gr.weapon[k].type;
-    return k >= 0 && k < c->gr.nweapons && t >= 0 && t < GEAR_WEAPON_TYPES && c->state[k] >= 0;
+    return t >= 0 && t < GEAR_WEAPON_TYPES && c->state[k] >= 0;
 }
 
 /* 0x10006cb4: the weapon types for infantry (0, 1, 9, 0xc) */
@@ -473,29 +679,98 @@ static float wrap180(float a)
 }
 
 /* a unit's eye (its EYE_ point turned with it; 100 up without one) */
-static void unit_eye(const unit *u, float e[3])
+static const float *eye_rotation(const unit *u)
+{
+    return u->gm.found_eye && u->gm.eye_rec >= 0 && u->gm.eye_rec < 96 ? u->gm.rec_m[u->gm.eye_rec] : NULL;
+}
+
+void units_eye(const unit *u, float e[3])
 {
     float s = sinf(u->s.heading * PI_F / 180), c = cosf(u->s.heading * PI_F / 180);
     float ex = u->gm.found_eye ? u->gm.eye[0] : 0, ey = u->gm.found_eye ? u->gm.eye[1] : 100.0f,
           ez = u->gm.found_eye ? u->gm.eye[2] : 0;
+    const float *m = eye_rotation(u);
+    if (u->player && m) {
+        /* 0x100373fc transforms the player's extra head offset along the eye object's local Y. */
+        float lift = u->gm.eye_local[1];
+        ex += m[1] * lift; ey += m[4] * lift; ez += m[7] * lift;
+    }
     e[0] = u->s.x + ex * c + ez * s;
     e[1] = u->s.y + ey;
     e[2] = u->s.z - ex * s + ez * c;
 }
 
+void units_weapon_angles(const unit *u, float *yaw, float *pitch)
+{
+    const sim_gear *g = &u->s;
+    const float *m = eye_rotation(u);
+    *yaw = sim_gear_view_yaw(g);
+    *pitch = -(g->pitch.cur + g->tilt.cur / 2);
+    if (!m || (u->gm.vclass != 1 && u->gm.vclass != 9)) return;
+    /* 0x100bcfc0: the eye yaw plus a quarter of the twist, and the full tilt. During a fall, add the eye's pitch. */
+    const float deg = 180.0f / PI_F;
+    *yaw = g->heading + atan2f(m[2], m[8]) * deg + g->twist.cur / 4.0f;
+    *pitch = -g->tilt.cur;
+    if (g->body & (ANIM_FALLF | ANIM_FALLB))
+        *pitch += asinf(fmaxf(-1, fminf(1, m[5]))) * deg;
+}
+
+static void aim_endpoint(const float eye[3], float yaw, float pitch, float length, float out[3])
+{
+    const float h = yaw * PI_F / 180.0f, p = pitch * PI_F / 180.0f;
+    out[0] = eye[0] + sinf(h) * cosf(p) * length;
+    out[1] = eye[1] + sinf(p) * length;
+    out[2] = eye[2] + cosf(h) * cosf(p) * length;
+}
+
+void units_aim_point(const unit *u, float out[3])
+{
+    float eye[3], yaw, pitch;
+    units_eye(u, eye);
+    units_weapon_angles(u, &yaw, &pitch);
+    aim_endpoint(eye, yaw, pitch, u->aim_dist > 0 ? u->aim_dist : 50000.0f, out);
+}
+
+float units_eye_roll(const unit *u)
+{
+    const float *m = eye_rotation(u);
+    return m ? atan2f(m[3], m[4]) * (18.0f / PI_F) : u->s.roll.cur / 10.0f;
+}
+
+int units_sole(const unit *u, char side, float e[3])
+{
+    const gearmodel *g = &u->gm;
+    int rec = -1;
+    for (int k = 0; k < g->nsol; k++) {
+        int j = g->sol_rec[k];
+        if (j < 0 || j >= g->nrec || j >= 96 || (side && g->sol_side[k] != side)) continue;
+        if (rec < 0 || g->rec[j][1] < g->rec[rec][1]) rec = j;
+    }
+    if (rec < 0) return 0;
+    float yaw = u->s.heading * PI_F / 180, sn = sinf(yaw), c = cosf(yaw);
+    const float *p = g->rec[rec];
+    e[0] = u->s.x + p[0] * c + p[2] * sn;
+    e[1] = u->s.y + p[1];
+    e[2] = u->s.z + p[2] * c - p[0] * sn;
+    return 1;
+}
+
 /* The scene ray (0x100bcf44 -> 0x100229d9 / 0x100aa018): from the vehicle's eye along its aim (heading, pitch) out to
  * `len`: the unit it strikes first, -2 if an object or the ground stops it first, -1 if nothing. The ground is
  * sampled every 500 (the port's ground; the original's tiles are scene objects). */
-static int aim_ray(const units *us, world *w, int i, float heading, float pitch, float len)
+static int aim_ray(const units *us, world *w, int i, float heading, float pitch, float len, int *structure, float *hit)
 {
     const unit *u = &us->u[i];
-    float e[3], hr = heading * PI_F / 180, pr = pitch * PI_F / 180;
-    unit_eye(u, e);
-    float f[3] = {e[0] + sinf(hr) * cosf(pr) * len, e[1] + sinf(pr) * len, e[2] + cosf(hr) * cosf(pr) * len};
-    float tu = 2, to = 2, tg = 2;
+    float e[3], f[3];
+    units_eye(u, e);
+    aim_endpoint(e, heading, pitch, len, f);
+    float tu = 2, to = 2, tg = 2, ts = 2;
     int zone, v = units_hit(us, w, i, e, f, &tu, &zone);
     if (v < 0) tu = 2;
     if (world_ray(w, e, f, &to) < 0) to = 2;
+    int st = us->scene_structures ? structures_hit(us->scene_structures, w, e, f, &ts) : -1;
+    if (structure) *structure = -1;
+    if (hit) *hit = -1;
     int n = (int)(len / 500.0f);
     for (int k = 1; k < n; k++) {
         float t = (float)k / (float)n;
@@ -503,15 +778,22 @@ static int aim_ray(const units *us, world *w, int i, float heading, float pitch,
         float g = world_ground_height(w, e[0] + (f[0] - e[0]) * t, e[2] + (f[2] - e[2]) * t, &found);
         if (found && g > e[1] + (f[1] - e[1]) * t) { tg = t; break; }
     }
-    if (v >= 0 && tu <= to && tu <= tg) return v;
-    return to < 2 || tg < 2 ? -2 : -1;
+    if (v >= 0 && tu <= to && tu <= tg && tu <= ts) {
+        if (hit) *hit = tu * len;
+        return v;
+    }
+    if (st >= 0 && ts <= to && ts <= tg) {
+        if (structure) *structure = st;
+        if (hit) *hit = ts * len;
+    }
+    return to < 2 || tg < 2 || st >= 0 ? -2 : -1;
 }
 
 /* the bearing (degrees, the heading convention) and the pitch from a's eye to point p */
 static void bearing_to(const unit *a, const float p[3], float *hd, float *pt, float *flat, float *dist)
 {
     float e[3];
-    unit_eye(a, e);
+    units_eye(a, e);
     float dx = p[0] - e[0], dy = p[1] - e[1], dz = p[2] - e[2];
     *flat = sqrtf(dx * dx + dz * dz);
     *dist = sqrtf(dx * dx + dy * dy + dz * dz);
@@ -521,14 +803,14 @@ static void bearing_to(const unit *a, const float p[3], float *hd, float *pt, fl
 
 /* 0x10004d60 (with its gate): a vehicle facing within 90 degrees of the bearing to its target and the ray along its
  * aim, out to the target's distance, striking the target first or nothing */
-static int aim_clear(const units *us, world *w, int i, int target, float pitch)
+static int aim_clear(const units *us, world *w, int i, int target)
 {
     const unit *u = &us->u[i], *t = &us->u[target];
-    float p[3] = {t->s.x, t->s.y, t->s.z}, hd, pt, fl, d;
+    float p[3] = {t->s.x, t->s.y, t->s.z}, hd, pt, fl, d, yaw, pitch;
     bearing_to(u, p, &hd, &pt, &fl, &d);
-    float a = fmodf(u->s.heading - hd + 720.0f, 360.0f);
-    if (a > 90.0f && a < 270.0f) return 0;
-    int r = aim_ray(us, w, i, u->s.heading, pitch, d);
+    units_weapon_angles(u, &yaw, &pitch);
+    if (fabsf(wrap180(yaw - hd)) > 90.0f) return 0;
+    int r = aim_ray(us, w, i, yaw, pitch, d, NULL, NULL);
     return r == target || r == -1;
 }
 
@@ -734,7 +1016,7 @@ static int ai_choose(units *us, unit *u, int t, float flat)
         /* (a gear target with its +0x560 bit 0x20 also gives 0: no code sets that bit) */
         if (t < 0 || t_air) return 0;
         if (flat <= 1000.0f && units_rand(0x13) == 3) return 0x15;
-        if (flat <= 1000.0f && u->cb.gr.jump_jets && units_rand((0x14 - 10) * 2) == 0) return 0x14;
+        if (flat <= 1000.0f && u->s.jumps > 0 && units_rand((0x14 - u->s.jumps) * 2) == 0) return 0x14;
     } else {
         if (t < 0) return 0;
         if (t_air && !self_air) return 2;
@@ -805,21 +1087,25 @@ static int ai_step(units *us, world *w, int i, int t, float *turn, float *thrott
         }
         break;
     }
-    case 4: case 20: {   /* 0x100a9434 / 0x100a9636, gears with jump jets: in to 5000 (20: within 1000, backwards for
-                          * 0x2d4 ticks), then a jump (the control's +0x1e; jumps aren't modelled: it stands) and
-                          * 0x5a8 ticks */
+    case 4: case 20: {   /* 0x100a9434 / 0x100a9636: approach to 5000 or retreat for 0x2d4 ticks, then jump. */
         if (u->ai_step == 1) {
             float lim = u->ai_state == 4 ? 5000.0f : 1000.0f;
-            if (!u->cb.gr.jump_jets || (u->ai_state == 4 ? flat < lim : flat > lim)) return 1;   /* +0x514 < 1 */
+            if (u->s.jumps <= 0 || (u->ai_state == 4 ? flat < lim : flat > lim)) return 1;
             u->ai_step = 2;
             u->ai_t1 = now + 0x2d4;
             if (u->ai_state == 20) u->ai_reverse = 1;
         } else if (u->ai_step == 2) {
             *turn = attack_turn;
             *throttle = u->ai_reverse ? -1.0f : 1.0f;
-            if (u->ai_state == 4 ? flat <= 5000.0f : now >= u->ai_t1) { u->ai_step = 3; u->ai_t2 = now + 0x5a8; }
+            if (u->ai_state == 4 ? flat <= 5000.0f : now >= u->ai_t1) {
+                u->ai_jump = 1;
+                u->ai_step = 3;
+                u->ai_t2 = now + 0x5a8;
+            }
         } else if (u->ai_step == 3) {
             if (now >= u->ai_t2) { u->ai_reverse = 0; return 1; }
+            *turn = u->turn_ctl;
+            *throttle = u->thr_ctl;
         }
         break;
     }
@@ -917,10 +1203,7 @@ static int ai_step(units *us, world *w, int i, int t, float *turn, float *thrott
         if (sub == 1) {
             u->ai_crouch = 0;
             if (ph == 0x10) {
-                const unit *tu = &us->u[t];
-                float p3[3] = {tu->s.x, tu->s.y, tu->s.z}, hd, pt, fl, dd;
-                bearing_to(u, p3, &hd, &pt, &fl, &dd);
-                int seen = aim_clear(us, w, i, t, pt);
+                int seen = aim_clear(us, w, i, t);
                 *turn = steer(err);
                 u->ai_straffe = 0;
                 if (!seen && fabsf(err) < 10.0f) {
@@ -1055,9 +1338,12 @@ static int ai_pos(const units *us, const world *w, const unit *u, int c, float p
         if ((c & 0xff) >= m->nnav) return 0;
         p[0] = m->nav[c & 0xff].x; p[1] = m->nav[c & 0xff].y; p[2] = m->nav[c & 0xff].z;
         return 1;
-    case 0x400:
-        p[0] = us->spos[c & 63][0]; p[1] = us->spos[c & 63][1]; p[2] = us->spos[c & 63][2];
-        return 1;
+    case 0x400: {
+        int i = c & 0xff;
+        const structures *st = us->scene_structures;
+        float sn, cs;
+        return st && i < st->n && world_object_pose(w, st->s[i].inst, &p[0], &p[1], &p[2], &sn, &cs) == 0;
+    }
     }
     return 0;
 }
@@ -1072,21 +1358,32 @@ static float ai_radius(const world *w, const unit *u, int c)
     return r < 100.0f ? 100.0f : r;
 }
 
+static int ai_seen_index(int code)
+{
+    int kind = code & 0xf00, index = code & 0xff;
+    return kind == 0x200 ? 256 + index : kind == 0x400 ? 512 + index : index;
+}
+
 static int ai_seen(const units *us, int g, int c)
 {
-    int k = (c & 0xf00) == 0x200 ? 256 + (c & 0xff) : (c & 0xf00) == 0x400 ? 448 + (c & 63) : c & 0xff;
+    int k = ai_seen_index(c);
     return (us->gseen[g & 15][k >> 3] >> (k & 7)) & 1;
 }
 
 static void ai_mark(units *us, int g, int c)
 {
-    int k = (c & 0xf00) == 0x200 ? 256 + (c & 0xff) : (c & 0xf00) == 0x400 ? 448 + (c & 63) : c & 0xff;
+    int k = ai_seen_index(c);
     us->gseen[g & 15][k >> 3] |= (unsigned char)(1 << (k & 7));
 }
 
 /* 0x1000e495: a target done for an objective type: 1 / 2 / 4 / 0x1000 a vehicle or structure destroyed (a nav
  * never), 8 / 0x100 one the group has reached (0x100b05db's 0x20 and group bit); special codes always */
-static unsigned char ai_sdone[64];
+static int ai_structure_done(const units *us, int i)
+{
+    const structures *st = us->scene_structures;
+    return !st || i >= st->n || st->s[i].dead;
+}
+
 static int ai_done(const units *us, int g, int c, unsigned type)
 {
     if (c & 0xf000) return 1;
@@ -1094,7 +1391,7 @@ static int ai_done(const units *us, int g, int c, unsigned type)
     if ((c & 0xf00) == 0x200 && i < 0) return 1;
     if (type == 1 || type == 2 || type == 4 || type == 0x1000) {
         if ((c & 0xf00) == 0x200) return us->u[i].cb.dead;
-        if ((c & 0xf00) == 0x400) return ai_sdone[c & 63];
+        if ((c & 0xf00) == 0x400) return ai_structure_done(us, c & 0xff);
         return 0;
     }
     if (type == 8 || type == 0x100) return ai_seen(us, g, c);
@@ -1115,8 +1412,25 @@ static int ai_sight(units *us, const world *w, int i, int c, float *d)
     float dx = p[0] - u->s.x, dy = p[1] - u->s.y, dz = p[2] - u->s.z;
     *d = sqrtf(dx * dx + dy * dy + dz * dz);
     if (t >= 0 && *d < us->u[t].gm.stand + 20000.0f) ai_mark(us, ai_group(us, u), c);
-    if ((c & 0xf00) == 0x400 && *d < 10000.0f + 20000.0f) ai_mark(us, ai_group(us, u), c);
+    if ((c & 0xf00) == 0x400) {
+        const int id = us->scene_structures->s[c & 0xff].inst;   /* ai_pos found the standing structure */
+        if (*d < (float)(int)world_object_radius(w, id, NULL) + 20000.0f) ai_mark(us, ai_group(us, u), c);
+    }
     return 1;
+}
+
+void units_track_contact(units *us, const world *w, int observer, int kind, int index)
+{
+    if (observer < 0 || observer >= us->n || index < 0 || index > 0xff) return;
+    if (kind != OBJT_VEHICLE && kind != OBJT_STRUCTURE) return;
+    float distance;
+    ai_sight(us, w, observer, (kind << 8) | index, &distance);
+}
+
+int units_contact_seen(const units *us, int group, int kind, int index)
+{
+    if (kind != OBJT_VEHICLE && kind != OBJT_STRUCTURE) return 0;
+    return index >= 0 && index <= 0xff && ai_seen(us, group, (kind << 8) | index);
 }
 
 /* 0x1000e1a8: the codes a code stands for, one at a time (prev -1 to start; -1 at the end) */
@@ -1494,7 +1808,6 @@ static unsigned ai_flags_of(const units_goal *gl)
 /* 0x1000f7d8: the group's objective changed: each member the sim drives takes the objective's rule set in slot 2;
  * then a wait (0x400) puts it in mode 10, 0x800 / 0x10 in 11, others in formation (5) on the leader (the leader
  * itself 0) - for a group the player leads only the first time (0x1012d4f8) */
-static int ai_pled_done[16];
 static void ai_objective(units *us, const world *w, const units_goal *gl, int g)
 {
     int mem[UNITS_MAX], n = ai_members(us, g, mem), L = units_leader(us, g);
@@ -1506,13 +1819,13 @@ static void ai_objective(units *us, const world *w, const units_goal *gl, int g)
         unit *v = &us->u[mem[k]];
         if (v->player) continue;
         ai_slot(us, v, 2, bit + 1, L);
-        if (us->u[L].player && ai_pled_done[g]) { ai_rules_build(v); continue; }
+        if (us->u[L].player && us->player_defensive_order[g]) { ai_rules_build(v); continue; }
         if (mem[k] == L && mode == 5) ai_set_mode_q(us, w, gl, mem[k], 0, 0);
         else ai_set_mode_q(us, w, gl, mem[k], mode, mode == 5 ? 0x200 | L : 0);
         v->f1aa = (v->f1aa & ~3u) | ai_flags_of(gl);
         v->wp_r = 0;
     }
-    if (us->u[L].player && type != 0x10) ai_pled_done[g] = 1;
+    if (us->u[L].player && type != 0x10) us->player_defensive_order[g] = 1;
 }
 
 /* 0x1000ff96: the leader asked to engage a target: on a defend objective (4) every member not in mode 2 / 3, armed,
@@ -1553,15 +1866,11 @@ static int ai_tgt_code(units *us, const units_goal *gl, int g, int k)
     int kind = gl->tgt[k].kind, idx = gl->tgt[k].idx;
     if (kind == 1) { if (gl->tgt[k].done) ai_mark(us, g, 0x100 | (idx & 0xff)); return 0x100 | (idx & 0xff); }
     if (kind == 2) return idx >= 0 && idx < us->n ? 0x200 | idx : 0x1000;
-    if (kind == 4) {
-        us->spos[idx & 63][0] = gl->tgt[k].x; us->spos[idx & 63][1] = gl->tgt[k].y; us->spos[idx & 63][2] = gl->tgt[k].z;
-        ai_sdone[idx & 63] = (unsigned char)gl->tgt[k].done;
-        return 0x400 | (idx & 63);
-    }
+    if (kind == 4 && idx >= 0 && idx <= 0xff) return 0x400 | idx;
     return 0x1000;
 }
 
-/* 0x10010412, each tick for each group: the leader's pending request first (0x1000ff32: 0 the objective again, 7
+/* 0x10010412, each frame for each group: the leader's pending request first (0x1000ff32: 0 the objective again, 7
  * engage its code); then, for a group the sim leads with a current objective that isn't a wait (0xe10), its first
  * target not done that still takes vehicles (count +0x79, 0 all; the ones on it counted by mode: 4 in 7, 1 / 2 /
  * 0x4000 in 2 / 3, 8 in 2, 0x20 / 0x100 / 0x200 / 0x400 in 8, 0x2000 in 4, 0x1000 any) goes to the first member in
@@ -1738,6 +2047,169 @@ static float ray_sphere(const float p0[3], const float p1[3], const float c[3], 
     return t >= len ? 3.4e38f : t;
 }
 
+static float motion_dot(const float a[3], const float b[3])
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/* The radius in 0x100571d7 is the gear's +0x53c. Let an initially overlapping vehicle move away from its neighbor. */
+static int motion_vehicle(const units_motion *motion, const float start[3], const float dir[3], float radius,
+                          float *travel, float normal[3])
+{
+    int hit = -1;
+    for (int i = 0; i < motion->vehicles->n; i++) {
+        const unit *other = &motion->vehicles->u[i];
+        if (i == motion->mover || !other->placed || other->cb.dead || (other->vflags & 0x4000) || other->gm.stand <= 0)
+            continue;
+        const float centre[3] = {other->s.x, other->s.y, other->s.z};
+        if (sim_sweep_sphere(start, dir, centre, radius + other->gm.stand, travel, normal)) hit = i;
+    }
+    return hit;
+}
+
+/* 0x1005815c and 0x100589ad: one impact at a time, with the speed in the game's units per simulation frame. */
+static void motion_knock(unit *u, int band, int scenery)
+{
+    int armor = u->cb.gr.crit_type;
+    if (u->s.vclass != 1 || u->remote || u->cb.dead || u->cb.invulnerable || armor == 5) return;
+    if (u->cb.fall || (u->s.body & (ANIM_FALLF | ANIM_FALLB | ANIM_DOWN | ANIM_RISE))) return;
+    int chance = armor + (u->player ? 20 : 80);
+    if (band == 2 && scenery) chance = armor + 10;
+    if (band == 3) chance /= 2;
+    if (band == 4 || hg_rand(chance) == 0)
+        u->cb.fall |= u->s.reverse ? ANIM_FALLF : ANIM_FALLB;
+}
+
+static void motion_impact(units_motion *motion, unit *u, const sim_gear *g, const float velocity[3],
+                          const float normal[3])
+{
+    unit *other = motion->other >= 0 ? &motion->vehicles->u[motion->other] : NULL;
+    float delta[3] = {velocity[0], velocity[1], velocity[2]};
+    if (other) { delta[0] -= other->s.vx; delta[1] -= other->s.vy; delta[2] -= other->s.vz; }
+    float force = 6.0f * sqrtf(motion_dot(delta, delta));
+    if (force <= 1.0f / 3.0f) return;
+    /* 0x10058796/0x10058f0d: a mixed vehicle contact kills the infantry.
+     * The owning peer applies damage and the usual death animation. */
+    if (other && (u->gm.vclass == 9) != (other->gm.vclass == 9)) {
+        unit *infantry = u->gm.vclass == 9 ? u : other;
+        if (!infantry->remote && !infantry->cb.invulnerable) combat_destroy_zone(&infantry->cb, 2);
+    }
+    int band = force < 31 ? 0 : force < 51 ? 1 : force < 71 ? 2 : force < 101 ? 3 : 4;
+    static const int power[] = {10, 20, 30, 60, 75}, chip[] = {0, 5, 10, 15, 20};
+    static const float mult[] = {0.5f, 0.6f, 0.7f, 0.7f, 0.7f};
+    if (band > 0) {
+        motion_knock(u, band, other == NULL);
+        if (other) motion_knock(other, band, 0);
+    }
+    if (normal[1] > 0.7071f) {
+        combat_damage_raw(&u->cb, power[band], mult[band] / 2, chip[band], 1, 5);
+        combat_damage_raw(&u->cb, power[band], mult[band] / 2, chip[band], 1, 6);
+    } else {
+        float heading = g->heading * PI_F / 180;
+        float front = normal[0] * sinf(heading) + normal[2] * cosf(heading);
+        float right = normal[2] * sinf(heading) - normal[0] * cosf(heading);
+        int zone = normal[1] < -0.866f ? 1 : fabsf(front) >= fabsf(right) ? 2 : right > 0 ? 3 : 4;
+        if (g->vclass != 1 && g->vclass != 9 && u->cb.strike_zone) zone = u->cb.strike_zone;
+        combat_damage_raw(&u->cb, power[band], mult[band], chip[band], 1, zone);
+    }
+}
+
+void units_resolve_motion(void *ctx, sim_gear *g, float move[3], float velocity[3])
+{
+    units_motion *motion = ctx;
+    unit *mover = &motion->vehicles->u[motion->mover];
+    int previous = mover->motion_contact;
+    mover->motion_contact = 0;
+    motion->object = motion->other = -1;
+    motion->speed = 0;
+    /* The unlanded aircraft follow their flight path (0x10056d4d). */
+    if ((g->vclass == 5 || g->vclass == 8) && !g->on_ground) return;
+    if (g->on_ground && move[0] == 0 && move[2] == 0 && move[1] <= 0) return;
+    float len = sqrtf(motion_dot(move, move));
+    if (len < 1e-5f) return;
+    float start[3] = {g->x, g->y, g->z};
+    float dir[3] = {move[0] / len, move[1] / len, move[2] / len};
+    float radius = mover->gm.stand;
+    if (radius <= 0) return;
+    float travel = len, normal[3];
+    motion->other = motion_vehicle(motion, start, dir, radius, &travel, normal);
+    const structures *st = motion->vehicles->scene_structures;
+    if (motion->other < 0 && st) {
+        int mine = structures_mine_contact(st, start, dir, radius, &travel, normal);
+        if (mine >= 0) {
+            /* Kind 6 contact (0x10057e1e). 0x100589ad chips both legs and detonates the mine if damage is on. */
+            float n = sqrtf(motion_dot(normal, normal));
+            float speed = sqrtf(motion_dot(velocity, velocity));
+            float scale = n > 0 ? speed / (speed > 32 ? -8.0f * n : 8.0f * n) : 0;
+            for (int k = 0; k < 3; k++) { move[k] = 0; velocity[k] = normal[k] * scale; }
+            if (motion->vehicles->impact_damage && motion->vehicles->mine_trigger) {
+                combat_damage_raw(&mover->cb, 2, 20, 2, 0, 5);
+                combat_damage_raw(&mover->cb, 2, 20, 2, 0, 6);
+                motion->vehicles->mine_trigger(motion->vehicles->mine_ctx, mine, motion->mover);
+            }
+            return;
+        }
+    }
+    if (motion->scene) {
+        /* 0x10056c90 extends the movement ray by the contact radius before 0x10022f92 tests the scene. */
+        float end[3];
+        for (int a = 0; a < 3; a++) end[a] = start[a] + dir[a] * (travel + radius);
+        float t, face[3];
+        int object = world_motion_ray(motion->scene, start, end, &t, face);
+        if (object >= 0) {
+            motion->other = -1;
+            motion->object = object;
+            travel = fmaxf(0, t * (travel + radius) - radius);
+            memcpy(normal, face, sizeof normal);
+        }
+    }
+    if (motion->other < 0 && motion->object < 0) return;
+    mover->motion_contact = motion->other >= 0 ? motion->other + 1 : -motion->object - 1;
+    motion->speed = sqrtf(motion_dot(velocity, velocity));
+    float normal2 = motion_dot(normal, normal);
+    if (normal2 < 1e-8f) {
+        for (int a = 0; a < 3; a++) { move[a] = dir[a] * travel; velocity[a] = 0; }
+        return;
+    }
+    float into = motion_dot(dir, normal);
+    float inward_speed = motion_dot(velocity, normal);
+    if (motion->vehicles->impact_damage && previous != mover->motion_contact && !mover->cb.dead) {
+        float scale = (into > 0 ? -1.0f : 1.0f) / sqrtf(normal2);
+        float outward[3];
+        for (int a = 0; a < 3; a++) outward[a] = normal[a] * scale;
+        motion_impact(motion, mover, g, velocity, outward);
+    }
+    if (motion->object >= 0) {
+        /* 0x10057060: reflect the movement direction and carry away a quarter of its speed and remaining travel. */
+        float reflect = 2.0f * into / normal2;
+        for (int a = 0; a < 3; a++) {
+            float rebound = (dir[a] - normal[a] * reflect) * 0.25f;
+            velocity[a] = rebound * motion->speed;
+            move[a] = dir[a] * travel + rebound * (len - travel);
+        }
+        return;
+    }
+    if (into * inward_speed > 0)
+        for (int a = 0; a < 3; a++) velocity[a] -= normal[a] * (inward_speed / normal2);
+    float slide[3];
+    for (int a = 0; a < 3; a++) slide[a] = (dir[a] - normal[a] * (into / normal2)) * (len - travel);
+    float slide_len = sqrtf(motion_dot(slide, slide));
+    if (motion->scene && slide_len > 1e-4f) {
+        /* A second face can stop the slide at an inside corner. */
+        float at[3], end[3];
+        for (int a = 0; a < 3; a++) {
+            at[a] = start[a] + dir[a] * travel;
+            end[a] = at[a] + slide[a] * (1.0f + radius / slide_len);
+        }
+        float t;
+        if (world_motion_ray(motion->scene, at, end, &t, NULL) >= 0) {
+            float allowed = fmaxf(0, t * (slide_len + radius) - radius) / slide_len;
+            for (int a = 0; a < 3; a++) slide[a] *= allowed;
+        }
+    }
+    for (int a = 0; a < 3; a++) move[a] = dir[a] * travel + slide[a];
+}
+
 /* 0x1000a14f: a vehicle's reach (+0x242): its standing height x 1.5 (class 3), 2 (5, 8), 1.2 (10), else 3 */
 static float unit_reach(const unit *v)
 {
@@ -1883,6 +2355,17 @@ static int ai_probe(units *us, world *w, int i, float want, float *turn, float *
     int skating = cls == 1 && u->s.skating;
     u->av_next = us->ticks + (cls == 10 ? 0x14 : skating ? 10 : u->av_obj ? 10 : 0x5a);
     return on;
+}
+
+void units_autopilot(units *us, world *w, int player, const sim_gear *gear, const mission_nav *nav,
+                     float *throttle, float *turn)
+{
+    unit *u = &us->u[player];
+    u->s = *gear;
+    u->thr_ctl = *throttle;
+    float heading = atan2f(nav->x - gear->x, nav->z - gear->z) * 180.0f / PI_F;
+    if (!ai_probe(us, w, player, heading, turn, throttle))
+        *turn = steer(wrap180(heading - gear->heading));
 }
 
 /* ==== The walk to cover (traced: 0x1000d9de's mode 0xf start -> 0x100ab7f6, 0x100279a3, 0x100ab6cd, 0x1002715e,
@@ -2040,7 +2523,9 @@ static int ai_threat(units *us, world *w, int i)
         float dx = pu->s.x - u->s.x, dy = pu->s.y - u->s.y, dz = pu->s.z - u->s.z;
         if (dx * dx + dy * dy + dz * dz <= 15000.0f * 15000.0f) {
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
-            int r = aim_ray(us, w, p, sim_gear_view_yaw(&pu->s), pu->aim_pitch, d + 1000.0f);
+            float yaw, pitch;
+            units_weapon_angles(pu, &yaw, &pitch);
+            int r = aim_ray(us, w, p, yaw, pitch, d + 1000.0f, NULL, NULL);
             if (r == i || (r == -1 && pu->target == i)) return 1;
         }
     }
@@ -2049,9 +2534,7 @@ static int ai_threat(units *us, world *w, int i)
         if (k == i || a->player || a->cb.dead || !a->placed || a->side == u->side || a->target != i) continue;
         float dx = a->s.x - u->s.x, dy = a->s.y - u->s.y, dz = a->s.z - u->s.z;
         if (dx * dx + dy * dy + dz * dz > 15000.0f * 15000.0f) continue;
-        float p3[3] = {u->s.x, u->s.y, u->s.z}, hd, pt, fl, dd;
-        bearing_to(a, p3, &hd, &pt, &fl, &dd);
-        if (aim_clear(us, w, k, i, pt)) return 1;
+        if (aim_clear(us, w, k, i)) return 1;
     }
     return 0;
 }
@@ -2088,10 +2571,14 @@ static void ai_altitude(units *us, world *w, unit *u)
     else if (md == 0xc || md == 10 || md == 11) u->alt = u->alt_land;
     else u->alt = 4000.0f;
     float gh = ai_ground_y(w, u->s.x, u->s.z, NULL);
-    if (!u->alt_init) { u->alt_init = 1; u->alt_gprev = gh; u->alt_cur = u->s.y; }
+    if (!u->alt_init) {
+        u->alt_init = 1;
+        u->alt_gprev = gh;
+        u->alt_cur = gh + u->alt;
+    }
     float d = gh - u->alt_gprev;
     if (d + 1000.0f < 0) u->alt_off -= d;
-    else if (d - 1000.0f > 1e-7f && gh < (u->s.y - u->alt_land) - 200.0f) u->alt_off -= d;
+    else if (d - 1000.0f > 1e-7f && gh < u->s.y - 4200.0f) u->alt_off -= d;
     u->alt_gprev = gh;
     float tgt = gh + u->alt + u->alt_off, dd = tgt - u->alt_cur, T = 0.6f * 181.0f;
     if (fabsf(dd) < 1e-7f) u->alt_cur = tgt;
@@ -2102,6 +2589,8 @@ static void ai_altitude(units *us, world *w, unit *u)
     }
     u->s.y = u->alt_cur;
     u->s.vy = 0;
+    u->s.ground_clearance = fmaxf(0, u->s.y - gh - u->alt_land);
+    u->s.on_ground = u->s.ground_clearance < 60.0f;
     (void)us;
 }
 
@@ -2152,251 +2641,272 @@ static float ai_twist(const unit *u, float err, int k)
     return tw;
 }
 
+static float weapon_band_center(const combatant *c)
+{
+    int type = c->sel < c->gr.nweapons ? c->gr.weapon[c->sel].type : -1;
+    return type >= 0 && type < GEAR_WEAPON_TYPES
+        ? (gear_weapon_stat[type].min_range + gear_weapon_stat[type].max_range) * 0.5f : 5000.0f;
+}
+
 void units_frame(units *us)
 {
     us->frame_pending = 1;
+}
+
+/* Choose AI inputs once per frame. Movement and weapon intervals consume them on the simulation ticks. */
+static void ai_controls(units *us, world *w, const units_goal goal[16], int i)
+{
+    unit *u = &us->u[i];
+    combatant *c = &u->cb;
+    /* gears: the design's speed points x 47.1744 (0x1004e6a0, +0x4d4); version 1 vehicles: v1_top_speed */
+    if (u->s.top_speed <= 0 && c->gr.speed_points > 0) u->s.top_speed = (float)c->gr.speed_points * 47.1744f;
+    int sk = u->skill >= 0 && u->skill < 9 ? u->skill : 5;
+    int g = ai_group(us, u);
+    const units_goal *gl = goal ? &goal[g] : NULL;
+    /* 0x1000a811 (each simulation frame): out of mode 0xc, the leader looks after its group
+     * (0x10010412), then the rules (0x1000a988), else the mode's function (0x10107d90) */
+    int ruled = 0;
+    if (u->mode != 0xc) {
+        if (u->order_n != u->order_done_n || u->order != u->order_last || u->order_target != u->order_last_tgt ||
+            u->order_x != u->order_last_x) {
+            u->order_done_n = u->order_n; u->order_last = u->order; u->order_last_tgt = u->order_target;
+            u->order_last_x = u->order_x;
+            if (u->order != UNIT_ORDER_NONE) ai_order(us, w, gl, i);
+        }
+        if (units_leader(us, g) == i) ai_group_tick(us, w, gl, g);
+        ruled = ai_rules(us, w, gl, i);
+    }
+    /* a vehicle stands still until its engine runs (0x10060491 zeroes the speeds below state 2) */
+    if (us->ticks < u->start_at) return;
+    /* the target: mode 2 / 3's vehicle */
+    u->target = (u->mode == 2 || u->mode == 3) && c->gr.nweapons ? ai_unit_of(us, u->mtgt) : -1;
+    if (u->target >= 0 && us->u[u->target].cb.dead) u->target = -1;
+    if (u->mode != 3 && u->ai_state >= 0) {
+        ai_leave(us, u); u->ai_prev = u->ai_next = -1; u->ai_crouch = u->ai_straffe = 0;
+        u->s.ai_tilt = 0;   /* 0x1000d70f: mode 3's end zeroes the control's +0 and +0xc */
+    }
+    /* A rule set a mode. Its handler takes over on the next frame and the controls hold until then. */
+    if (ruled) return;
+    float tx = 0, ty = 0, tz = 0;
+    if (u->target >= 0) { tx = us->u[u->target].s.x; ty = us->u[u->target].s.y; tz = us->u[u->target].s.z; }
+    int mode2 = u->mode == 2;
+    float turn = 0, throttle = 0;
+    int trig = 0;
+    if (u->target >= 0) {
+        const unit *t = &us->u[u->target];
+        float p[3] = {tx, ty, tz}, hd, pt, flat, dist;
+        bearing_to(u, p, &hd, &pt, &flat, &dist);
+        /* the attack state (0x100a7e40): turn toward it (0x1000d679), the throttle toward the middle of the
+         * selected weapon's band ((+0x4c + +0x50) x 0.5, 5000 without one: 0x100a7d9b) */
+        float err = wrap180(hd - u->s.heading);
+        int roll = 0;   /* the fire controller's decision roll this frame (its aim flag for the twist) */
+        turn = steer(err);
+        int st = c->sel < c->gr.nweapons ? c->gr.weapon[c->sel].type : -1;
+        throttle = approach(u, flat, weapon_band_center(c));
+        /* 0x100a7e40: the obstacle probe first (0x100aa2ac), its steering in place of the attack's */
+        ai_probe(us, w, i, hd, &turn, &throttle);
+        /* the aim point: the target, or for the leading controller where it will be when the shot arrives
+         * (0x100066ea: n = (int)(distance / (shot speed - its speed toward us)), within the shot's life) */
+        float ap[3] = {tx, ty, tz};
+        if (skill_row[sk].lead && st >= 0 && st < GEAR_WEAPON_TYPES) {
+            float vx = t->s.vx, vz = t->s.vz, v = sqrtf(vx * vx + vz * vz);
+            float rx = tx - u->s.x, rz = tz - u->s.z;
+            if (rx * vx + rz * vz < 0) v = -v;
+            float spd = gear_weapon_stat[st].speed, den = spd - v;
+            float n = fabsf(den) < 1e-7f ? 2.0f : dist / den;
+            if (fabsf(n) >= 1e-7f && n <= (float)gear_weapon_stat[st].life && n > 1.0f) {
+                int ni = (int)n;
+                ap[0] = tx + vx * (float)ni; ap[2] = tz + vz * (float)ni;
+            }
+        }
+        float ahd, apt, afl, ad;
+        bearing_to(u, ap, &ahd, &apt, &afl, &ad);
+        /* the fire controller (0x10005a87, or 0x10005570 for skill rows with +0x18): a decision when its time
+         * comes (+0x1ba): k = rand(+0x1b2) (0x10089e69), the next k x 11 ticks on; it fires on k = 0 with a weapon ready
+         * and in range, the heading error (halved for gears and infantry) within the window (0x1000536e's; 1
+         * degree for 0x10005570, on the leading aim) and the aim ray finding the target (0x10004d60) */
+        if (us->ticks >= u->next_decide) {
+            int k = units_rand(u->react > 0 ? u->react : 2);
+            roll = k;
+            u->next_decide = us->ticks + k * 11;
+            /* the weapon (0x100073b7, then 0x100060a7 or, with +0x1be, 0x10006473; else 0x10005ef1) */
+            int tinf = t->gm.vclass_raw == 9, pick;
+            if (ai_rechoose(c, tinf, dist)) {
+                int blocked = !aim_clear(us, w, i, u->target);
+                if (!skill_row[sk].flag) c->fire_all = 0;
+                pick = skill_row[sk].flag ? ai_pick_all(c, dist, (int)((float)skill_row[sk].heat / 100.0f * 65.0f))
+                     : ai_pick(c, tinf, t->gm.vclass_raw == 5 || t->gm.vclass_raw == 8, 0, blocked, dist);
+                if (!pick) pick = ai_ready(c, dist);
+            } else pick = ai_ready(c, dist);
+            st = c->sel < c->gr.nweapons ? c->gr.weapon[c->sel].type : -1;
+            float yaw, pitch;
+            units_weapon_angles(u, &yaw, &pitch);
+            float e2 = wrap180(ahd - yaw);
+            if (u->gm.vclass_raw == 1 || u->gm.vclass_raw == 9) e2 /= 2.0f;
+            float wnd = skill_row[sk].lead ? 1.0f : fire_window(u, t, dist, c->sel < c->gr.nweapons ? c->sel : 0);
+            if (k == 0 && pick && fabsf(e2) < wnd && fabsf(apt - pitch) < 10.0f && aim_clear(us, w, i, u->target)) {
+                trig = !c->trigger_was;   /* single-shot weapons need a fresh pull */
+                if (t->player) us->fire_at_player++;
+                /* the lock (0x10006672), firing a guided weapon: rand(100) below the row's +0x10, or aircraft
+                 * (classes 5 / 8) always */
+                if (st >= 0 && st < GEAR_WEAPON_TYPES && (gear_weapon_stat[st].sflags & 1))
+                    c->lock = (units_rand(100) < skill_row[sk].lock || u->gm.vclass_raw == 5 || u->gm.vclass_raw == 8)
+                        ? u->target : -1;
+            }
+        }
+        /* the torso aimed at the aim point (0x10005570 / 0x10005a87 -> 0x1000d61d) */
+        u->pan_ctl = ai_twist(u, wrap180(ahd - u->s.heading), roll);
+        u->s.ai_tilt = ai_tilt(apt, roll);
+        /* a gear that didn't fire and whose aim ray is blocked closes to min(range, 4500) + 50 (0x100a7e40) */
+        if (!trig && u->gm.vclass_raw == 1 && !aim_clear(us, w, i, u->target)) {
+            float rg = skill_row[sk].range ? (float)skill_row[sk].range : 15000.0f;
+            throttle = approach(u, flat, (rg >= 4500.0f ? 4500.0f : rg) + 50.0f);
+        }
+        /* the combat AI's state (0x100a58c0): chosen when none (0x100a6956), started (0x100a6a5e), run, and
+         * ended (0x100a7203 -> 0x100a7171: the last state kept, none current) */
+        if (mode2) {
+            /* the attack order (mode 2, 0x1000cb8f): closing to 100 */
+            throttle = approach(u, flat, 100.0f);
+        } else if (u->ai_state < 0) {
+            u->ai_state = ai_choose(us, u, u->target, flat);
+            ai_enter(us, u, u->target);
+        }
+        float at = turn, ath = throttle;
+        if (!mode2 && ai_step(us, w, i, u->target, &turn, &throttle, at, ath, err, flat)) ai_leave(us, u);
+    } else {
+        /* the mode's function (0x1000cb29 / 0x1000cb8f / 0x1000cf4d) without a vehicle to fight: modes 0 and 0xc
+         * stand (+8 = 0; aircraft hold 4000, ai_altitude); 4 drives away from its
+         * target (+0xe4 + 180) at half the control (1/128) for a gear, full for others; 2 (on a nav or a
+         * structure), 5 to 8, 0xd and 0xe toward the point (0x1000d1ca), by 0x1000d2bd within its radius and
+         * 0x1000d679 (5: the formation slot, 0x1000ebfc, after); 10 and 11 are powered down (+0x4f0 | 3, not
+         * running: still); 0xf walks to its cover point (below) */
+        float p[3];
+        int md = u->mode, pc = md == 2 || md == 3 || md == 4 ? u->mtgt : u->marg;
+        int structure = (md == 2 || md == 3) && (pc & 0xf00) == 0x400 && !ai_structure_done(us, pc & 0xff);
+        if (md == 5) ai_form_point(us, w, i), pc = u->marg;
+        if (md == 0xf) {   /* 0x100abd9d: the walk to the cover point */
+            int t = ai_unit_of(us, u->mtgt), k = u->cover;
+            if (k < 0 || k >= us->ncov || (us->cov_taken[k] && us->cov_by[k] != i)) {
+                ai_set_mode(us, w, gl, i, 5, 0x2201, 0);
+            } else {
+                float tp[3] = {t >= 0 ? us->u[t].s.x : u->s.x, t >= 0 ? us->u[t].s.y : u->s.y,
+                               t >= 0 ? us->u[t].s.z : u->s.z}, sp[3];
+                if (t >= 0 && cover_spot(us, w, k, tp, u->gm.stand, sp)) ai_wp(u, sp[0], sp[1], sp[2]);
+                if (u->wp_r > 0) {
+                    float dx = u->wp_x - u->s.x, dz = u->wp_z - u->s.z, d = sqrtf(dx * dx + dz * dz);
+                    float hd = atan2f(dx, dz) * 180.0f / PI_F;
+                    if (!ai_probe(us, w, i, hd, &turn, &throttle)) {
+                        turn = steer(wrap180(hd - u->s.heading));
+                        u->turn_ctl = turn;
+                        throttle = approach(u, d, 1000.0f);
+                    }
+                    if (d <= 1000.0f) throttle = 0;
+                }
+            }
+        }
+        if ((structure || md == 2 || md == 4 || (md >= 5 && md <= 8) || md == 0xd || md == 0xe) &&
+            ai_pos(us, w, u, pc, p)) {
+            float dx = p[0] - u->s.x, dz = p[2] - u->s.z, d = sqrtf(dx * dx + dz * dz);
+            float hd = atan2f(dx, dz) * 180.0f / PI_F;
+            /* the weave (modes 5 .. 8, 0x10010aa3), then the obstacle probe (0x100aa2ac) before the mode's own
+             * steering; mode 4: a gear skates away, others probe first */
+            if (md >= 5 && md <= 8) ai_weave(us, u);
+            if (md == 4) {
+                if (u->gm.vclass_raw == 1 || !ai_probe(us, w, i, wrap180(hd + 180.0f), &turn, &throttle)) {
+                    turn = steer(wrap180(hd + 180.0f - u->s.heading));
+                    throttle = u->gm.vclass_raw == 1 ? 0.5f : 1.0f;
+                }
+            } else if (!ai_probe(us, w, i, hd, &turn, &throttle)) {
+                turn = steer(wrap180(hd - u->s.heading));
+                u->turn_ctl = turn;
+                throttle = approach(u, d, md == 3 ? weapon_band_center(c) : ai_radius(w, u, pc));
+            }
+            /* On structures, both the approach (0x1000cb8f) and attack state (0x100a7e40) call 0x10005300. */
+            if (structure && c->gr.nweapons) {
+                int sk2 = pc & 0xff;
+                c->lock = -1;
+                float ahd, apt, afl, ad;
+                bearing_to(u, p, &ahd, &apt, &afl, &ad);
+                int roll2 = 0;
+                if (us->ticks >= u->next_decide) {
+                    int k = units_rand(u->react > 0 ? u->react : 2);
+                    roll2 = k;
+                    u->next_decide = us->ticks + k * 11;
+                    int pick = ai_rechoose(c, 0, ad) ? ai_pick(c, 0, 0, 1, 0, ad) : ai_ready(c, ad);
+                    if (!pick) pick = ai_ready(c, ad);
+                    float yaw, pitch;
+                    units_weapon_angles(u, &yaw, &pitch);
+                    float e2 = wrap180(ahd - yaw);
+                    if (u->gm.vclass_raw == 1 || u->gm.vclass_raw == 9) e2 /= 2.0f;
+                    if (k == 0 && pick && fabsf(e2) < 10.0f && fabsf(apt - pitch) < 10.0f) {
+                        int hit;
+                        int contact = aim_ray(us, w, i, yaw, pitch, ad, &hit, NULL);
+                        if (hit == sk2 || contact == -1) trig = !c->trigger_was;
+                    }
+                }
+                u->pan_ctl = ai_twist(u, wrap180(ahd - u->s.heading), roll2);
+                u->s.ai_tilt = ai_tilt(apt, roll2);
+            }
+        }
+    }
+    u->turn_ctl = turn;
+    u->thr_ctl = throttle;
+    u->ai_trigger = trig;
 }
 
 void units_ai_tick(units *us, world *w, const units_goal goal[16], combat_shots *s)
 {
     us->ticks++;
     us->cs = s;
-    cover_load(us, w);   /* the cover points (0x100275db, at load) */
     us->frame = us->frame_pending;
     us->frame_pending = 0;
-    check_leaders(us);
-    /* the vehicles' start (0x1000a223, at load) and each group's objective when it changes (0x1006932f ->
-     * 0x1000f7c5 -> 0x1000f7d8; the start's, 0x1000a100) */
-    for (int i = 0; i < us->n; i++)
-        if (!us->u[i].player && !us->u[i].ai_init && us->u[i].placed) ai_start(us, w, i);
-    for (int g = 0; g < 16; g++) {
-        int ob = goal ? goal[g].obj : -1;
-        if (ob != us->gobj[g]) { us->gobj[g] = ob; ai_objective(us, w, goal ? &goal[g] : NULL, g); }
+    if (us->frame) {
+        cover_load(us, w);   /* the cover points (0x100275db, at load) */
+        check_leaders(us);
+        /* The vehicles' initial modes and each group's objective when it changes (0x1000a223, 0x1000f7d8). */
+        for (int i = 0; i < us->n; i++) {
+            unit *u = &us->u[i];
+            if (!u->player && !u->remote && !u->ai_init && u->placed) ai_start(us, w, i);
+        }
+        for (int g = 0; g < 16; g++) {
+            const units_goal *gl = goal ? &goal[g] : NULL;
+            int ob = gl ? gl->obj : -1;
+            if (ob != us->gobj[g]) {
+                us->gobj[g] = ob;
+                ai_objective(us, w, gl, g);
+            }
+        }
     }
     for (int i = 0; i < us->n; i++) {
         unit *u = &us->u[i];
         if (u->player || u->remote || u->cb.dead || !u->placed) continue;
-        combatant *c = &u->cb;
-        /* gears: the design's speed points x 47.1744 (0x1004e6a0, +0x4d4); version 1 vehicles: v1_top_speed */
-        if (u->s.top_speed <= 0 && c->gr.speed_points > 0) u->s.top_speed = (float)c->gr.speed_points * 47.1744f;
-        int sk = u->skill >= 0 && u->skill < 9 ? u->skill : 5;
-        int g = ai_group(us, u);
-        const units_goal *gl = goal ? &goal[g] : NULL;
-        /* 0x1000a811 (each tick, the sim clock guarding it): out of mode 0xc, the leader looks after its group
-         * (0x10010412), then the rules (0x1000a988), else the mode's function (0x10107d90) */
-        int ruled = 0;
-        if (u->mode != 0xc) {
-            if (u->order_n != u->order_done_n || u->order != u->order_last || u->order_target != u->order_last_tgt ||
-                u->order_x != u->order_last_x) {
-                u->order_done_n = u->order_n; u->order_last = u->order; u->order_last_tgt = u->order_target;
-                u->order_last_x = u->order_x;
-                if (u->order != UNIT_ORDER_NONE) ai_order(us, w, gl, i);
-            }
-            if (units_leader(us, g) == i) ai_group_tick(us, w, gl, g);
-            ruled = ai_rules(us, w, gl, i);
-        }
-        /* a vehicle stands still until its engine runs (0x10060491 zeroes the speeds below state 2) */
+        if (us->frame || us->ticks == u->start_at) ai_controls(us, w, goal, i);
         if (us->ticks < u->start_at) continue;
-        /* the target: mode 2 / 3's vehicle */
-        u->target = (u->mode == 2 || u->mode == 3) && c->gr.nweapons ? ai_unit_of(us, u->mtgt) : -1;
-        if (u->target >= 0 && us->u[u->target].cb.dead) u->target = -1;
-        if (u->mode != 3 && u->ai_state >= 0) {
-            ai_leave(us, u); u->ai_prev = u->ai_next = -1; u->ai_crouch = u->ai_straffe = 0;
-            u->s.ai_tilt = 0;   /* 0x1000d70f: mode 3's end zeroes the control's +0 and +0xc */
-        }
-        float tx = 0, ty = 0, tz = 0;
-        if (u->target >= 0) { tx = us->u[u->target].s.x; ty = us->u[u->target].s.y; tz = us->u[u->target].s.z; }
-        int mode2 = u->mode == 2;
-        float turn = 0, throttle = 0;
-        int trig = 0, saim = 0;
-        float aim[3] = {0, 0, 0}, eye[3];
-        unit_eye(u, eye);
-        if (ruled) {
-            /* a rule set the mode this tick: its function runs from the next (the controls held) */
-            turn = u->turn_ctl; throttle = u->thr_ctl;
-        } else
-        if (u->target >= 0) {
-            const unit *t = &us->u[u->target];
-            float p[3] = {tx, ty, tz}, hd, pt, flat, dist;
-            bearing_to(u, p, &hd, &pt, &flat, &dist);
-            /* the attack state (0x100a7e40): turn toward it (0x1000d679), the throttle toward the middle of the
-             * selected weapon's band ((+0x4c + +0x50) x 0.5, 5000 without one: 0x100a7d9b) */
-            float err = wrap180(hd - u->s.heading);
-            int roll = 0;   /* the fire controller's decision roll this tick (its aim flag for the twist) */
-            turn = steer(err);
-            int st = c->sel < c->gr.nweapons ? c->gr.weapon[c->sel].type : -1;
-            float want = st >= 0 && st < GEAR_WEAPON_TYPES
-                ? (gear_weapon_stat[st].min_range + gear_weapon_stat[st].max_range) * 0.5f : 5000.0f;
-            throttle = approach(u, flat, want);
-            /* 0x100a7e40: the obstacle probe first (0x100aa2ac), its steering in place of the attack's */
-            ai_probe(us, w, i, hd, &turn, &throttle);
-            /* the aim point: the target, or for the leading controller where it will be when the shot arrives
-             * (0x100066ea: n = (int)(distance / (shot speed - its speed toward us)), within the shot's life) */
-            float ap[3] = {tx, ty, tz};
-            if (skill_row[sk].lead && st >= 0 && st < GEAR_WEAPON_TYPES) {
-                float vx = t->s.vx, vz = t->s.vz, v = sqrtf(vx * vx + vz * vz);
-                float rx = tx - u->s.x, rz = tz - u->s.z;
-                if (rx * vx + rz * vz < 0) v = -v;
-                float spd = gear_weapon_stat[st].speed, den = spd - v;
-                float n = fabsf(den) < 1e-7f ? 2.0f : dist / den;
-                if (fabsf(n) >= 1e-7f && n <= (float)gear_weapon_stat[st].life && n > 1.0f) {
-                    int ni = (int)n;
-                    ap[0] = tx + vx * (float)ni; ap[2] = tz + vz * (float)ni;
-                }
-            }
-            float ahd, apt, afl, ad;
-            bearing_to(u, ap, &ahd, &apt, &afl, &ad);
-            /* shots fly along the vehicle's aim (RE_NOTES "Weapons and shots"): its heading, pitched at the point */
-            /* along the torso: the heading plus its twist (the mounts ride the torso, 0x1005d75c's dum_trso turn) */
-            float hr = sim_gear_view_yaw(&u->s) * PI_F / 180, pr = apt * PI_F / 180;
-            aim[0] = eye[0] + sinf(hr) * cosf(pr) * ad;
-            aim[1] = eye[1] + sinf(pr) * ad;
-            aim[2] = eye[2] + cosf(hr) * cosf(pr) * ad;
-            /* the fire controller (0x10005a87, or 0x10005570 for skill rows with +0x18): a decision when its time
-             * comes (+0x1ba): k = rand(+0x1b2) (0x10089e69), the next k x 11 ticks on; it fires on k = 0 with a weapon ready
-             * and in range, the heading error (halved for gears and infantry) within the window (0x1000536e's; 1
-             * degree for 0x10005570, on the leading aim) and the aim ray finding the target (0x10004d60) */
-            if (us->ticks >= u->next_decide) {
-                int k = units_rand(u->react > 0 ? u->react : 2);
-                roll = k;
-                u->next_decide = us->ticks + k * 11;
-                /* the weapon (0x100073b7, then 0x100060a7 or, with +0x1be, 0x10006473; else 0x10005ef1) */
-                int tinf = t->gm.vclass_raw == 9, pick;
-                if (ai_rechoose(c, tinf, dist)) {
-                    float bh, bp, bf, bd;
-                    float tp3[3] = {tx, ty, tz};
-                    bearing_to(u, tp3, &bh, &bp, &bf, &bd);
-                    int blocked = !aim_clear(us, w, i, u->target, bp);
-                    if (!skill_row[sk].flag) c->fire_all = 0;
-                    pick = skill_row[sk].flag ? ai_pick_all(c, dist, (int)((float)skill_row[sk].heat / 100.0f * 65.0f))
-                         : ai_pick(c, tinf, t->gm.vclass_raw == 5 || t->gm.vclass_raw == 8, 0, blocked, dist);
-                    if (!pick) pick = ai_ready(c, dist);
-                } else pick = ai_ready(c, dist);
-                st = c->sel < c->gr.nweapons ? c->gr.weapon[c->sel].type : -1;
-                float e2 = wrap180(ahd - u->s.heading);
-                if (u->gm.vclass_raw == 1 || u->gm.vclass_raw == 9) e2 /= 2.0f;
-                float wnd = skill_row[sk].lead ? 1.0f : fire_window(u, t, dist, c->sel < c->gr.nweapons ? c->sel : 0);
-                if (k == 0 && pick && fabsf(e2) < wnd && aim_clear(us, w, i, u->target, apt)) {
-                    trig = !c->trigger_was;   /* single-shot weapons need a fresh pull */
-                    /* the lock (0x10006672), firing a guided weapon: rand(100) below the row's +0x10, or aircraft
-                     * (classes 5 / 8) always */
-                    if (st >= 0 && st < GEAR_WEAPON_TYPES && (gear_weapon_stat[st].sflags & 1))
-                        c->lock = (units_rand(100) < skill_row[sk].lock || u->gm.vclass_raw == 5 || u->gm.vclass_raw == 8)
-                            ? u->target : -1;
-                }
-            }
-            /* the torso aimed at the aim point (0x10005570 / 0x10005a87 -> 0x1000d61d) */
-            u->pan_ctl = ai_twist(u, wrap180(ahd - u->s.heading), roll);
-            u->s.ai_tilt = ai_tilt(apt, roll);
-            /* a gear that didn't fire and whose aim ray is blocked closes to min(range, 4500) + 50 (0x100a7e40) */
-            if (!trig && u->gm.vclass_raw == 1 && !aim_clear(us, w, i, u->target, apt)) {
-                float rg = skill_row[sk].range ? (float)skill_row[sk].range : 15000.0f;
-                throttle = approach(u, flat, (rg >= 4500.0f ? 4500.0f : rg) + 50.0f);
-            }
-            /* the combat AI's state (0x100a58c0): chosen when none (0x100a6956), started (0x100a6a5e), run, and
-             * ended (0x100a7203 -> 0x100a7171: the last state kept, none current) */
-            if (mode2) {
-                /* the attack order (mode 2, 0x1000cb8f): closing to 100 */
-                throttle = approach(u, flat, 100.0f);
-            } else if (u->ai_state < 0) {
-                u->ai_state = ai_choose(us, u, u->target, flat);
-                ai_enter(us, u, u->target);
-            }
-            float at = turn, ath = throttle;
-            if (!mode2 && ai_step(us, w, i, u->target, &turn, &throttle, at, ath, err, flat)) ai_leave(us, u);
-        } else {
-            /* the mode's function (0x1000cb29 / 0x1000cb8f / 0x1000cf4d) without a vehicle to fight: modes 0 and 0xc
-             * stand (+8 = 0; aircraft hold 4000, ai_altitude); 4 drives away from its
-             * target (+0xe4 + 180) at half the control (1/128) for a gear, full for others; 2 (on a nav or a
-             * structure), 5 to 8, 0xd and 0xe toward the point (0x1000d1ca), by 0x1000d2bd within its radius and
-             * 0x1000d679 (5: the formation slot, 0x1000ebfc, after); 10 and 11 are powered down (+0x4f0 | 3, not
-             * running: still); 0xf walks to its cover point (below) */
-            float p[3];
-            int md = u->mode, pc = md == 2 || md == 4 ? u->mtgt : u->marg;
-            if (md == 5) ai_form_point(us, w, i), pc = u->marg;
-            if (md == 0xf) {   /* 0x100abd9d: the walk to the cover point */
-                int t = ai_unit_of(us, u->mtgt), k = u->cover;
-                if (k < 0 || k >= us->ncov || (us->cov_taken[k] && us->cov_by[k] != i)) {
-                    ai_set_mode(us, w, gl, i, 5, 0x2201, 0);
-                } else {
-                    float tp[3] = {t >= 0 ? us->u[t].s.x : u->s.x, t >= 0 ? us->u[t].s.y : u->s.y,
-                                   t >= 0 ? us->u[t].s.z : u->s.z}, sp[3];
-                    if (t >= 0 && cover_spot(us, w, k, tp, u->gm.stand, sp)) ai_wp(u, sp[0], sp[1], sp[2]);
-                    if (u->wp_r > 0) {
-                        float dx = u->wp_x - u->s.x, dz = u->wp_z - u->s.z, d = sqrtf(dx * dx + dz * dz);
-                        float hd = atan2f(dx, dz) * 180.0f / PI_F;
-                        if (!ai_probe(us, w, i, hd, &turn, &throttle)) {
-                            turn = steer(wrap180(hd - u->s.heading));
-                            u->turn_ctl = turn;
-                            throttle = approach(u, d, 1000.0f);
-                        }
-                        if (d <= 1000.0f) throttle = 0;
-                    }
-                }
-            }
-            if ((md == 2 || md == 4 || (md >= 5 && md <= 8) || md == 0xd || md == 0xe) && ai_pos(us, w, u, pc, p)) {
-                float dx = p[0] - u->s.x, dz = p[2] - u->s.z, d = sqrtf(dx * dx + dz * dz);
-                float hd = atan2f(dx, dz) * 180.0f / PI_F;
-                /* the weave (modes 5 .. 8, 0x10010aa3), then the obstacle probe (0x100aa2ac) before the mode's own
-                 * steering; mode 4: a gear skates away, others probe first */
-                if (md >= 5 && md <= 8) ai_weave(us, u);
-                if (md == 4) {
-                    if (u->gm.vclass_raw == 1 || !ai_probe(us, w, i, wrap180(hd + 180.0f), &turn, &throttle)) {
-                        turn = steer(wrap180(hd + 180.0f - u->s.heading));
-                        throttle = u->gm.vclass_raw == 1 ? 0.5f : 1.0f;
-                    }
-                } else if (!ai_probe(us, w, i, hd, &turn, &throttle)) {
-                    turn = steer(wrap180(hd - u->s.heading));
-                    u->turn_ctl = turn;
-                    throttle = approach(u, d, ai_radius(w, u, pc));
-                }
-                /* mode 2 on a structure (0x400 | k: 0x1000cb8f -> 0x10005300 -> 0x10005a87): the fire controller with
-                 * its default window, 10 degrees, and the ray (0x10004d60) finding the structure's object first */
-                if (md == 2 && (pc & 0xf00) == 0x400 && c->gr.nweapons && !ai_sdone[pc & 63]) {
-                    const mission *mm = world_mission(w);
-                    int sk2 = pc & 63, sinst = sk2 < mm->ntgt ? world_obj_instance(w, mm->tgt[sk2].obj) : -1;
-                    float ahd, apt, afl, ad;
-                    bearing_to(u, p, &ahd, &apt, &afl, &ad);
-                    int roll2 = 0;
-                    if (us->ticks >= u->next_decide) {
-                        int k = units_rand(u->react > 0 ? u->react : 2);
-                        roll2 = k;
-                        u->next_decide = us->ticks + k * 11;
-                        int pick = ai_rechoose(c, 0, ad) ? ai_pick(c, 0, 0, 1, 0, ad) : ai_ready(c, ad);
-                        if (!pick) pick = ai_ready(c, ad);
-                        float e2 = wrap180(ahd - u->s.heading);
-                        if (u->gm.vclass_raw == 1 || u->gm.vclass_raw == 9) e2 /= 2.0f;
-                        if (k == 0 && pick && fabsf(e2) < 10.0f && sinst >= 0) {
-                            float e3[3], f3[3], tt = 2;
-                            unit_eye(u, e3);
-                            float hr2 = sim_gear_view_yaw(&u->s) * PI_F / 180, pr2 = apt * PI_F / 180;
-                            f3[0] = e3[0] + sinf(hr2) * cosf(pr2) * ad * 1.05f;
-                            f3[1] = e3[1] + sinf(pr2) * ad * 1.05f;
-                            f3[2] = e3[2] + cosf(hr2) * cosf(pr2) * ad * 1.05f;
-                            if (world_ray(w, e3, f3, &tt) == sinst) trig = !c->trigger_was;
-                        }
-                    }
-                    u->pan_ctl = ai_twist(u, wrap180(ahd - u->s.heading), roll2);
-                    u->s.ai_tilt = ai_tilt(apt, roll2);
-                    float hr3 = sim_gear_view_yaw(&u->s) * PI_F / 180, pr3 = apt * PI_F / 180;
-                    aim[0] = eye[0] + sinf(hr3) * cosf(pr3) * ad;
-                    aim[1] = eye[1] + sinf(pr3) * ad;
-                    aim[2] = eye[2] + cosf(hr3) * cosf(pr3) * ad;
-                    saim = 1;
-                }
-            }
-        }
-        u->turn_ctl = turn;
-        u->thr_ctl = throttle;
+        combatant *c = &u->cb;
+        float turn = u->turn_ctl, throttle = u->thr_ctl;
         if (u->cb.stun > 0) { u->cb.stun--; throttle = 0; turn = 0; }   /* +0xc3d: the power out (0x10060491) */
         /* the cover states' stance (the control's +0x54: crouch on the ground, not skating; 0 stands, 0x1005d75c) */
         if (u->ai_crouch && u->s.on_ground && !u->s.skating) u->s.crouched = 1;
         else if (!u->ai_crouch) u->s.crouched = 0;
-        sim_gear_tick_pan(&u->s, throttle * u->cb.speed_factor, turn, u->pan_ctl, ground_at, w);
+        units_motion motion = {.vehicles = us, .scene = w, .mover = i};
+        sim_gear_tick_ai(&u->s, throttle * u->cb.speed_factor, turn, u->pan_ctl, u->ai_jump && !u->cb.stun,
+                         ground_at, w, units_resolve_motion, &motion);
+        u->ai_jump = 0;
         ai_altitude(us, w, u);
+        int trigger = u->ai_trigger;
+        u->ai_trigger = 0;
         if (!c->gr.nweapons) continue;
+        if (us->frame && (u->mode == 2 || u->mode == 3)) {
+            float yaw, pitch, hit;
+            units_weapon_angles(u, &yaw, &pitch);
+            aim_ray(us, w, i, yaw, pitch, 150000.0f, NULL, &hit);
+            u->aim_dist = units_aim_dist(&u->ai_aim, us->ticks, hit);
+        }
+        float eye[3], aim[3];
+        units_eye(u, eye);
+        units_aim_point(u, aim);
         mount_ctx mc = {u};
-        if (combat_weapons_tick(c, i, trig, eye, u->target >= 0 || saim ? aim : eye, unit_mount, &mc, s) > 0)
+        if (combat_weapons_tick(c, i, trigger, eye, aim, unit_mount, &mc, s) > 0)
             u->ai_fired = 1;   /* 0x10005300's result: a peek counts its shots */
     }
 }
@@ -2419,14 +2929,11 @@ void units_goals(units_goal goal[16], const objectives *o, const units *us, cons
         gl->count = ob->count;
         gl->aiflag = ob->aiflag;
         const obj_state *st = &o->st[g][k];
-        for (int q = 0; q < st->ntgt && gl->ntgt < 16; q++) {
+        for (int q = 0; q < st->ntgt; q++) {
             int ty = st->tgt[q].type, idx = st->tgt[q].idx;
             if (ty == OBJT_NAV) {
                 gl->tgt[gl->ntgt].kind = 1; gl->tgt[gl->ntgt].idx = idx;
                 gl->tgt[gl->ntgt].done = idx >= 0 && idx < 0x80 && (o->nav_seen[idx] >> g & 1);
-                if (!gl->go && gl->type == 0x100 && idx >= 0 && idx < m->nnav) {
-                    gl->go = 1; gl->x = m->nav[idx].x; gl->y = m->nav[idx].y; gl->z = m->nav[idx].z;
-                }
             } else if (ty == OBJT_VEHICLE) {
                 int u = -1;
                 for (int j = 0; j < us->n; j++)
@@ -2434,13 +2941,8 @@ void units_goals(units_goal goal[16], const objectives *o, const units *us, cons
                 if (u < 0) continue;
                 gl->tgt[gl->ntgt].kind = 2; gl->tgt[gl->ntgt].idx = u;
             } else if (ty == OBJT_STRUCTURE) {
-                int inst = idx >= 0 && idx < m->ntgt ? world_obj_instance(w, m->tgt[idx].obj) : -1;
-                float x = 0, y = 0, z = 0, sn, cs;
-                int hidden = inst >= 0 ? world_object_pose(w, inst, &x, &y, &z, &sn, &cs) : -1;
-                if (hidden < 0) continue;
+                if (idx < 0 || idx >= m->ntgt || idx > 0xff || world_obj_instance(w, m->tgt[idx].obj) < 0) continue;
                 gl->tgt[gl->ntgt].kind = 4; gl->tgt[gl->ntgt].idx = idx;
-                gl->tgt[gl->ntgt].done = hidden == 1;
-                gl->tgt[gl->ntgt].x = x; gl->tgt[gl->ntgt].y = y; gl->tgt[gl->ntgt].z = z;
             } else continue;
             gl->ntgt++;
         }
@@ -2471,6 +2973,7 @@ int units_add_player(units *us, world *w, hg_archive *a, const char *gdf, int si
     u->s = *g;
     for (int k = 0; k < u->gm.nparts; k++) {
         u->obj[k] = world_add_object(w, u->gm.part[k].model, 0, 0, 0, 0);
+        world_map_side(w, u->obj[k], u->side, 0);
         world_show_object(w, u->obj[k], 0);
     }
     return us->n++;
@@ -2523,13 +3026,15 @@ int units_add_mate(units *us, world *w, hg_archive *a, const char *gdf, int slot
     }
     float gy = ground_at(w, x, z);
     sim_gear_init(&u->s, x, gy + u->gm.stand, z, hd, 0, u->gm.stand);
+    sim_gear_jets(&u->s, u->cb.gr.jump_jets, u->cb.gr.torso_id);
     u->s.vclass = u->gm.vclass_raw ? u->gm.vclass_raw : 1;
     for (int k = 0; k < u->gm.nparts; k++) {
         u->obj[k] = world_add_object(w, u->gm.part[k].model, 0, 0, 0, 0);
+        world_map_side(w, u->obj[k], u->side, 0);
         if (!u->placed) world_show_object(w, u->obj[k], 0);
     }
     us->n++;
-    units_update(us, w);
+    units_update(us, w, NULL);
     return us->n - 1;
 }
 
@@ -2586,13 +3091,18 @@ int units_animate(units *us, hg_archive *a, int ticks, const sim_control *pc)
     int ev = 0;
     for (int i = 0; i < us->n; i++) {
         unit *u = &us->u[i];
+        u->footstep = 0;
         int cls = u->gm.vclass_raw;
         const char *n = u->gm.nparts ? u->gm.part[0].model : "";
         /* 0x10013d53: gears, infantry and aircraft, but the V10.. (the Orca's older model) */
         if (cls != 1 && cls != 9 && cls != 5) continue;
         if ((n[0] == 'v' || n[0] == 'V') && n[1] == '1' && n[2] == '0') continue;
         if (!u->placed) continue;
-        if (anim_offscreen(us, u)) continue;
+        int prefix = anim_prefix(u);
+        u->cb.animate_throw = cls == 1 && !prefix && !u->remote;
+        if (u->cb.dead && (cls != 9 || u->ap.dead_done)) continue;
+        if (!u->cb.dead && u->cb.throw_phase == THROW_IDLE &&
+            !(u->remote && (u->s.body & ANIM_BUSY)) && anim_offscreen(us, u)) continue;
         if (u->ap.cur == 0 && u->ap.next == 0 && !u->ap.an) anim_player_init(&u->ap);
         sim_gear *g = &u->s;
         /* a leg's loss and the 0x1e46 crit (0x1005ab68 / 0x1005b5c6), and getting up with the legs gone (0x10013d53:
@@ -2605,6 +3115,13 @@ int units_animate(units *us, hg_archive *a, int ticks, const sim_control *pc)
         }
         u->cb.knock = 0; u->ap.knock = 0;
         unsigned fl = g->body & ~(unsigned)(ANIM_SKATE | ANIM_CROUCH);
+        fl &= ~(unsigned)ANIM_STANCE;
+        if (u->cb.throw_phase == THROW_WINDUP || u->cb.throw_phase == THROW_RELEASE) {
+            if (u->cb.dead || u->cb.stun || (fl & ANIM_BUSY) || u->cb.state[u->cb.throw_slot] != 1) {
+                u->cb.throw_phase = THROW_IDLE;
+                fl &= ~(unsigned)ANIM_GRENADE;
+            } else if (u->cb.throw_phase == THROW_WINDUP) fl |= ANIM_GRENADE;
+        }
         if (g->skating) fl |= ANIM_SKATE;
         if (g->crouched) fl |= ANIM_CROUCH;
         if (u->player && (fl & (ANIM_FALLF | ANIM_FALLB)) && !(u->body_seen & (ANIM_FALLF | ANIM_FALLB))) ev |= 2;
@@ -2613,24 +3130,36 @@ int units_animate(units *us, hg_archive *a, int ticks, const sim_control *pc)
         memset(&in, 0, sizeof in);
         in.cls = cls;
         in.set = u->gm.anim_set;
-        in.prefix = anim_prefix(u);
+        in.prefix = prefix;
         /* a wreck's control stops (0x1000a69d -> 0x1000d70f): its throttle at 1/64 */
         in.thr = u->cb.dead ? 1.0f / 64 : g->thr.cur;
         in.reverse = g->reverse;
         in.stun = u->cb.stun > 0;
+        in.dying = u->cb.dead;
         if (u->player && pc) { in.straffe_l = pc->straffe_l; in.straffe_r = pc->straffe_r; }
         else if (!u->player) { in.straffe_l = u->ai_straffe < 0; in.straffe_r = u->ai_straffe > 0; }   /* 0x100ac0bb */
-        /* in the air (the vehicle's +0x158, 0x1005d75c) the legs take the skating stance */
-        if (!g->on_ground && cls != 5) fl |= ANIM_SKATE;
-        if (!u->cb.dead) anim_pick(&u->ap, &in, &fl);
+        /* 0x1005ec46 marks the vehicle airborne for animation at 60 units of clearance. */
+        int airborne = g->ground_clearance >= 60.0f || g->jumping;
+        if (airborne && cls != 5) fl |= ANIM_SKATE;
+        anim_pick(&u->ap, &in, &fl);
+        if (u->cb.throw_phase == THROW_WINDUP && !anim_get(a, u->ap.next)) {
+            /* Modded game folders can omit the throw clip. Let the queued shot proceed. */
+            u->cb.throw_phase = THROW_RELEASE;
+            fl &= ~(unsigned)ANIM_GRENADE;
+            anim_pick(&u->ap, &in, &fl);
+        }
         anim_advance(&u->ap, a, ticks, &fl, g->legs_gone);
+        if (u->cb.throw_phase == THROW_WINDUP && (fl & ANIM_STANCE)) u->cb.throw_phase = THROW_RELEASE;
+        if (u->cb.throw_phase == THROW_FOLLOW_THROUGH && !(fl & ANIM_GRENADE)) u->cb.throw_phase = THROW_IDLE;
         g->body = fl & ~(unsigned)ANIM_SKATE;
         if (!g->crouched) g->body &= ~(unsigned)ANIM_CROUCH;
-        /* 0x10013d53's 0x10108378: a wreck (state 4 on the ground, 0x560 | 0x100 by 0x10058f0d) keeps its head */
-        gearmodel_animate(&u->gm, &u->ap, fl, !u->cb.dead);
+        const gearmodel_controls ctl = {g->pitch.cur, g->roll.cur, g->twist.cur, g->tilt.cur, u->aim_dist};
+        const gearmodel_controls *pose = cls != 5 && !u->cb.dead ? &ctl : NULL;
+        gearmodel_animate(&u->gm, &u->ap, fl, !u->cb.dead, pose);
         if (u->ap.footstep) {
             u->ap.footstep = 0;
-            if (u->player) ev |= 1;   /* 0x1003fbb7: the player's only (its dust, 0x10086007, not done) */
+            u->footstep = !u->cb.dead && !airborne;
+            if (u->player) ev |= 1;
         }
     }
     return ev;

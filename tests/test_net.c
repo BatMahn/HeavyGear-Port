@@ -43,6 +43,7 @@ int main(void)
     CHECK(net_started(n[1]) == 1 && net_players(n[1], pl) == 3, "joiner roster");
     CHECK(pl[0].id == 1 && !strcmp(pl[0].name, "Alpha") && !strcmp(pl[2].name, "Charlie"), "roster names");
     CHECK(net_me(n[1]) == 2 && net_me(n[2]) == 3 && net_is_host(n[0]), "ids %d %d", net_me(n[1]), net_me(n[2]));
+    CHECK(net_remove_player(n[0], net_me(n[1])) < 0, "the launched roster cannot be edited");
     /* a joiner to all: the host takes it and relays it to the other joiner */
     net_send(n[1], 0, 1, "DA hello", 9);
     net_send(n[2], 1, 0, "GO", 2);
@@ -63,9 +64,30 @@ int main(void)
     int all = 1;
     for (int i = 0; i < 50; i++) if (!seen[i]) all = 0;
     CHECK(all && !dup, "reliable: all %d dup %d", all, dup);
+    /* A receiver can poll its socket while its game is busy and unable to drain the application queue. */
+    enum { FLOOD = 384 };
+    int flooded[FLOOD] = {0}, delivered = 0;
+    for (int i = 0; i < FLOOD; i++) {
+        unsigned char msg[4] = {'F', 'L', (unsigned char)i, (unsigned char)(i >> 8)};
+        CHECK(!net_send(n[0], net_me(n[1]), 1, msg, sizeof msg), "queue message %d", i);
+        if ((i & 15) == 15) { net_poll(n[1]); net_poll(n[0]); }
+    }
+    unsigned flood_at = net_ms();
+    do {
+        for (int l; (l = net_recv(n[1], &from, b, sizeof b)) >= 0;) {
+            if (l != 4 || memcmp(b, "FL", 2)) continue;
+            int idx = (unsigned char)b[2] | (unsigned char)b[3] << 8;
+            CHECK(idx < FLOOD && !flooded[idx], "duplicate or invalid message %d", idx);
+            if (idx < FLOOD && !flooded[idx]++) delivered++;
+        }
+        spin(n, 3, 20);
+    } while (delivered < FLOOD && net_ms() - flood_at < 2500);
+    CHECK(delivered == FLOOD, "queued delivery after receive backpressure: %d/%d", delivered, FLOOD);
     net_close(n[2]);
     spin(n, 2, 300);
     CHECK(net_players(n[0], NULL) == 2, "left: %d", net_players(n[0], NULL));
+    CHECK(net_round_players(n[0], pl) == 3 && pl[2].id == 3, "host keeps the round's original slots");
+    CHECK(net_round_players(n[1], pl) == 3 && pl[2].id == 3, "joiner keeps the round's original slots");
     /* the lobby's search (net_find): the host answers with its session's name, players and most; once started, not */
     net *h2 = net_host(47791, "Gamma", err, sizeof err);
     net_set_session(h2, "Test Game", 4);
@@ -75,6 +97,24 @@ int main(void)
     for (int t = 0; t < 200 && !found; t++) { net_find_poll(nf); spin(&h2, 1, 5); found = net_find_list(nf, ss, 4); }
     CHECK(found == 1 && !strcmp(ss[0].name, "Test Game") && ss[0].players == 1 && ss[0].max == 4,
           "find: %d %s %d/%d", found, found ? ss[0].name : "", found ? ss[0].players : 0, found ? ss[0].max : 0);
+    net *j2 = net_join("127.0.0.1", 47791, "Delta", err, sizeof err);
+    CHECK(j2 != NULL, "discovery joiner: %s", err);
+    if (h2 && j2 && nf) {
+        net *pair[] = {h2, j2};
+        unsigned until = net_ms();
+        do {
+            net_find_poll(nf);
+            spin(pair, 2, 5);
+            found = net_find_list(nf, ss, 4);
+        } while (net_ms() - until < 2 * NET_FIND_MS && (found != 1 || ss[0].players != 2));
+        CHECK(found == 1 && ss[0].players == 2, "discovery refreshes the advertised player count");
+        CHECK(net_remove_player(j2, 1) < 0, "a guest cannot remove the host");
+        CHECK(!net_remove_player(h2, net_me(j2)), "the host removes a guest before launch");
+        spin(pair, 2, 300);
+        CHECK(net_players(h2, NULL) == 1 && net_started(j2) < 0 && net_removed(j2),
+              "both peers see the removal");
+    }
+    net_close(j2);
     net_find_close(nf);
     net_close(h2);
     net_close(n[1]);

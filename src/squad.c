@@ -103,13 +103,19 @@ int squad_voice_set(int voice)
     return v < 9 ? v + 1 : v - 1;
 }
 
-int squad_tech_level(int type, int stat0, int prestige, int chapter)
+int squad_base_priority(int type, int stat0)
 {
     /* 0x10112146: the experience (stat 0; a third of it outside the story) against a ladder */
     static const int ladder[26] = {200, 500, 800, 1100, 1400, 1700, 2000, 2300, 2700, 3100, 3500, 3900, 4400, 4900,
                                    5400, 5900, 6400, 7000, 7600, 8200, 8800, 9500, 10500, 11000, 11500, 12000};
     int xp = type == 2 ? stat0 : stat0 / 3, l = 0;
     while (l < 26 && xp >= ladder[l]) l++;
+    return l;
+}
+
+int squad_tech_level(int type, int stat0, int prestige, int chapter)
+{
+    int l = squad_base_priority(type, stat0);
     /* 0x1011238e (mode 0): the side's prestige (the record's +0x8c [2] North / [6] South) moves it */
     if (prestige <= -0xc9) l = l < 2 ? 0 : l - 2;
     else if (prestige <= -0x65) l = l < 1 ? 0 : l - 1;

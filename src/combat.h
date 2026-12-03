@@ -31,6 +31,8 @@
 
 #define COMBAT_MAX_SHOTS 0x200
 
+enum { THROW_IDLE, THROW_WINDUP, THROW_RELEASE, THROW_FOLLOW_THROUGH };
+
 typedef struct {
     gear  gr;                       /* weapons and the zones as built */
     float armor[GEAR_ZONES], internal[GEAR_ZONES];
@@ -39,6 +41,8 @@ typedef struct {
     int   zone_gone[GEAR_ZONES];
     int   dead;
     int   crit_zones;               /* zones destroyed by a critical hit (0x1b8a; the player's is HGCAR +0x138) */
+    int   crit_hits;                /* HGCAR +0x136: calls to the critical-hit handler */
+    int   cockpit_hit;              /* HGCAR +0x13e: an unprotected cockpit received a critical hit */
     int   invulnerable;             /* hgdif +1 for the player (0x1005c1f8 / 0x10059e9d skip its damage and death) */
     int   unlimited_ammo;           /* hgdif +0 for the player (0x100bb425 / 0x100baf31 spend no rounds) */
     int   vclass;                   /* the vehicle class (gearmodel's; 1 by default): 1 / 9 die by the head */
@@ -51,9 +55,15 @@ typedef struct {
     int   wgroup[GEAR_MAX_WEAPONS];
     int   fire_all;
     int   state[GEAR_MAX_WEAPONS], left[GEAR_MAX_WEAPONS], timer[GEAR_MAX_WEAPONS], ammo[GEAR_MAX_WEAPONS];
+    int   fire_lock[GEAR_MAX_WEAPONS];   /* target captured when the burst begins */
+    unsigned burst_started;            /* slots whose burst started, consumed by multiplayer */
     int   trigger_was;
+    int   recoil_enabled;           /* the local player's throttle is at least half and the gear isn't skating */
+    float recoil;                   /* +0x10148e34: the recoil accumulated for the next control step */
+    int   animate_throw;            /* this vehicle has the gear throw animations */
+    int   throw_slot, throw_phase;  /* the ready slot waits for its 3DI release marker */
     int   pierced;                  /* the last hit went through the armor (0x1005c1f8's penetration >= 1) */
-    int   lock;                     /* the vehicle its guided shots home on (the slot's +0x18), -1 none: the caller's */
+    int   lock;                     /* current seeker target, -1 none (the caller's object IDs) */
     /* critical hits (gears only, 0x1005b5c6): the zones' crit slots (+0x617, +0xb67) */
     int   crit_n[GEAR_ZONES + 1];
     unsigned short crit[GEAR_ZONES + 1][20];
@@ -63,6 +73,7 @@ typedef struct {
     unsigned fall;                  /* gear block +0x562 bits a leg's loss sets (0x1005ab68: falling forward 4 or back
                                      * 0x400 by the shared rand(2), gears' sole 0x4000 / 0x2000); the animation takes them */
     int   legs_gone;                /* +0x560 & 0x20 */
+    int   leg_smoke;                /* +0xc39: ticks of smoke after the first leg loss */
     int   knock;                    /* +0xc15: the 0x1e46 crit knocks a gear or infantry down (0x1005b5c6) */
     int   hyd_spare;                /* +0xbbb */
     int   stun;                     /* +0xc3d: ticks left of a power loss (0x1eaa: 0x21f); no moving, turning or
@@ -79,7 +90,7 @@ typedef struct {
     int   power;                    /* the type's power plus the slot's bonus */
     float x, y, z, vx, vy, vz, ax, ay, az;
     int   life;
-    int   target;                   /* a guided shot's target (the world's vehicle id), -1 none */
+    int   target;                   /* a guided shot's vehicle or structure, -1 none */
     int   age;                      /* ticks flown (the shot's +0x30) */
     float arm;                      /* guidance starts once age > arm (+0x82): 0, or for lofted guided weapons (+0x86
                                      * bits 0x21) the flight time to the target's height (0x100af2a0); < 0 not set */
@@ -109,8 +120,7 @@ typedef struct {
 typedef struct {
     combat_shot shot[COMBAT_MAX_SHOTS];
     combat_events ev;
-    int beams_by_frame;             /* 1: combat_shots_tick leaves the beams to combat_beams_frame (the original's
-                                     * pace, once a frame); 0: they are tested every tick */
+    int flight_by_frame;            /* combat_shots_frame handles beam rays and missile guidance */
     unsigned serial;                /* counts the shots fired */
     /* the shells' objects (0x100bb425: a shell needs a free object of its kind's pool, else it isn't fired, its
      * round spent all the same; 0x100bd1e7 sets it twice its model's radius ahead of the mount): any may be NULL
@@ -141,6 +151,8 @@ typedef struct {
 
 /* gdf e.g. "gdhuntea"; internal_scale multiplies the internal points (the player's 6 x) */
 int  combat_init(combatant *c, hg_archive *a, const char *gdf, float internal_scale);
+/* Load the active pilot's saved abilities into the undamaged vehicle before the mission begins. */
+void combat_set_pilot(combatant *c, unsigned abilities, float internal_scale);
 
 /* one tick of a vehicle's weapons. trigger: the fire control held. Shots leave from `from` toward `to` (the caller
  * picks the mount and the aim point per weapon through mount(), or NULL for `from` as given). Returns shots fired. */
@@ -153,9 +165,14 @@ void combat_crits_init(combatant *c);
 
 /* next weapon that is present */
 void combat_cycle(combatant *c);
+/* Select the first usable weapon in a numbered group, keeping the selected weapon when it already belongs. */
+int combat_select_group(combatant *c, int group);
+enum { COMBAT_FIRE_SINGLE = 1, COMBAT_FIRE_GROUP = 2 };
 
 /* flies every shot one tick; returns how many hit something */
 int  combat_shots_tick(combat_shots *s, const combat_world *w);
+/* Correct missile flight and test beam rays at the original simulation-frame cadence. */
+int  combat_shots_frame(combat_shots *s, const combat_world *w, int ticks);
 /* The beams' step (0x10018a9c, run by the frame's update over the beam pool): each beam's life drops by the frame's
  * ticks (it ends below 1); then its ray, from the vehicle's mount along its aim as they are now, is tested; a
  * vehicle struck within the weapon's reach (+0x50) takes the beam's damage on the struck part's zone, every frame

@@ -1,6 +1,7 @@
 #include "objectives.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,6 +82,15 @@ int objectives_init(objectives *o, const mission *m, int player_gps, unsigned pl
     return 0;
 }
 
+void objectives_add_network_player(objectives *o, int group, int gps)
+{
+    if (group < 0 || group >= 16 || !o->m->mtbl[group].present) return;
+    char tag[16];
+    snprintf(tag, sizeof tag, "EN%02dSTAR", group);
+    o->network_groups |= 1u << group;
+    reg(o, tag, o->m->reg_seq + 1, 0x4007, OBJT_VEHICLE, gps);
+}
+
 unsigned objectives_type(const objectives *o, int g, int k)
 {
     return o->st[g][k].called ? 0x10000u : o->m->mtbl[g].obj[k].type;
@@ -127,11 +137,17 @@ static int nav_position(objectives *o, const obj_world *w, int nav, int g, int p
     float dx = x - v->x, dy = flat ? 0.0f : y - v->y, dz = z - v->z;
     if (r * r < dx * dx + dy * dy + dz * dz) return 0;
     /* the visit counts for the player once its gear runs (flag 0x2000, set by 0x100620b8 at state 2) */
-    if (g == player_group && o->player_running && v->visit && nav < 0x80) {
-        if (!((o->nav_seen[nav] >> g) & 1) && w->nav_reached) w->nav_reached(w->ctx, nav);
+    if ((g == player_group || o->network_groups) && o->player_running && v->visit && nav < 0x80) {
+        if (g == player_group && !((o->nav_seen[nav] >> g) & 1) && w->nav_reached) w->nav_reached(w->ctx, nav);
         o->nav_seen[nav] |= 1u << g;
     }
     return 1;
+}
+
+int objectives_visit_nav(objectives *o, const obj_world *w, int group, int nav)
+{
+    if (!o->player_running || nav < 0 || nav >= o->m->nnav || o->m->nav[nav].radius <= 0) return 0;
+    return nav_position(o, w, nav, group, group) == 1;
 }
 
 /* 0x10066f05's other forms: the group's leader at a vehicle target (0x200: not destroyed, +0x18 & 6, and within 4000
@@ -182,8 +198,11 @@ static void step(objectives *o, const obj_world *w, int g, int k, int player_gro
     unsigned t = objectives_type(o, g, k);
     if (t == 8 || t == 0x20) {
         int any = 0;
-        for (int i = 0; i < s->ntgt && !any; i++)
-            if (s->tgt[i].type == OBJT_NAV && s->tgt[i].idx < 0x80) any = (o->nav_seen[s->tgt[i].idx] >> g) & 1;
+        for (int i = 0; i < s->ntgt && !any; i++) {
+            int kind = s->tgt[i].type, index = s->tgt[i].idx;
+            if (kind == OBJT_NAV && index >= 0 && index < 0x80) any = (o->nav_seen[index] >> g) & 1;
+            else if (kind != OBJT_NAV && w->contact_seen) any = w->contact_seen(w->ctx, kind, index, g);
+        }
         ok = any;
         if (t == 0x20)
             for (int i = 0; i < nobj(o, g); i++)
@@ -198,7 +217,7 @@ static void step(objectives *o, const obj_world *w, int g, int k, int player_gro
         }
         all_hit = 0;                 /* bVar5 only matters on the network */
     } else if (t == 0x100) {
-        if (g != player_group && o->current[g] != k) ok = 0;
+        if (!o->network_groups && g != player_group && o->current[g] != k) ok = 0;
         for (int i = 0; i < s->ntgt; i++)
             if (s->tgt[i].type == OBJT_NAV) ok = ok && nav_position(o, w, s->tgt[i].idx, g, player_group) == 1;
             else ok = ok && at_target(w, s->tgt[i].type, s->tgt[i].idx, g);
@@ -208,7 +227,7 @@ static void step(objectives *o, const obj_world *w, int g, int k, int player_gro
     } else if (t == 0x4000) {
         ok = 0;
         for (int i = 0; i < s->ntgt; i++)
-            if (s->tgt[i].type == OBJT_VEHICLE && w->hit_by && w->hit_by(w->ctx, s->tgt[i].idx, g)) ok = 1;
+            if (w->hit_by && w->hit_by(w->ctx, s->tgt[i].type, s->tgt[i].idx, g)) ok = 1;
     } else if (t >= 0x8000 && t <= 0x8002) {
         ok = 0;
     }
@@ -273,7 +292,7 @@ int objectives_tick(objectives *o, int sim_ticks, const obj_world *w, int player
     o->now = sim_ticks / 0xb5;
     for (int g = 0; g < 16; g++) {
         const mission_mtbl *t = &o->m->mtbl[g];
-        if (!t->present) continue;
+        if (!t->present || (o->network_groups && !(o->network_groups & (1u << g)))) continue;
         for (int k = 0; k < nobj(o, g); k++) step(o, w, g, k, player_group);
         if (o->gstate[g] == GROUP_RUNNING) {
             int won = 1, lost = 0;

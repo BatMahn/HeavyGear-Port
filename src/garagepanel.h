@@ -10,8 +10,8 @@
  *     0xf, 0xb7, 7));
  *   - the text: with nothing selected FUN_1016c0cc (garage_design_text); the HP and type spinners (B07HPSPN and its
  *     buttons, B07_TYPE and its arrows) hidden (FUN_10011726 / FUN_100126b0). With an item selected the text box
- *     takes rectangle +0x104 / +0x114 / +0x124 and the item's own text (0x1016d114 ...; not done: the panel shows
- *     nothing then), the engine shows both spinners, a weapon whose +0x3e is 2 .. 4 the type spinner.
+ *     takes rectangle +0x104 / +0x114 / +0x124 and the item's own text (0x1016d114 ...). The engine shows both
+ *     spinners, and a weapon whose +0x3e is 2 .. 4 shows the type spinner.
  */
 #ifndef HG_GARAGEPANEL_H
 #define HG_GARAGEPANEL_H

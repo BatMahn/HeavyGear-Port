@@ -69,48 +69,55 @@ static int write_file(const hg_archive *a, const char *name, const void *d, size
     return fs_write_atomic(p, d, len) == 0;
 }
 
-/* 0x10065ff7: a record (name, type) copied whole into a file of the game folder */
-static int copy_record(hg_archive *a, const char *name, const char *type, const char *out)
-{
+/* 0x10065ff7 copies whole archive records to the game folder. Load them all before clearing the previous bundle. */
+typedef struct {
+    char name[24];
+    uint8_t *data;
     size_t len;
+} rmg_file;
+
+enum { RMG_FILES_MAX = 15 };
+
+static int stage_file(rmg_file *files, int *count, const char *name, uint8_t *data, size_t len)
+{
+    if (!data) return 0;
+    if (*count >= RMG_FILES_MAX) { free(data); return 0; }
+    rmg_file *out = &files[(*count)++];
+    snprintf(out->name, sizeof out->name, "%s", name);
+    out->data = data;
+    out->len = len;
+    return 1;
+}
+
+static int stage_record(rmg_file *files, int *count, hg_archive *a, const char *name, const char *type, const char *out)
+{
+    size_t len = 0;
     uint8_t *d = hga_load(a, name, type, &len, NULL);
-    if (!d) return 0;
-    int ok = write_file(a, out, d, len);
-    free(d);
-    return ok;
+    return stage_file(files, count, out, d, len);
 }
 
-/* the history files (0x10066d04 / 0x10066da3): i32 count, count x i32 */
-static int hist_read(const hg_archive *a, const char *name, int *v, int max)
+/* 0x10066d04 / 0x10066da3: i32 count, count x i32. Each history holds at most two entries. */
+typedef struct { const char *name; int count, value[2]; } rmg_history;
+
+static void hist_read(const hg_archive *a, rmg_history *h)
 {
     char p[1024];
-    path_of(a, name, p, sizeof p);
+    path_of(a, h->name, p, sizeof p);
     FILE *f = fopen(p, "rb");
-    if (!f) return 0;
-    int32_t n = 0;
-    int got = 0;
-    if (fread(&n, 4, 1, f) == 1 && n > 0) {
-        if (n > max) n = max;
-        for (int i = 0; i < n; i++) {
-            int32_t x;
-            if (fread(&x, 4, 1, f) != 1) break;
-            v[got++] = x;
-        }
-    }
+    if (!f) return;
+    uint8_t field[4];
+    int n = fread(field, 4, 1, f) == 1 ? rd_i32(field) : 0;
+    for (int i = 0; i < n && i < 2 && fread(field, 4, 1, f) == 1; i++)
+        h->value[h->count++] = rd_i32(field);
     fclose(f);
-    return got;
 }
 
-static void hist_write(const hg_archive *a, const char *name, const int *v, int n)
+static void hist_write(const hg_archive *a, const rmg_history *h)
 {
-    char p[1024];
-    path_of(a, name, p, sizeof p);
-    FILE *f = fopen(p, "wb");
-    if (!f) return;
-    int32_t c = n;
-    if (fwrite(&c, 4, 1, f) == 1)
-        for (int i = 0; i < n; i++) { int32_t x = v[i]; fwrite(&x, 4, 1, f); }
-    fclose(f);
+    uint8_t file[12];
+    wr_u32(file, (uint32_t)h->count);
+    for (int i = 0; i < h->count; i++) wr_u32(file + 4 + i * 4, (uint32_t)h->value[i]);
+    write_file(a, h->name, file, (size_t)(4 + h->count * 4));
 }
 
 static int in_list(const int *v, int n, int x)   /* 0x1006bdd0 */
@@ -137,21 +144,16 @@ static int step_template(rmg *r, char *scn, size_t n)
 
 /* 0x10067752: the ground: geo set rand(3), a mesh of it; in the tour not one of the last two (meshrcrd.rmg, ten
  * tries) */
-static void step_mesh(rmg *r, hg_archive *a, char *mesh, size_t n)
+static void step_mesh(rmg *r, rmg_history *history, char *mesh, size_t n)
 {
-    if (r->mode == 0) {
-        int rec[3] = {0};
-        int cnt = hist_read(a, "meshrcrd.rmg", rec, 2), tries = 10;
-        do {
-            r->geoset = rng(3);
-            r->mesh = rmg_mesh[r->geoset].id[rng(rmg_mesh[r->geoset].n)];
-        } while (in_list(rec, cnt, r->mesh) && --tries);
-        if (cnt < 2) rec[cnt++] = r->mesh;
-        else { rec[0] = rec[1]; rec[1] = r->mesh; }
-        hist_write(a, "meshrcrd.rmg", rec, cnt);
-    } else {
+    int tries = 10;
+    do {
         r->geoset = rng(3);
         r->mesh = rmg_mesh[r->geoset].id[rng(rmg_mesh[r->geoset].n)];
+    } while (history && in_list(history->value, history->count, r->mesh) && --tries);
+    if (history) {
+        if (history->count < 2) history->value[history->count++] = r->mesh;
+        else { history->value[0] = history->value[1]; history->value[1] = r->mesh; }
     }
     snprintf(mesh, n, "M%2.2d_GRND", r->mesh);
 }
@@ -159,22 +161,18 @@ static void step_mesh(rmg *r, hg_archive *a, char *mesh, size_t n)
 /* 0x10067a69: the art: (time of day, art set) by rand(4) (0x10067a10), then art 1 .. 20; in the tour not one of the
  * last two (artrecrd.rmg). As in the original the record's shift writes the new art into the mesh history's place
  * (0x10067c3e: +0x210), so the art history keeps its second entry twice. */
-static void step_art(rmg *r, hg_archive *a, char *art, size_t n)
+static void step_art(rmg *r, rmg_history *history, char *art, size_t n)
 {
     int k = rng(4);
     r->tod = rmg_art[k][0];
     r->artset = rmg_art[k][1];
-    if (r->mode == 0) {
-        int rec[3] = {0};
-        int cnt = hist_read(a, "artrecrd.rmg", rec, 2), tries = 10;
-        do {
-            r->art = rng(0x14) + 1;
-        } while (in_list(rec, cnt, r->art) && --tries);
-        if (cnt < 2) rec[cnt++] = r->art;
-        else rec[0] = rec[1];
-        hist_write(a, "artrecrd.rmg", rec, cnt);
-    } else {
+    int tries = 10;
+    do {
         r->art = rng(0x14) + 1;
+    } while (history && in_list(history->value, history->count, r->art) && --tries);
+    if (history) {
+        if (history->count < 2) history->value[history->count++] = r->art;
+        else history->value[0] = history->value[1];
     }
     snprintf(art, n, "M%2.2dART%2.2d", r->artset, r->art);
 }
@@ -381,13 +379,6 @@ static int step_briefing(rmg *r, hg_archive *a)
     snprintf(r->tag[9], 64, "%s", ct);
     int n = nobj_count(r->nobj);                                                   /* 0x10070ae7 */
     if (n < 0 || n > 3) return 0;
-    for (int i = 0; i < n; i++) {
-        char g[24], out[24];
-        snprintf(g, sizeof g, "M51GEO%2.2d", r->obj[i]);
-        snprintf(out, sizeof out, "RANDOBJ%d.BRF", i + 1);
-        if (!copy_record(a, g, "BRF", out)) return 0;
-    }
-    if (r->tmpl != 99) copy_record(a, es ? "M51GEO30" : "M51GEO29", "BRF", "GEAROBJ1.BRF");   /* 0x10070c65 */
     if (!replace_tags(r, r->brf.summary, sizeof r->brf.summary)) return 0;        /* 0x10071946 */
     for (int i = 0; i < r->brf.ndebrief; i++)
         if (!replace_tags(r, r->brf.debrief[i].text, sizeof r->brf.debrief[i].text)) return 0;
@@ -395,11 +386,11 @@ static int step_briefing(rmg *r, hg_archive *a)
 }
 
 /* 0x1006630b, the 'C' generator: a new record of the enemy's first two GPS (each 0x5a bytes, a 100-byte chunk) */
-static int write_comput(hg_archive *a, const char *rec, const char *out)
+static uint8_t *build_comput(hg_archive *a, const char *rec, size_t *size)
 {
     size_t len;
     uint8_t *d = hga_load(a, rec, "BWD", &len, NULL);
-    if (!d) return 0;
+    if (!d) return NULL;
     uint8_t b[0x800];
     memset(b, 0, sizeof b);
     size_t w = 0;
@@ -425,10 +416,31 @@ static int write_comput(hg_archive *a, const char *rec, const char *out)
     free(d);
     wr_u32(b + 4, (uint32_t)w);
     wr_u32(b + 8, 100);
-    return got > 0 && write_file(a, out, b, w);
+    if (!got) return NULL;
+    uint8_t *result = malloc(w);
+    if (!result) return NULL;
+    memcpy(result, b, w);
+    *size = w;
+    return result;
 }
 
-int rmg_generate(rmg *r, hg_archive *a)
+static int publish_mission(hg_archive *a, const rmg_file *files, int count)
+{
+    /* 0x10066572: clear optional includes and any prior scenario before publishing the new bundle. */
+    static const char *const gone[] = {"RAN1SCN1.BWD", "RAN2SCN1.BWD", "RAN3SCN1.BWD", "RAN4SCN1.BWD",
+        "RANDART1.BWD", "RANDLOC1.BWD", "RANDWAY1.BWD", "OBJECT01.BWD", "OBJECT02.BWD", "OBJECT03.BWD",
+        "COMPUT01.BWD", "COMPUT02.BWD", "RANDOBJ1.BRF", "RANDOBJ2.BRF", "RANDOBJ3.BRF"};
+    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) {
+        char p[1024];
+        if (!fs_find_ci(hga_dir(a), gone[i], p, sizeof p) && remove(p)) return 0;
+    }
+    /* The last file is the scenario. A failed include write cannot publish it. */
+    for (int i = 0; i < count; i++)
+        if (!write_file(a, files[i].name, files[i].data, files[i].len)) return 0;
+    return 1;
+}
+
+static int build_mission(rmg *r, hg_archive *a, int write)
 {
     char scn[24], mesh[24], art[24], loc[24], way[24], rock[24], obj[3][24], comp[2][24];
     r->tmpl = -1;
@@ -446,17 +458,13 @@ int rmg_generate(rmg *r, hg_archive *a)
     if (r->threat > 0x1a) r->threat = 0x1a;
     rmg_srand(r->seed);
     if (!step_template(r, scn, sizeof scn)) return 0;
-    /* 0x10066572: the last mission's files go */
-    static const char *const gone[] = {"RAN1SCN1.BWD", "RAN2SCN1.BWD", "RAN3SCN1.BWD", "RAN4SCN1.BWD", "RANDART1.BWD",
-        "RANDLOC1.BWD", "RANDWAY1.BWD", "OBJECT01.BWD", "OBJECT02.BWD", "OBJECT03.BWD", "COMPUT01.BWD", "COMPUT02.BWD",
-        "RANDOBJ1.BRF", "RANDOBJ2.BRF", "RANDOBJ3.BRF"};
-    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) {
-        char p[1024];
-        path_of(a, gone[i], p, sizeof p);
-        remove(p);
+    rmg_history mesh_history = {.name = "meshrcrd.rmg"}, art_history = {.name = "artrecrd.rmg"};
+    if (!r->mode) {
+        hist_read(a, &mesh_history);
+        hist_read(a, &art_history);
     }
-    step_mesh(r, a, mesh, sizeof mesh);
-    step_art(r, a, art, sizeof art);
+    step_mesh(r, r->mode ? NULL : &mesh_history, mesh, sizeof mesh);
+    step_art(r, r->mode ? NULL : &art_history, art, sizeof art);
     if (!step_nobj(r) || !step_objectives(r, obj) || !step_loc(r, loc, sizeof loc) || !step_way(r, way, sizeof way) ||
         !step_enemies(r, comp))
         return 0;
@@ -464,34 +472,59 @@ int rmg_generate(rmg *r, hg_archive *a)
     r->rock = rng(0x1e) + 1;                                      /* 0x1006bca9 */
     snprintf(rock, sizeof rock, "M51ROC%2.2d", r->rock);
     if (!step_briefing(r, a)) return 0;
-    if (!copy_record(a, mesh, "BWD", "RANDMESH.BWD") || !copy_record(a, art, "BWD", "RANDART1.BWD") ||
-        !copy_record(a, loc, "BWD", "RANDLOC1.BWD") || !copy_record(a, way, "BWD", "RANDWAY1.BWD") ||
-        !copy_record(a, rock, "BWD", "RANDROCK.BWD"))
-        return 0;
-    for (int i = 0; i < r->nobj; i++) {   /* as the original: no OBJECT files for the counts -1 / -3 */
-        char out[24];
-        snprintf(out, sizeof out, "OBJECT0%d.BWD", i + 1);
-        if (!copy_record(a, obj[i], "BWD", out)) return 0;
-    }
-    for (int i = 0; i < r->nenemy; i++) {   /* 0x1006630b */
-        char out[24];
-        snprintf(out, sizeof out, "COMPUT0%d.BWD", i + 1);
-        if (!(r->mode == 1 ? write_comput(a, comp[i], out) : copy_record(a, comp[i], "BWD", out))) return 0;
-    }
-    /* Publish the scenario after its includes have been written. */
-    size_t len;
-    uint8_t *d = hga_load(a, scn, "BWD", &len, NULL);
-    if (!d) return 0;
-    patch_scn(r, d, len);
-    char out[20];
-    snprintf(out, sizeof out, "RAN%dSCN1.BWD", (r->tod + 1) % 10);
-    int ok = write_file(a, out, d, len);
-    free(d);
-    if (!ok) return 0;
-    snprintf(r->scenario, sizeof r->scenario, "RAN%dSCN1", (r->tod + 1) % 10);
     /* 0x10065af2: the template's type name */
     r->movie = -1;
     for (int i = 0; rmg_tmpl_movie[i][0] != 99; i++)
         if (rmg_tmpl_movie[i][0] == r->tmpl) { r->movie = rmg_tmpl_movie[i][1]; break; }
-    return 1;
+    if (!write) return 1;
+    rmg_file files[RMG_FILES_MAX];
+    int count = 0, published = 0;
+    if (!stage_record(files, &count, a, mesh, "BWD", "RANDMESH.BWD") ||
+        !stage_record(files, &count, a, art, "BWD", "RANDART1.BWD") ||
+        !stage_record(files, &count, a, loc, "BWD", "RANDLOC1.BWD") ||
+        !stage_record(files, &count, a, way, "BWD", "RANDWAY1.BWD") ||
+        !stage_record(files, &count, a, rock, "BWD", "RANDROCK.BWD"))
+        goto cleanup;
+    for (int i = 0; i < nobj_count(r->nobj); i++) {
+        char geo[24], out[24];
+        snprintf(geo, sizeof geo, "M51GEO%2.2d", r->obj[i]);
+        snprintf(out, sizeof out, "RANDOBJ%d.BRF", i + 1);
+        if (!stage_record(files, &count, a, geo, "BRF", out)) goto cleanup;
+    }
+    if (r->tmpl != 99)
+        stage_record(files, &count, a, r->p5 ? "M51GEO29" : "M51GEO30", "BRF", "GEAROBJ1.BRF");
+    for (int i = 0; i < r->nobj; i++) {   /* as the original: no OBJECT files for the counts -1 / -3 */
+        char out[24];
+        snprintf(out, sizeof out, "OBJECT0%d.BWD", i + 1);
+        if (!stage_record(files, &count, a, obj[i], "BWD", out)) goto cleanup;
+    }
+    for (int i = 0; i < r->nenemy; i++) {   /* 0x1006630b */
+        char out[24];
+        snprintf(out, sizeof out, "COMPUT0%d.BWD", i + 1);
+        if (r->mode == 1) {
+            size_t len = 0;
+            uint8_t *data = build_comput(a, comp[i], &len);
+            if (!stage_file(files, &count, out, data, len)) goto cleanup;
+        } else if (!stage_record(files, &count, a, comp[i], "BWD", out)) goto cleanup;
+    }
+    /* Publish the scenario after its includes have been written. */
+    size_t len;
+    uint8_t *d = hga_load(a, scn, "BWD", &len, NULL);
+    if (!d) goto cleanup;
+    patch_scn(r, d, len);
+    char out[20];
+    snprintf(out, sizeof out, "RAN%dSCN1.BWD", (r->tod + 1) % 10);
+    if (!stage_file(files, &count, out, d, len) || !publish_mission(a, files, count)) goto cleanup;
+    if (!r->mode) {
+        hist_write(a, &mesh_history);
+        hist_write(a, &art_history);
+    }
+    snprintf(r->scenario, sizeof r->scenario, "RAN%dSCN1", (r->tod + 1) % 10);
+    published = 1;
+cleanup:
+    for (int i = 0; i < count; i++) free(files[i].data);
+    return published;
 }
+
+int rmg_generate(rmg *r, hg_archive *a) { return build_mission(r, a, 1); }
+int rmg_preview(rmg *r, hg_archive *a) { return build_mission(r, a, 0); }

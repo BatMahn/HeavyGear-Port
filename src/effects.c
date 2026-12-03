@@ -51,29 +51,66 @@ static fx_slot *take(effects *fx, int type)
     return s;
 }
 
+static void throw_body(effects *fx, fx_slot *s, const float pos[3], const float matrix[9])
+{
+    s->on = 1;
+    s->body = 1;
+    fx->flying++;
+    s->x = pos[0]; s->y = pos[1]; s->z = pos[2];
+    s->left = 1810;
+    s->age = 0;
+    /* 0x1001e76f: velocities N / 1024 x 4 (y: (N + 0x400) / 1024 x 4), turns N x 0.5 / 1024 a tick */
+    s->v[0] = (float)nrand(fx) / 1024.0f * 4.0f;
+    s->v[2] = (float)nrand(fx) / 1024.0f * 4.0f;
+    s->v[1] = (float)(nrand(fx) + 0x400) / 1024.0f * 4.0f;
+    for (int a = 0; a < 3; a++) s->w[a] = (float)nrand(fx) * 0.5f / 1024.0f;
+    memcpy(s->m, matrix, sizeof s->m);
+    s->r = fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h) : 0;
+    if (fx->ops.turn) fx->ops.turn(fx->ops.ctx, s->h, s->m);
+}
+
 int effects_debris(effects *fx, float x, float y, float z, int n)
 {
+    static const float identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const float pos[3] = {x, y, z};
     int k = 0;
     if (n <= 0) n = 0x100;
-    while (k < n) {
+    while (k < n && fx->flying < FX_BODIES) {
         fx_slot *s = take(fx, 0x0b);
         if (!s) break;
-        s->on = 1; s->body = 1; s->follow = -1; s->mount = -1; s->owner = fx->owner;
-        s->x = x; s->y = y; s->z = z;
-        s->left = 1810;   /* 0x1011bbfc */
-        s->age = 0;
-        /* 0x1001e76f: velocities N / 1024 x 4 (y: (N + 0x400) / 1024 x 4), turns N x 0.5 / 1024 a tick */
-        s->v[0] = (float)nrand(fx) / 1024.0f * 4.0f;
-        s->v[2] = (float)nrand(fx) / 1024.0f * 4.0f;
-        s->v[1] = (float)(nrand(fx) + 0x400) / 1024.0f * 4.0f;
-        for (int a = 0; a < 3; a++) s->w[a] = (float)nrand(fx) * 0.5f / 1024.0f;
-        for (int a = 0; a < 9; a++) s->m[a] = a % 4 == 0 ? 1.0f : 0.0f;
-        s->r = fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h) : 0;
+        s->follow = -1; s->mount = -1; s->owner = fx->owner;
+        throw_body(fx, s, pos, identity);
         fx->ops.set(fx->ops.ctx, s->h, 1, x, y, z, 0, gear_effect[0x0b].seq);
-        if (fx->ops.turn) fx->ops.turn(fx->ops.ctx, s->h, s->m);
         k++;
     }
     return k;
+}
+
+int effects_detach(effects *fx, int object, const float pos[3], const float matrix[9], int keep)
+{
+    if (object < 0 || fx->flying >= FX_BODIES) return 0;
+    for (int i = 0; i < FX_BODIES; i++) {
+        fx_slot *s = &fx->part[i];
+        if (s->on) continue;
+        s->h = object;
+        s->keep = keep;
+        throw_body(fx, s, pos, matrix);
+        fx->ops.set(fx->ops.ctx, s->h, 1, pos[0], pos[1], pos[2], 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+void effects_reclaim(effects *fx, int object)
+{
+    if (!fx) return;
+    for (int i = 0; i < FX_BODIES; i++) {
+        fx_slot *s = &fx->part[i];
+        if (!s->keep || !s->on || s->h != object) continue;
+        if (s->body) fx->flying--;
+        s->on = s->body = 0;
+        return;
+    }
 }
 
 void effects_wreck(effects *fx, float x, float y, float z)
@@ -101,6 +138,7 @@ static void fly(effects *fx, fx_slot *s)
         if (ny <= gh) {
             if (rising) {   /* struck while still rising: taken off (0x1001f66e) */
                 s->body = 0;
+                fx->flying--;
                 s->left = 0;
                 return;
             }
@@ -135,7 +173,19 @@ static void fly(effects *fx, fx_slot *s)
         for (int a = 0; a < 9; a++) s->m[a] = n[a];
     }
     if (fx->ops.turn) fx->ops.turn(fx->ops.ctx, s->h, s->m);
-    if (done) s->body = 0;
+    if (done) {
+        s->body = 0;
+        fx->flying--;
+    }
+}
+
+static void tick_body(effects *fx, fx_slot *s, int dt)
+{
+    for (int t = 0; t < dt && s->body; t++) fly(fx, s);
+    if (s->left <= dt && s->body) {
+        s->body = 0;
+        fx->flying--;
+    }
 }
 
 int effects_start(effects *fx, int type, float x, float y, float z, int follow)
@@ -205,7 +255,7 @@ void effects_tick(effects *fx, int dt)
     for (int i = 0; i < fx->n; i++) {
         fx_slot *s = &fx->s[i];
         if (!s->on) continue;
-        for (int t = 0; t < dt && s->body; t++) fly(fx, s);
+        if (s->body) tick_body(fx, s, dt);
         if (s->mount >= 0) {   /* 0x100bd13f: hung on the weapon's mount */
             float p[3], yaw = s->myaw;
             if (fx->ops.vehicle_pos(fx->ops.ctx, s->mount, p)) {
@@ -228,6 +278,15 @@ void effects_tick(effects *fx, int dt)
         } else {
             fx->ops.set(fx->ops.ctx, s->h, 1, s->x, s->y, s->z, (float)s->age, gear_effect[s->type].seq);
         }
+    }
+    for (int i = 0; i < FX_BODIES; i++) {
+        fx_slot *s = &fx->part[i];
+        if (!s->on) continue;
+        if (s->body) tick_body(fx, s, dt);
+        s->left -= dt;
+        s->on = s->left > 0 && (!s->keep || s->body);
+        /* 0x1001eab0 releases the flight body while keeping a dropped weapon in the scene. */
+        fx->ops.set(fx->ops.ctx, s->h, s->on || s->keep, s->x, s->y, s->z, 0, 0);
     }
 }
 

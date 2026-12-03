@@ -1,6 +1,8 @@
 #include "brf.h"
 
 #include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int rd_i32(const unsigned char *d, size_t len, size_t *o, int *v)
@@ -59,4 +61,47 @@ int brf_parse(const unsigned char *d, size_t len, hg_brf *b)
         if (dot) *dot = 0;
     }
     return 0;
+}
+
+static int rd_vec3(const unsigned char *d, size_t len, size_t *o, float v[3])
+{
+    for (int i = 0; i < 3; i++)
+        if (rd_f32(d, len, o, &v[i]) || !isfinite(v[i])) return -1;
+    return 0;
+}
+
+/* HGSHELL 0x101106dd: six floats, a count, then groups of 13 bytes and nine floats. */
+int brf_scene_parse(const unsigned char *d, size_t len, brf_scene *scene)
+{
+    size_t offset = 0;
+    memset(scene, 0, sizeof *scene);
+    if (rd_vec3(d, len, &offset, scene->eye) || rd_vec3(d, len, &offset, scene->angle) ||
+        rd_i32(d, len, &offset, &scene->nprops) || scene->nprops <= 0 || scene->nprops > BRF_SCENE_MAX ||
+        (size_t)scene->nprops > (len - offset) / 49) return -1;
+    for (int i = 0; i < scene->nprops; i++) {
+        brf_prop *prop = &scene->prop[i];
+        char name[14];
+        if (rd_str(d, len, &offset, name, 13)) return -1;
+        size_t n = strcspn(name, ".");
+        if (!n || n >= sizeof prop->model) return -1;
+        memcpy(prop->model, name, n);
+        if (rd_vec3(d, len, &offset, prop->position) || rd_vec3(d, len, &offset, prop->angle) ||
+            rd_vec3(d, len, &offset, prop->scale)) return -1;
+    }
+    return 0;
+}
+
+int brf_scene_load(hg_archive *a, const char *file, brf_scene *scene)
+{
+    char name[14] = {0};
+    size_t n = strcspn(file, ".");
+    if (!n || n >= sizeof name) return -1;
+    memcpy(name, file, n);
+    size_t len;
+    /* 0x10110644 looks up type BRF even when the reference ends in .txt. */
+    uint8_t *data = hga_load(a, name, "BRF", &len, NULL);
+    if (!data) return 1;
+    int result = brf_scene_parse(data, len, scene);
+    free(data);
+    return result;
 }

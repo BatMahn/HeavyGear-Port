@@ -51,7 +51,7 @@ void sim_gear_init(sim_gear *g, float x, float y, float z, float heading, float 
     g->speed_factor = 1;
     g->skate_ticks = 0xb5;          /* +0x60b (0x5a with the builder's +0xbd3 bit 0x20) */
     g->jumps = -1;                  /* no jets (+0x510 = -2) */
-    g->on_ground = 1;
+    g->on_ground = g->ground_drive = 1;
     /* 0x1005cf76's lags */
     lag_set(&g->twist, 0, 0, 0.2f);
     lag_set(&g->spd, 0, 0, 0.2f);
@@ -73,8 +73,29 @@ void sim_gear_jets(sim_gear *g, int has_jets, int torso_id)
     g->jump_lift = 0.148f * (torso_id >= 0 && torso_id < 16 ? f[torso_id] : 0);
 }
 
+int sim_sweep_sphere(const float from[3], const float direction[3], const float centre[3], float radius,
+                     float *distance, float normal[3])
+{
+    float offset[3], length2 = 0, inward = 0;
+    for (int k = 0; k < 3; k++) {
+        offset[k] = from[k] - centre[k];
+        inward += direction[k] * offset[k];
+        length2 += offset[k] * offset[k];
+    }
+    if (inward >= 0) return 0;
+    float outer = length2 - radius * radius;
+    float discriminant = inward * inward - outer;
+    if (discriminant <= 0) return 0;
+    float contact = outer <= 0 ? 0 : -inward - sqrtf(discriminant);
+    if (contact >= *distance) return 0;
+    for (int k = 0; k < 3; k++) normal[k] = offset[k] + direction[k] * contact;
+    *distance = contact;
+    return 1;
+}
+
 /* the move (0x1005d75c) */
-static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ctx)
+static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ctx,
+                    sim_motion_fn motion, void *motion_ctx)
 {
     int ev = 0;
     /* the lags, in the original's order (+4 .. +0x24) */
@@ -92,7 +113,10 @@ static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_
     float hx = sinf(g->heading * DEG), hz = cosf(g->heading * DEG);   /* +0xcc / +0xc8 */
     int jumping = g->jumping;
     int jump_key = c && c->jump;
-    if (!g->on_ground || jump_key || jumping) {
+    int aircraft = g->vclass == 5 || g->vclass == 8;
+    int trace_ground = g->player && !g->per_tick && (g->vclass == 1 || g->vclass == 9);
+    int ground_drive = aircraft || (trace_ground ? g->ground_drive : g->on_ground);
+    if (!ground_drive || jump_key || jumping) {
         /* the air's drag: a quadratic in the horizontal speed, toward the air top speed (top / 64 x 2.5) */
         float s = sqrtf(vx * vx + vz * vz);
         float L = g->top_speed * (1.0f / 64) * 2.5f, lift = g->jump_lift;
@@ -105,6 +129,8 @@ static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_
             az = f * vz / s;
         }
     } else {
+        /* 0x1005dfe8: gravity is suppressed while resting on the ground. */
+        if (trace_ground && fabsf(vy) < 1e-7f) ay = vy = 0;
         float s = g->speed;
         if (g->skating) s *= 2;
         if (s < 1.0f / 2048 && s > -1.0f / 2048) s = 0;
@@ -120,32 +146,46 @@ static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_
     float t = (float)dt;
     float dx = (t * ax * 0.5f + vx) * t, dz = (t * az * 0.5f + vz) * t;
     vx += t * ax; vz += t * az;
-    /* below 1/16 a velocity is 0 (0x1010130c). The original steps once a frame of several ticks; stepped every tick
-     * (dt 1) the dead zone would hold every speed under 45 / 16 = 2.8 units a tick at 0, so the per-tick callers
-     * (sim_gear_tick: the AI's vehicles) go without it */
-    if (!g->per_tick) {
+    /* 0x1010130c zeroes a velocity below 1/16. Very short native frames need to accumulate that first
+     * fraction of motion. For example, a single tick starts at target speed / 45, below the cutoff for
+     * every target under 2.8125 units per tick. Keep the cutoff at the original's longer frame durations. */
+    if (!g->per_tick && (!g->player || dt >= 6)) {
         if (fabsf(vx) < 0.0625f) { vx = 0; dx = 0; }
         if (fabsf(vz) < 0.0625f) { vz = 0; dz = 0; }
     }
     float dy = 0;
-    if (running || vy != 0 || ay != -SIM_GRAVITY || !g->on_ground) {
+    if (!aircraft && (running || vy != 0 || ay != -SIM_GRAVITY || !g->on_ground)) {
         dy = (t * ay * 0.5f + vy) * t;
         vy += t * ay;
+    }
+    if (motion) {
+        float move[3] = {dx, dy, dz}, velocity[3] = {vx, vy, vz};
+        motion(motion_ctx, g, move, velocity);
+        dx = move[0]; dy = move[1]; dz = move[2];
+        vx = velocity[0]; vy = velocity[1]; vz = velocity[2];
     }
     g->x += dx; g->z += dz;
     float ny = g->y + dy;
     float n[3] = {0, 1, 0};
     float gh = ground ? ground(ctx, g->x, g->z, n) : g->y - g->stand;
-    float above = ny - g->stand - gh;   /* the soles' height over the ground */
-    if (above <= g->stand) {
+    /* The original subtracts both heights on the x87 stack before storing the residual.
+     * The rounded standing height can leave a small positive residual and skip drive on the next frame. */
+    float above = trace_ground ? (float)((double)ny - g->stand - gh) : ny - g->stand - gh;
+    g->ground_clearance = fmaxf(0, above);
+    int was_supported = g->on_ground;
+    if (trace_ground) {
+        g->ground_drive = above < 1e-7f;
+        g->on_ground = g->ground_drive || (above <= 0.001f && vy <= 0);
+    }
+    if (!aircraft && above <= g->stand) {
         if (above < 0) {
             float hit = -vy * 6.0f;   /* 0x10101324 */
-            if (!g->on_ground && hit > 140.0f) { ev |= SIM_EV_LAND_HARD; g->land_speed = hit; }
+            if (!was_supported && hit > 140.0f) { ev |= SIM_EV_LAND_HARD; g->land_speed = hit; }
             g->on_ground = 1;
             vy = 0;
             ny = gh + g->stand;
         }
-    } else {
+    } else if (!aircraft) {
         g->on_ground = 0;
     }
     g->y = ny;
@@ -225,10 +265,12 @@ static int sim_control_step(sim_gear *g, const sim_control *c, int dt, int runni
             g->jumping = 0;
         }
     }
-    /* the throttle: control +8 x the factor + 1/64; the player's stopped gear 1/64 + 1/512 */
+    if (g->player && c && c->feet_to_torso) g->feet = 1;
+    /* 0x10060f19: add creep at idle only for a turn or a requested feet-to-torso alignment. */
     g->thr.target = thr * (1.0f / 64) * g->speed_factor + 1.0f / 64;
     if (g->body & 0x60e) g->thr.target = 1.0f / 64;   /* falling, down or getting up: no throttle (0x10060491) */
-    if (g->player && g->thr.target == 1.0f / 64) g->thr.target = 1.0f / 64 + 1.0f / 512;
+    else if (g->player && g->thr.target == 1.0f / 64 && (fabsf(turnc) >= 1e-7f || g->feet))
+        g->thr.target = 1.0f / 64 + 1.0f / 512;
     /* the turn rate */
     float s6 = g->speed * 6.0f, base = 0;
     int airborne_turn = g->skating || g->jumping;
@@ -242,7 +284,6 @@ static int sim_control_step(sim_gear *g, const sim_control *c, int dt, int runni
     }
     g->turn.target = base * cosf(s6 * DEG);
     /* feet to torso (0x1013194c, the player's): the legs turn toward the torso, the twist taking it back */
-    if (g->player && c && c->feet_to_torso) g->feet = 1;
     if (g->player && g->feet) {
         float dh = wrap180(g->heading - g->last_heading);
         if (g->twist.cur <= -1 || g->twist.cur >= 1) {
@@ -270,13 +311,21 @@ static int sim_control_step(sim_gear *g, const sim_control *c, int dt, int runni
         g->twist.target = tw;
     }
     g->tilt.target = c ? c->torso_tilt : 0;
+    /* 0x10061b10: consume the frame's recoil in the tilt lag, with a -46 degree limit. */
+    if (c && c->recoil > 0) g->tilt.target = fmaxf(-46.0f, g->tilt.target - c->recoil);
     return ev;
 }
 
 int sim_gear_step(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ctx)
 {
+    return sim_gear_step_contact(g, c, dt, running, ground, ctx, NULL, NULL);
+}
+
+int sim_gear_step_contact(sim_gear *g, const sim_control *c, int dt, int running, sim_ground_n_fn ground, void *ground_ctx,
+                          sim_motion_fn motion, void *motion_ctx)
+{
     if (g->player) g->twist.T = 0.4f * SIM_TICKS_PER_SECOND;
-    int ev = sim_move(g, c, dt, running, ground, ctx);
+    int ev = sim_move(g, c, dt, running, ground, ground_ctx, motion, motion_ctx);
     ev |= sim_control_step(g, c, dt, running);
     return ev;
 }
@@ -292,15 +341,17 @@ static float ground_flat_n(void *ctx, float x, float z, float n[3])
 
 void sim_gear_tick(sim_gear *g, float throttle, float turn, sim_ground_fn ground, void *ctx)
 {
-    sim_gear_tick_pan(g, throttle, turn, 0, ground, ctx);
+    sim_gear_tick_ai(g, throttle, turn, 0, 0, ground, ctx, NULL, NULL);
 }
 
-void sim_gear_tick_pan(sim_gear *g, float throttle, float turn, float pan, sim_ground_fn ground, void *ctx)
+void sim_gear_tick_ai(sim_gear *g, float throttle, float turn, float pan, int jump, sim_ground_fn ground, void *ctx,
+                      sim_motion_fn motion, void *motion_ctx)
 {
     sim_control c;
     memset(&c, 0, sizeof c);
     c.torso_pan = pan;
     c.torso_tilt = g->ai_tilt;
+    c.jump = jump;
     int rev = throttle < 0;
     c.throttle = rev ? -throttle : throttle;
     c.turn = turn;
@@ -309,7 +360,7 @@ void sim_gear_tick_pan(sim_gear *g, float throttle, float turn, float pan, sim_g
     if ((g->body & 8) && !g->legs_gone) c.standup = 1;
     ground_wrap gw = {ground, ctx};
     g->per_tick = 1;
-    sim_gear_step(g, &c, 1, 1, ground ? ground_flat_n : NULL, &gw);
+    sim_gear_step_contact(g, &c, 1, 1, ground ? ground_flat_n : NULL, &gw, motion, motion_ctx);
 }
 
 float sim_gear_speed(const sim_gear *g)

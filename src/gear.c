@@ -2,6 +2,7 @@
 
 #include "bytes.h"
 #include "gear_tables.h"
+#include "pilot.h"
 
 #include <stdlib.h>
 #include <math.h>
@@ -222,6 +223,47 @@ static void design(gear *g, const uint8_t *rec, int n)
     g->capacity = capacity;
 }
 
+/* HGSHELL 0x10111ec1 packs these into three GDF fields at +0x30, +0x34 and +0x38. */
+static unsigned gear_pilot(const uint8_t *header)
+{
+    static const int ability[3][12] = {
+        {PILOT_AUTO_TARGET, PILOT_MISSILE_WARNING, PILOT_AUTO_MISSILE, PILOT_MINE_DETECTION,
+         -1, -1, -1, -1, -1, -1, -1, -1},
+        {PILOT_RELOAD, PILOT_RECOIL_1, PILOT_RECOIL_2, PILOT_RECOIL_3, PILOT_PRECISION,
+         -1, -1, -1, -1, -1, -1, -1},
+        {PILOT_ARMOR_1, PILOT_ARMOR_2, PILOT_SPEED_1, PILOT_SPEED_2, PILOT_SPEED_3, PILOT_SKATER,
+         PILOT_SENSORS, PILOT_ECM, -1, PILOT_DAMAGE_CONTROL, PILOT_SECONDARY_SENSORS, PILOT_POSE},
+    };
+    unsigned pilot = 0;
+    for (int field = 0; field < 3; field++) {
+        unsigned bits = rd_u32(header + 0x30 + 4 * field);
+        for (int bit = 0; bit < 12; bit++)
+            if (ability[field][bit] >= 0 && (bits >> bit & 1)) pilot |= PILOT_BIT(ability[field][bit]);
+    }
+    return pilot;
+}
+
+void gear_set_pilot(gear *g, unsigned abilities)
+{
+    unsigned previous = g->pilot;
+    g->pilot = abilities;
+    const unsigned armor2 = PILOT_BIT(PILOT_ARMOR_2), armor1 = PILOT_BIT(PILOT_ARMOR_1);
+    float armor = (abilities & armor2) ? 10.0f : (abilities & armor1) ? 5.0f : 0.0f;
+    float old_armor = (previous & armor2) ? 10.0f : (previous & armor1) ? 5.0f : 0.0f;
+    for (int z = 0; z < GEAR_ZONES; z++)
+        if (g->has_zone[z]) g->armor[z] += armor - old_armor;
+    /* The handling, sensor and stealth bonuses are applied by the version 1 builder (0x10050e87).
+     * The version 2 builder (0x1004f677) stores its part sums directly. */
+    if (g->version == 1) {
+        for (int rank = PILOT_RECOIL_3; rank >= PILOT_RECOIL_1; rank--)
+            if (abilities & PILOT_BIT(rank)) { g->handling += rank - PILOT_RECOIL_1 + 1; break; }
+        for (int rank = PILOT_RECOIL_3; rank >= PILOT_RECOIL_1; rank--)
+            if (previous & PILOT_BIT(rank)) { g->handling -= rank - PILOT_RECOIL_1 + 1; break; }
+        g->sensors += (int)(abilities >> PILOT_SENSORS & 1) - (int)(previous >> PILOT_SENSORS & 1);
+        g->stealth += (int)(abilities >> PILOT_ECM & 1) - (int)(previous >> PILOT_ECM & 1);
+    }
+}
+
 int gear_load(hg_archive *a, const char *name, gear *g)
 {
     memset(g, 0, sizeof *g);
@@ -235,14 +277,13 @@ int gear_load(hg_archive *a, const char *name, gear *g)
             uint32_t ver = rd_u32(d + o);
             if (ver == 1 || ver == 2) {
                 int neq = rd_i32(d + o + 0x24);
-                uint32_t hflags = rd_u32(d + o + 0x38);
+                g->version = (int)ver;
                 size_t p = o + 0x3c;
                 ok = 0;
                 for (int k = 0; k < neq && p + (size_t)(k + 1) * 0x6c <= len; k++) {
                     const uint8_t *r = d + p + (size_t)k * 0x6c;
                     int kind = rd_i32(r), id = rd_i32(r + 4);
                     int z = ver == 2 ? (kind >= 1 && kind <= 16 ? kind : 0) : v1_zone(kind);
-                    g->version = (int)ver;
                     if (ver == 2 && kind == 2) {
                         /* the torso's id picks the crit table (0x1004e6a0's switch) */
                         static const int ct[16] = {1, 1, 2, 3, 3, 4, 4, 5, 1, 1, 2, 3, 3, 4, 4, 5};
@@ -250,15 +291,14 @@ int gear_load(hg_archive *a, const char *name, gear *g)
                         g->torso_id = id;
                     }
                     if (z) {
-                        float ar = (float)rd_i32(r + 8);
-                        ar += (hflags & 2) ? 10.0f : (hflags & 1) ? 5.0f : 0.0f;   /* 0x10101148 / 44, both builders */
-                        g->armor[z - 1] = ar;
+                        g->armor[z - 1] = (float)rd_i32(r + 8);
                         g->internal[z - 1] = ver == 2 ? v2_internal(kind, id, rd_i32(r + 0xc))
                                                       : (float)(rd_i32(r + 0xc) + v1_internal_bonus(kind, id, r));
                         g->has_zone[z - 1] = 1;
                     }
                     if (ver != 2) v1_sums(g, kind, id, r);
                     if (ver != 2) {
+                        if (kind == 1) g->crit_type = id;   /* 0x1004fba8: the chassis's casualty class */
                         /* version 1 (0x1004f86d): the records of weapon zones (8 and up) are weapons; the type is the
                          * record's +4, the rounds +0x68 magazines of (+0x30, or +0x34 for 's' mounts: not modelled)
                          * x the burst, the power bonus by +0x64 as for gears */
@@ -269,6 +309,7 @@ int gear_load(hg_archive *a, const char *name, gear *g)
                         w->ammo = rd_i32(r + 0x68) * gear_weapon_stat[id].rounds * gear_weapon_stat[id].burst;
                         int q = rd_i32(r + 0x64);
                         w->power_bonus = q == 1 ? 5 : q == 2 || q == 3 ? 10 : 0;
+                        w->recoil_bonus = q == 1 || q == 2 ? 1 : q == 3 ? -1 : 0;
                         w->name = gear_weapon_name[id];
                         w->icon = gear_weapon_icon[id][0];
                         w->icon_hit = gear_weapon_icon[id][1];
@@ -283,6 +324,7 @@ int gear_load(hg_archive *a, const char *name, gear *g)
                     {
                         int o = rd_i32(r + 0xc) & 0xffff, q = o < GEAR_OPTIONS ? gear_option[o].ammo : 0;
                         w->power_bonus = q == 1 ? 5 : q == 2 || q == 3 ? 10 : 0;
+                        w->recoil_bonus = q == 1 || q == 2 ? 1 : q == 3 ? -1 : 0;
                     }
                     if (w->type >= 0 && w->type < GEAR_WEAPON_TYPES) {
                         w->name = gear_weapon_name[w->type];
@@ -297,6 +339,7 @@ int gear_load(hg_archive *a, const char *name, gear *g)
                     /* the builder's internal factor on every zone (0x1004e6a0 after the records) */
                     for (int z = 0; z < GEAR_ZONES; z++) g->internal[z] = (float)(int)(g->internal[z] * g->internal_factor);
                 }
+                gear_set_pilot(g, gear_pilot(d + o));
             }
         }
     }

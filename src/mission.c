@@ -31,6 +31,11 @@ static void m3mul(const float *a, const float *b, float *o)
 }
 
 typedef struct { float r[9], t[3]; } blk_xf;
+typedef struct {
+    blk_xf stack[32];
+    int depth;
+    int32_t turn[3], position[3];
+} block_state;
 
 /* idxmap: OBJ index -> obj slot within the current record (-1 none). blk: the enclosing block's matrix, or NULL. */
 static int add_obj(mission *m, const uint8_t *c, int ground, const blk_xf *blk, int *idxmap)
@@ -100,7 +105,7 @@ static void chunk_string(char *dst, size_t size, const bwd_chunk *chunk, size_t 
     cpy(dst, size, chunk->data + offset, left < max ? left : max);
 }
 
-static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char *err, size_t errlen)
+static int load_rec(mission *m, hg_archive *a, const char *name, int depth, block_state *shared, char *err, size_t errlen)
 {
     if (depth > MAX_DEPTH) return 0;
     size_t len;
@@ -127,10 +132,10 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
     snprintf(btag, sizeof btag, "%s", name);
     int rec_scope = m->reg_seq++, scope = rec_scope;
     int affl = -1;   /* 0x100c1152's local: AFFL's team for the GTs after it in this file */
-    /* the block stack (0x10186e60) and the next block's parameters (0x10122d00: turn, position) */
-    blk_xf bstack[32];
-    int bdepth = 0;
-    int32_t bturn[3] = {0, 0, 0}, bpos[3] = {0, 0, 0};
+    /* The original keeps its block stack and pending BLKX across INCL (0x100c2341 / 0x1009d585).
+     * Older port clients keep those values per file. Use their placement when sharing their LAN session. */
+    block_state local = {0};
+    block_state *blocks = shared ? shared : &local;
     for (int i = 0; i < n; i++) {
         const char *t = cc[i].tag;
         if (!strcmp(t, "INCL") && cc[i].size >= 3) {
@@ -138,11 +143,11 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
             chunk_string(inc, sizeof inc, &cc[i], 2, 10);
             for (char *p = inc; *p; p++) *p = (char)tolower((unsigned char)*p);
             if (!strcmp(inc, "userstar") && m->user_seq < 0) m->user_seq = m->reg_seq++;
-            if (load_rec(m, a, inc, depth + 1, err, errlen) < 0) goto done;
+            if (load_rec(m, a, inc, depth + 1, shared, err, errlen) < 0) goto done;
         } else if (!strcmp(t, "BLKX") && cc[i].size >= 36) {
             for (int k = 0; k < 3; k++) {
-                bturn[k] = rd_i32(cc[i].data + 0x0c + k * 4);
-                bpos[k] = rd_i32(cc[i].data + 0x18 + k * 4);
+                blocks->turn[k] = rd_i32(cc[i].data + 0x0c + k * 4);
+                blocks->position[k] = rd_i32(cc[i].data + 0x18 + k * 4);
             }
         } else if (!strcmp(t, "BLK") && cc[i].size >= 24) {
             /* the box, its sizes made positive; the centre; the block's matrix T(centre) T(pos) R T(-centre) */
@@ -154,23 +159,26 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
                 c3[k] = (sz + a0 + lo[k]) / 2.0f;
             }
             blk_xf b;
-            mission_rot((float)bturn[0] / 65536.0f, (float)bturn[1] / 65536.0f, (float)bturn[2] / 65536.0f, b.r);
+            mission_rot((float)blocks->turn[0] / 65536.0f, (float)blocks->turn[1] / 65536.0f,
+                        (float)blocks->turn[2] / 65536.0f, b.r);
             for (int k = 0; k < 3; k++)
-                b.t[k] = c3[k] + (float)bpos[k] - (b.r[k * 3] * c3[0] + b.r[k * 3 + 1] * c3[1] + b.r[k * 3 + 2] * c3[2]);
-            if (bdepth > 0) {
-                const blk_xf *pb = &bstack[bdepth - 1];
+                b.t[k] = c3[k] + (float)blocks->position[k] -
+                         (b.r[k * 3] * c3[0] + b.r[k * 3 + 1] * c3[1] + b.r[k * 3 + 2] * c3[2]);
+            if (blocks->depth > 0) {
+                const blk_xf *pb = &blocks->stack[blocks->depth - 1];
                 blk_xf nb;
                 m3mul(pb->r, b.r, nb.r);
                 for (int k = 0; k < 3; k++)
                     nb.t[k] = pb->t[k] + pb->r[k * 3] * b.t[0] + pb->r[k * 3 + 1] * b.t[1] + pb->r[k * 3 + 2] * b.t[2];
                 b = nb;
             }
-            if (bdepth < 32) bstack[bdepth++] = b;
-            for (int k = 0; k < 3; k++) bturn[k] = bpos[k] = 0;
+            if (blocks->depth < 32) blocks->stack[blocks->depth++] = b;
+            for (int k = 0; k < 3; k++) blocks->turn[k] = blocks->position[k] = 0;
         } else if (!strcmp(t, "ENDB")) {
-            if (bdepth > 0) bdepth--;
+            if (blocks->depth > 0) blocks->depth--;
         } else if (!strcmp(t, "OBJ") && cc[i].size >= 60) {
-            if (add_obj(m, cc[i].data, is_grnd, bdepth > 0 ? &bstack[bdepth - 1] : NULL, idxmap)) goto out_of_memory;
+            const blk_xf *block = blocks->depth > 0 ? &blocks->stack[blocks->depth - 1] : NULL;
+            if (add_obj(m, cc[i].data, is_grnd, block, idxmap)) goto out_of_memory;
         } else if ((!strcmp(t, "TLUT") || !strcmp(t, "MLUT")) && cc[i].size >= 3) {
             char nm[16];
             chunk_string(nm, sizeof nm, &cc[i], 2, 10);
@@ -196,6 +204,7 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, char
         } else if (!strcmp(t, "PLNT") && cc[i].size >= 16) {
             m->day_length = rd_i32(cc[i].data + 12);
             if (cc[i].size >= 44) m->map_bottom = rd_i32(cc[i].data + 40);
+            if (cc[i].size >= 56) m->damage_light = rd_i32(cc[i].data + 52) != 0;
         } else if (!strcmp(t, "VIEW") && cc[i].size >= 8) {
             m->view_distance = rd_i32(cc[i].data + 4);
         } else if (!strcmp(t, "LITE") && cc[i].size >= 0x1c && !m->has_lite) {
@@ -357,7 +366,7 @@ done:
     return status;
 }
 
-int mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t errlen)
+int mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blocks, char *err, size_t errlen)
 {
     memset(m, 0, sizeof *m);
     m->user_seq = -1;
@@ -368,7 +377,8 @@ int mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t 
     if (strstr(m->name, "scn")) snprintf(scn, sizeof scn, "%s", m->name);
     else snprintf(scn, sizeof scn, "%.*s_scn1", (int)strcspn(m->name, "_"), m->name);
     snprintf(m->scn, sizeof m->scn, "%s", scn);
-    if (load_rec(m, a, scn, 0, err, errlen) < 0) { mission_free(m); return -1; }
+    block_state blocks = {0};
+    if (load_rec(m, a, scn, 0, local_blocks ? NULL : &blocks, err, errlen) < 0) { mission_free(m); return -1; }
     /* The palette for the starting time of day: 0x10030611 fades to the slot of 0x10110060[time of day] (dawn 4,
      * day 0, dusk 4, night 8) - from black (slot 16, 0x100b96b7) over 0x16a ticks at the start. The time of day
      * moves on with the mission clock (0x100304f4: hours of day_length / 24; dawn from 5, day 7, dusk 17, night 19),
@@ -377,6 +387,11 @@ int mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t 
     int tod = m->tod_start >= 0 && m->tod_start < 4 ? m->tod_start : 1;
     snprintf(m->palette, sizeof m->palette, "%s", m->pal_names[tod_slot[tod]]);
     return 0;
+}
+
+int mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t errlen)
+{
+    return mission_load_mode(m, a, name, 0, err, errlen);
 }
 
 mission_start mission_group_start(const mission *m, int group)

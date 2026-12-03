@@ -13,6 +13,7 @@
 #ifndef HG_BRF_H
 #define HG_BRF_H
 
+#include "hgprj.h"
 #include <stddef.h>
 
 #define BRF_TEXT 0x400
@@ -48,5 +49,22 @@ typedef struct hg_brf_s {
 
 /* 0 on success */
 int brf_parse(const unsigned char *d, size_t len, hg_brf *b);
+
+/* Objective sub-briefings are separate BRF resources with a camera and loose WTB props. */
+enum { BRF_SCENE_MAX = 64 };
+typedef struct {
+    char model[9];
+    float position[3], angle[3], scale[3];
+} brf_prop;
+
+typedef struct {
+    float eye[3], angle[3];
+    int nprops;
+    brf_prop prop[BRF_SCENE_MAX];
+} brf_scene;
+
+int brf_scene_parse(const unsigned char *d, size_t len, brf_scene *scene);
+/* 0 loaded, 1 missing, -1 invalid. A few stock objectives reference an unshipped scene. */
+int brf_scene_load(hg_archive *a, const char *file, brf_scene *scene);
 
 #endif

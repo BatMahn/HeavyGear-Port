@@ -12,15 +12,22 @@
 
 #include "world.h"
 
+enum { STRUCT_ID = 10000, STRUCTURES_MAX = 512 };
+
 typedef struct {
     int n;
-    struct { int hp, dead, inst, wreck, obj, alt, boom; } s[512];   /* boom: its explosion effect */
+    struct { int hp, dead, inst, wreck, obj, alt, boom, mine, hit_group; } s[STRUCTURES_MAX];
+    int nmines;
+    struct { int target; float centre[3], radius; } mine[STRUCTURES_MAX];
 } structures;
 
 void structures_init(structures *st, const world *w);
 /* the first structure the segment p0 -> p1 passes through (its model's box), -1 if none; *t the fraction along */
 int  structures_hit(const structures *st, const world *w, const float p0[3], const float p1[3], float *t);
-/* a shell of the given power strikes structure i; returns 1 if that destroyed it */
-int  structures_damage(structures *st, world *w, int i, int power);
+/* Records the attacking group (-1 for the environment). Returns 1 if the hit destroyed the structure. */
+int  structures_damage(structures *st, world *w, int i, int power, int attacker_group);
+/* The first armed scene mine touched by the vehicle's swept sphere. Distance and outward normal are updated on hit. */
+int  structures_mine_contact(const structures *st, const float from[3], const float direction[3], float radius,
+                             float *distance, float normal[3]);
 
 #endif

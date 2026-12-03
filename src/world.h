@@ -36,6 +36,7 @@ static inline void world_view_roll(const camera *cam, float *x, float *y)
 typedef struct world world;
 
 world *world_load(hg_archive *a, const char *mission_name, char *err, size_t errlen);
+world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks, char *err, size_t errlen);
 void   world_free(world *w);
 /* the mission's SKYGND.PAR line (sky, lights, fog); returns 0 if found */
 int    world_set_skygnd(world *w, const char *path);
@@ -48,11 +49,18 @@ void   world_set_options(world *w, int textures, int sky, int filter);
 void   world_set_coloured_light(world *w, int on);
 /* the mission palette (PALG's first), 256 x RGB */
 const uint8_t (*world_palette(const world *w))[3];
+/* The software palette fades to the mission's infrared slot (0x100306a3). */
+void   world_infrared(world *w, int on, int ticks);
 /* seconds since the mission started (the 3D cloud layer drifts with it, animated materials run by it) */
 void   world_set_time(world *w, float seconds);
 void   world_draw(world *w, raster_target *t, const camera *cam);
+void   world_draw_vehicle_shadow(const world *w, raster_target *t, const camera *cam,
+                                 float x, float z, int vclass, const int *parts, int count);
+/* The Low-light option's perspective outlines (0x10026610, polygon colour mode 1). */
+void   world_draw_low_light(world *w, raster_target *t, const camera *cam);
 /* Orthographic map centered at (x, z). Range is the width of its original 4:3 viewport. */
 void   world_draw_map(world *w, raster_target *t, float x, float z, float range);
+void   world_map_side(world *w, int id, int side, int structure);
 /* Contact offsets east (dx) and north (dz) of the map center. */
 int    world_map_project(int w, int h, float range, float dx, float dz, float *sx, float *sy);
 /* the target display (0x100ad8cb): instances ids[0..n) drawn over the frame, each flat in palette colour colour[i] */
@@ -83,6 +91,7 @@ void   world_set_effect(world *w, int id, int on, float x, float y, float z, flo
 /* an object's orientation as a rotation matrix (row-major, applied to the model's points as m v); it is then drawn
  * lit, as a solid */
 void   world_set_object_matrix(world *w, int id, const float m[9]);
+void   world_set_damage_light(world *w, int id, int level);
 /* an object's model bounds, in its own frame (before its yaw and position); 0 on success */
 int    world_object_bounds(const world *w, int id, float mn[3], float mx[3]);
 /* the model's bounding sphere as the sim keeps it (0x10003326): centred on its box's centre, reaching its farthest
@@ -117,8 +126,13 @@ int    world_object_pose(const world *w, int id, float *x, float *y, float *z, f
 /* the first mission object (not the ground) whose polygons the segment p0 -> p1 passes through: its instance, *t
  * the fraction along; -1 none. world_set_solid takes an instance out of (or back into) the test */
 int    world_ray(const world *w, const float p0[3], const float p1[3], float *t);
+/* Test the object's polygons in model space or at its visible instance pose. On a closer hit, update nearest. */
+int    world_model_segment(const world *w, int id, const float from[3], const float to[3], float *nearest);
+int    world_object_segment(const world *w, int id, const float from[3], const float to[3], float *nearest);
 /* the same, with the struck polygon's normal's world y in *ny */
 int    world_ray_n(const world *w, const float p0[3], const float p1[3], float *t, float *ny);
+/* The movement scene test (0x10022f92), with the full world-space face normal. */
+int    world_motion_ray(const world *w, const float p0[3], const float p1[3], float *t, float normal[3]);
 void   world_set_solid(world *w, int id, int on);
 /* the view's near plane (0: the 640-wide view's 161, 0x100b8496; 8 in the track view); an instance drawn with the near
  * plane at 8 (the player's own arm in the cockpit, 0x10090d53) */

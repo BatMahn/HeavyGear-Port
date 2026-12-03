@@ -63,6 +63,33 @@ int main(void)
         static const unsigned hop[9] = {0x10u, 0x2d01c2u, 0x2u, 0x0u, 0x2fu, 0x2fu, 0x0u, 0x2fu, 0x2fu};
         garage_design_text(hid, har, hop, 9, 0, 3, t, sizeof t);
         CHECK(!strcmp(t, "\n\nStrength: 2\nMax Speed: 42 KPH\nSensors: 1\nStealth: -3\nLoad: 6627\nMax Load: 6627"));
+        garage_selected_text(hid[1], har[1], hop[1], 0, 3, 6627, 6627, t, sizeof t);
+        CHECK(strstr(t, "Speed: +126 KPH\nArmor: 40\nStructure: 450\nStealth: 0\n"));
+        unsigned engine = garage_step_hp(hid[1], hop[1], 100);
+        CHECK(engine == ((45u << 16) | 500u));
+        garage_selected_text(hid[1], har[1], engine, 0, 3, 7510, 6627, t, sizeof t);
+        CHECK(strstr(t, "Speed: +132 KPH\nArmor: 40\nStructure: 375\n"));
+        int types[4];
+        CHECK(garage_part_types(hid[1], 0, types) == 2 && types[0] == 45 && types[1] == 46);
+        CHECK(!strcmp(garage_part_type_name(hid[1], 46u << 16), "Electric"));
+        CHECK(garage_part_types(80, 0, types) == 1 && types[0] == 0);
+        CHECK(garage_part_types(80, 19, types) == 3 && types[2] == 2);
+        garage_selected_text(80, 180, (2u << 16) | 47, 0, 3, 6627, 6627, t, sizeof t);
+        CHECK(!strcmp(t, "Range: 800\nPower: 85\nAmmo: 240\nSalvo: 1\nLoad: 380\nClip: HE"));
+    }
+    {
+        garage_detail d;
+        CHECK(garage_detail_read(2, 0x10u, 1, 0, &d) && !strcmp(d.value, "Exposed Electronics"));
+        CHECK(garage_detail_step(2, 0x10u, 1, 8, 1) == 0x10u);
+        CHECK(garage_detail_step(2, 0x10u, 1, 9, 1) == 0u);
+        CHECK(garage_detail_step(2, 0x10u, 3, 7, 1) == 0x10u);
+        CHECK(garage_detail_step(2, 0x10u, 3, 8, 1) == 0x1010u);
+        CHECK(garage_detail_read(2, 0x1010u, 3, 8, &d) && d.load == 500);
+        CHECK(garage_detail_step(34, 0x2u, 6, 15, 1) == 0x2u);
+        CHECK(garage_detail_step(34, 0x2u, 6, 16, 1) == 0x82u);
+        CHECK(garage_detail_step(66, 0u, 3, 3, -1) == 0x1000u);
+        CHECK(garage_detail_step(50, 0u, 4, 8, -1) == 0x20000u);
+        CHECK(!garage_detail_count(7) && !garage_detail_count(18) && !garage_detail_count(80));
     }
     if (!fails) printf("test_garage: ok\n");
     return fails != 0;

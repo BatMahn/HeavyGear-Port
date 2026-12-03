@@ -39,13 +39,17 @@ typedef struct shell_barracks_s {
 
 /* the screen's contents for game record c (story games: the player is Edward Scott) */
 void barracks_build(const career_char *c, shell_barracks *b);
+/* Award unit transfers after the Tour debrief. Returns the newly available units. */
+unsigned barracks_award_units(career_char *c);
 /* the side of a game type (FUN_10111766): 0 for types 1 and 4, else 1 */
 int  barracks_side(int type);
 /* the unit names (0x102569f8) and perks (0x101ab9a0), units 0..18 */
 const char *barracks_unit_name(int unit);
+const char *barracks_unit_requirement(int unit);
 const char *barracks_unit_perk(int unit);
 /* the rank names (0x10254808, 0..22) and the combat priority names (0x101acda0, levels 0..26: "C9" .. "A1") */
 const char *barracks_rank_name(int rank);
+const char *barracks_ability_name(int ability);
 const char *barracks_priority_name(int level);
 
 #endif

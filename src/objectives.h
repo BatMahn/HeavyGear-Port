@@ -48,8 +48,8 @@ typedef struct {
     int  (*structure_dead)(void *ctx, int tgt);
     /* the group's leader: 0 if it has none; *flat 1 for aircraft (classes 5 / 8, 0x10066eeb) */
     int  (*leader)(void *ctx, int group, float *x, float *y, float *z, int *flat);
-    /* was the vehicle hit by a member of the group since last asked (0x10066b86)? */
-    int  (*hit_by)(void *ctx, int gps, int group);
+    /* Did the last unconsumed hit come from this group (0x10066b86)? */
+    int  (*hit_by)(void *ctx, int kind, int index, int group);
     /* an objective changed state (the original speaks its voice and shows "text completed / failed") */
     void (*announce)(void *ctx, int group, int obj, int state);
     /* the player's group first reached a nav that counts visits (0x100673af: AFXHDSAT at -25 dB); may be NULL */
@@ -59,6 +59,8 @@ typedef struct {
     int  (*vehicle_at)(void *ctx, int gps, float *x, float *y, float *z, int *flat, int *dead);
     /* a structure target's object's place (go-to's 0x400 form, 0x1009e9a0): 0 if none. May be NULL */
     int  (*structure_at)(void *ctx, int tgt, float *x, float *y, float *z);
+    /* a vehicle or structure the group reached while tracking it (0x10066dcd) */
+    int  (*contact_seen)(void *ctx, int kind, int index, int group);
 } obj_world;
 
 typedef struct {
@@ -72,15 +74,20 @@ typedef struct {
     unsigned       nav_seen[0x80]; /* groups that visited each nav (nav +0x26) */
     int            now;           /* sim seconds */
     int            player_running; /* the player's vehicle has started (flag 0x2000, state 2): navs count visits */
+    unsigned       network_groups; /* groups represented by the LAN roster */
 } objectives;
 
 /* the player's GPS record (role 0) isn't in the shipped records (the shell writes USERSTAR.BWD): pass the player's
  * mask (the shell's 0x4006 widened, 0x4007), the index the sim uses for it and the wingmen the launch wrote (bit 0 slot
  * 1, bit 1 slot 2; their records register after the player's with the same mask, as vehicle indices -2 / -3) */
 int  objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates);
+/* Bind a LAN player to the authored ENnnSTAR target for its group. */
+void objectives_add_network_player(objectives *o, int group, int gps);
 void objectives_free(objectives *o);
 /* once a sim second; returns the player's group state (GROUP_*) */
 int  objectives_tick(objectives *o, int sim_ticks, const obj_world *w, int player_group);
+/* Test the selected nav and mark it visited. Returns 1 within its nonzero radius while the gear runs. */
+int  objectives_visit_nav(objectives *o, const obj_world *w, int group, int nav);
 /* the objective's type as the sim sees it (a called radio objective reads 0x10000) */
 unsigned objectives_type(const objectives *o, int g, int k);
 /* the mission channel (0x100096c3 / 0x100097a7 / 0x1000988b): for slot 0..2 (radio type 0x8000 + slot) the player's

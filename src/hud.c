@@ -3,6 +3,7 @@
 #include "shp.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,7 +108,8 @@ static const char *shape_name(int i)
         [61] = "H%cRMISLK", [63] = "HWAYPNT0", [64] = "HWAYPNT1", [65] = "HWAYPNT2", [66] = "HWAYPNT3",
         [67] = "HWAYPNT4", [68] = "HWAYPNT5", [69] = "HWAYPNT6", [70] = "HWAYPNT7", [71] = "HWAYPNT8",
         [72] = "HOFFDOWN", [73] = "HOFFLEFT", [74] = "HOFFRIGH", [75] = "HOFFUPWD", [76] = "H%cTARGT1",
-        [77] = "H%cTARGT2", [78] = "H%cTARGT3", [79] = "H%cTARGT4", [81] = "PAUSELGE", [82] = "HCMPSFRN",
+        [77] = "H%cTARGT2", [78] = "H%cTARGT3", [79] = "H%cTARGT4", [80] = "HMISLTGT",
+        [81] = "PAUSELGE", [82] = "HCMPSFRN",
     };
     return fixed[i];
 }
@@ -204,15 +206,14 @@ void hud_state_simple(hud_state *st, float heading, float kph)
     st->tgt_contact = st->nav_contact = -1;
     st->radar_range = 200000;
     st->radar_mode = 1;
+    st->layout = (hg_hud_layout){.mfd = {[MFD_SPEED] = MFD_THROTTLE}, .weapons = 1, .compass = 1, .radar_mode = 1};
 }
 
-static void put(hud *h, int x, int y, uint8_t c)
+static void put_rgb(hud *h, int x, int y, uint32_t rgb)
 {
     if (x < h->cx0 || y < h->cy0 || x > h->cx1 || y > h->cy1) return;
     x += h->offset;
     if (x < 0 || x >= h->canvas_w || y < 0 || y >= 480) return;
-    const uint8_t *p = h->pal[h->rm ? h->rm[c] : c];
-    uint32_t rgb = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
     if (h->height == 480) {
         h->color[(size_t)y * h->width + x] = rgb;
         return;
@@ -224,6 +225,12 @@ static void put(hud *h, int x, int y, uint8_t c)
     for (int row = y0; row < y1; row++)
         for (int col = x0; col < x1; col++)
             h->color[(size_t)row * h->width + col] = rgb;
+}
+
+static void put(hud *h, int x, int y, uint8_t c)
+{
+    const uint8_t *p = h->pal[h->rm ? h->rm[c] : c];
+    put_rgb(h, x, y, 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
 }
 
 static void window(hud *h, int x0, int y0, int x1, int y1) { h->cx0 = x0; h->cy0 = y0; h->cx1 = x1; h->cy1 = y1; }
@@ -503,6 +510,35 @@ static void message_bar(hud *h, const char *msg)
     window(h, 0, 0, 639, 479);
 }
 
+static void radar_panel(hud *h, const hud_state *st, const int r[4], bool inset)
+{
+    int cx = (r[0] + 1 + r[2]) >> 1, cy = (r[1] + 1 + r[3]) >> 1;
+    const int rclip = (r[2] - r[0] + 1) / 2 - 1, rline = rclip - 1;
+    float scale = (float)(r[2] - r[0] + 1) / (st->radar_range > 0 ? st->radar_range : 200000.0f);
+    window(h, r[0], r[1], r[2], r[3]);
+    if (inset) {
+        for (int y = r[1]; y <= r[3]; y++)
+            for (int x = r[0]; x <= r[2]; x++) put(h, x, y, 0);
+        line(h, r[0], r[1], r[2], r[1], 20);
+        line(h, r[2], r[1], r[2], r[3], 20);
+        line(h, r[2], r[3], r[0], r[3], 20);
+        line(h, r[0], r[3], r[0], r[1], 20);
+    }
+    for (int s = -1; s <= 1; s += 2)
+        line(h, cx, cy, cx + (int)(s * 0.70710678f * rline), cy - (int)(0.70710678f * rline), 0x1c);
+    for (int i = 0; i < st->ncontacts; i++) {
+        float x = st->contact[i].x * scale, y = -st->contact[i].z * scale;
+        if (!(fabsf(x) < rclip + 1 && fabsf(y) < rclip + 1)) continue;
+        int dx = (int)x, dy = (int)y;
+        if (dx * dx + dy * dy > rclip * rclip) continue;
+        int k = st->contact[i].kind;
+        const hg_shape *s = &h->radar[k];
+        if (i == st->tgt_contact || i == st->nav_contact) s = k <= HUD_RADAR_NEUTRAL ? &h->radar[5 + k] : &h->radar[8];
+        blit(h, s, cx + dx, cy + dy);
+    }
+    window(h, 0, 0, 639, 479);
+}
+
 void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3], const hud_state *st)
 {
     h->color = color;
@@ -514,6 +550,8 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
     int center = (h->canvas_w - 640) / 2;
     int left = st->hud_original ? center : 0;
     int right = st->hud_original ? center : h->canvas_w - 640;
+    int flight_side = h->faction ? right : left;
+    int weapon_side = h->faction ? left : right;
     screen_window(h, 0);
     /* the windows draw before the nav marker (0x10021519: the windows' +0x13c, then 0x100538b0 -> 0x10054ae9); window
      * 12's (0x100acc00) keeps the target's projection, in or out of view, whenever it has a target; without one the
@@ -537,6 +575,14 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
      * height; the map (mode 4, 0x1011f4d8): the navs and the target / nav marks at their projections */
     int big[4] = {frac_of(640, 0x2148), 0, frac_of(640, 0xdeb8), 479};
     if (st->radar_mode == 4) {
+        int cx = h->canvas_w / 2, cy = 240;
+        float reach = hypotf((float)cx, (float)cy);
+        for (int s = -1; s <= 1; s += 2) {
+            float a = (st->heading + s * 45.0f) * 3.14159265f / 180.0f;
+            line(h, cx, cy, cx + (int)(sinf(a) * reach), cy - (int)(cosf(a) * reach), 0x1c);
+        }
+        snprintf(buf, sizeof buf, "Bearing: %.1f", hd);
+        text(h, left + 5, 24, buf, 0x09);
         for (int i = 0; i < st->ncontacts; i++) {
             int k = st->contact[i].kind, hl = i == st->tgt_contact || i == st->nav_contact;
             if (!hl && k != HUD_RADAR_NAV && k != HUD_RADAR_NAV_SEEN) continue;   /* 0x100889c9, 0x100885f3 */
@@ -545,36 +591,17 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
             blit(h, s, (int)st->contact[i].x, (int)st->contact[i].z);
         }
     } else if (!st->hud_off && (st->radar_mode == 1 || st->radar_mode == 2)) {
-        screen_window(h, st->radar_mode == 2 ? center : left);
-        const int *r = st->radar_mode == 2 ? big : h->wr[0];
-        int cx = (r[0] + 1 + r[2]) >> 1, cy = (r[1] + 1 + r[3]) >> 1;
-        const int rclip = (r[2] - r[0] + 1) / 2 - 1, rline = rclip - 1;
-        float scale = (float)(r[2] - r[0] + 1) / (st->radar_range > 0 ? st->radar_range : 200000.0f);
-        window(h, r[0], r[1], r[2], r[3]);
-        for (int s = -1; s <= 1; s += 2) {
-            float a = s * 45.0f * 3.14159265f / 180.0f;
-            line(h, cx, cy, cx + (int)(sinf(a) * rline), cy - (int)(cosf(a) * rline), 0x1c);
-        }
-        for (int i = 0; i < st->ncontacts; i++) {
-            float x = st->contact[i].x * scale, y = -st->contact[i].z * scale;
-            int hl = i == st->tgt_contact || i == st->nav_contact;
-            int dx = (int)x, dy = (int)y;
-            if (dx * dx + dy * dy > rclip * rclip) continue;
-            int k = st->contact[i].kind;
-            const hg_shape *s = &h->radar[k];
-            if (hl) s = k <= HUD_RADAR_NEUTRAL ? &h->radar[5 + k] : &h->radar[8];
-            blit(h, s, cx + (int)x, cy + (int)y);
-        }
-        window(h, 0, 0, 639, 479);
+        screen_window(h, st->radar_mode == 2 ? center : flight_side);
+        radar_panel(h, st, st->radar_mode == 2 ? big : h->wr[0], false);
     }
 
     if (!st->hud_off) {
-    screen_window(h, left);
+    screen_window(h, flight_side);
     /* compass, window 24 at (26, 0), hot spot (94, 94) (0x10055924): the ring HNCOMPS1 turned clockwise by that reading
      * (so the letter of the direction faced is at the top), the frame HNCOMPS0, the selected nav's marker HCMPSWPT
      * and the target's (HCMPSTGT for an enemy, HCMPSFRN otherwise) turned to their bearings, then the heading in
      * colour 0x0c at (165, 13) */
-    {
+    if (st->layout.compass) {
         int x0 = h->wr[24][0], y0 = h->wr[24][1], hx = x0 + h->hot[24][0], hy = y0 + h->hot[24][1];
         blit_rot(h, &h->s[1], hx, hy, hd);
         blit(h, &h->s[0], x0, y0);
@@ -675,8 +702,9 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
 
     /* the reticle (0x1005413c) at the aim point's projection (0x10055de4), its shape by the selected weapon */
     if (st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) blit(h, &h->s[st->ret_shape], (int)st->ret_x, (int)st->ret_y);
+    if (st->missile_on) blit(h, &h->s[80], (int)st->missile_x, (int)st->missile_y);
 
-    screen_window(h, right);
+    screen_window(h, weapon_side);
     /* damage display, window 1 at (519, 0), hot spot (29, 7) (0x1009f290): the grid, then the seven parts, each
      * through a remap by its zone's damage level, 15 - (int)((internal / 2 + armor / 2) x 3 / zone +0x38): 0 -> table
      * 5 (as drawn), 1-7 -> 7, 8-14 -> 4, 15 -> 8 (a 15 with internal points left reads 14). Parts: backpack 7, head 1,
@@ -698,11 +726,11 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
         h->rm = NULL;
     }
 
-    screen_window(h, left);
+    screen_window(h, flight_side);
     /* speed, window 18 at (0, 2) (0x100b336b -> 0x10041c28): HNSPED00, then the level shape for the throttle
      * setting, (int)(control +8 x 11 / (1/128)) = throttle x 22 (0..21); the speed "%3d" = |velocity| x 6 x 1.38
      * in colour 0x0c (0x14 going backward) at the window's hot spot, "Kph" below */
-    {
+    if (st->layout.mfd[MFD_SPEED] == MFD_THROTTLE) {
         int lvl = (int)(st->throttle * 22.0f);
         if (lvl < 0) lvl = 0;
         if (lvl > 21) lvl = 21;
@@ -715,14 +743,27 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, const uint8_t (*pal)[3
         text(h, tx, ty, buf, c);
         text(h, tx, ty + h->font.height, "Kph", c);
     }
+    if (st->layout.mfd[MFD_SPEED] == MFD_RADAR && st->inset_radar)
+        radar_panel(h, st, h->wr[18], true);
+    if (st->inset) {
+        /* The secondary camera viewport is at (517,229) in the retail 640 x 480 view. */
+        screen_window(h, right);
+        for (int y = 0; y < HUD_MFD_H; y++)
+            for (int x = 0; x < HUD_MFD_W; x++) put_rgb(h, 517 + x, 229 + y, st->inset[y * HUD_MFD_W + x]);
+        if (st->layout.mfd[MFD_SPEED] == MFD_COCKPIT && st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) {
+            window(h, 517, 229, 517 + HUD_MFD_W - 1, 229 + HUD_MFD_H - 1);
+            blit(h, &h->s[st->ret_shape], 517 + HUD_MFD_W / 2, 229 + HUD_MFD_H / 2);
+        }
+    }
 
-    screen_window(h, right);
+    screen_window(h, weapon_side);
     /* weapon panels, windows 3..10 at (523, 135 + 29k): one per weapon slot (0x100b9e60). HNWEPNBX at the corner, the
      * weapon's icon at the hot spot (39, 4) (high resolution only; its damaged icon once its zone is destroyed), the
      * ammunition (when above 0) at (8, 0) and the short name at (8, 10) in colour 0x0f (a slot of kind 1, subkind 0);
      * the selected slot (gear block +0x4fc, 0 at the start) gets its window's border in that colour (0x10076871). */
-    for (int k = 0; k < h->g.nweapons && k < 8; k++) {
+    for (int k = 0; st->layout.weapons && k < h->g.nweapons && k < 8; k++) {
         const gear_weapon *wp = &h->g.weapon[k];
+        if (wp->type < 0) continue;
         const int *r = h->wr[3 + k];
         int x = r[0], y = r[1], x1 = r[2], y1 = r[3];
         window(h, x, y, x1, y1);   /* each window draws into its own rectangle */

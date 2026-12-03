@@ -7,6 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 
+static float flat_start(void *ctx, float x, float z, float n[3])
+{
+    (void)ctx; (void)x; (void)z; (void)n;
+    return 73.0f;
+}
+
 int main(void)
 {
     int bad = 0;
@@ -31,7 +37,7 @@ int main(void)
     ok = fabsf(dh - 127.5f) < 3.0f;
     printf("sim: a 1.5 s turn at full speed turns %.1f degrees (original 127.5) %s\n", dh, ok ? "ok" : "FAIL");
     bad += !ok;
-    /* the player's gear: stopped, its throttle creeps at 1/512 (0x10060f86); reverse halves the speed */
+    /* The idle player stays put until a turn requests the creep throttle at 0x10060f86. */
     sim_gear p;
     sim_control c;
     memset(&c, 0, sizeof c);
@@ -39,9 +45,14 @@ int main(void)
     p.player = 1;
     p.per_tick = 1;
     for (int t = 0; t < 2000; t++) sim_gear_step(&p, &c, 1, 1, NULL, NULL);
-    ok = fabsf(p.speed - SIM_HUNTER_TOP_SPEED / 512) < 0.01f;
-    printf("sim: the stopped player's gear creeps at %.3f (top / 512) %s\n", p.speed, ok ? "ok" : "FAIL");
+    ok = p.speed == 0 && p.thr.cur == 1.0f / 64;
+    c.turn = 1;
+    for (int t = 0; t < 2000; t++) sim_gear_step(&p, &c, 1, 1, NULL, NULL);
+    ok = ok && fabsf(p.speed - SIM_HUNTER_TOP_SPEED / 512) < 0.01f;
+    printf("sim: the player's gear stays at idle and creeps at %.3f (top / 512) while turning %s\n",
+           p.speed, ok ? "ok" : "FAIL");
     bad += !ok;
+    c.turn = 0;
     c.throttle = 1; c.reverse = 1;
     sim_gear_step(&p, &c, 1, 1, NULL, NULL);
     c.reverse = 0;
@@ -65,6 +76,42 @@ int main(void)
     }
     ok = (ev & SIM_EV_JUMP_START) && (ev & SIM_EV_JUMP_END) && p.jumps == 9 && top > 1000 && landed;
     printf("sim: a jump rises %.0f and lands, %d jumps left %s\n", top - 245.3f, p.jumps, ok ? "ok" : "FAIL");
+    bad += !ok;
+    /* The previous frame's shells change the tilt target for one frame through the existing lag. */
+    sim_gear_init(&p, 0, 245.3f, 0, 0, SIM_HUNTER_TOP_SPEED, 245.3f);
+    memset(&c, 0, sizeof c);
+    c.torso_tilt = -10;
+    c.recoil = 50;
+    sim_gear_step(&p, &c, 4, 1, NULL, NULL);
+    ok = p.tilt.target == -46 && p.tilt.cur == 0;
+    c.recoil = 0;
+    sim_gear_step(&p, &c, 4, 1, NULL, NULL);
+    ok = ok && p.tilt.target == -10 && p.tilt.cur < 0 && p.tilt.cur > -46;
+    printf("sim: running recoil kicks the tilt lag and returns its target to the input %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
+    /* Mission 1, stock Hunter, HGSIM 1.2 under Wine. Replay the frame durations after the first full-throttle input. */
+    static const int frame_ticks[] = {17, 15, 16, 27, 31, 17, 12, 11, 12, 12, 13, 13, 14, 13, 13, 16, 13, 14, 15, 16};
+    sim_gear_init(&p, 0, 318.272766f, 70690.0f, 180, SIM_HUNTER_TOP_SPEED, 245.272751f);
+    p.player = 1;
+    p.ground_drive = 0;
+    p.thr.target = 1.0f / 32;
+    memset(&c, 0, sizeof c);
+    c.throttle = 1023.0f / 1024;
+    ok = 1;
+    for (unsigned i = 0; i < sizeof frame_ticks / sizeof frame_ticks[0]; i++) {
+        sim_gear_step(&p, &c, frame_ticks[i], 1, flat_start, NULL);
+        ok &= p.on_ground && p.ground_drive == (i % 2 == 0);
+    }
+    ok &= fabsf(p.z - 69704.5f) < 1 && fabsf(p.vz + 5.0003f) < 0.01f;
+    printf("sim: sampled Hunter launch at z %.2f (original 69704.50), vz %.3f %s\n", p.z, p.vz, ok ? "ok" : "FAIL");
+    bad += !ok;
+    /* At one tick per frame, low throttle still starts the player moving over the same terrain. */
+    sim_gear_init(&p, 0, 318.272766f, 70690.0f, 180, SIM_HUNTER_TOP_SPEED, 245.272751f);
+    p.player = 1;
+    c.throttle = 1.0f / 9.0f;
+    for (int i = 0; i < 400; i++) sim_gear_step(&p, &c, 1, 1, flat_start, NULL);
+    ok = p.z < 70590.0f && p.vz < -0.5f && p.on_ground;
+    printf("sim: low throttle at 200 frames/s moves %.0f units, vz %.3f %s\n", 70690.0f - p.z, p.vz, ok ? "ok" : "FAIL");
     bad += !ok;
     return bad;
 }

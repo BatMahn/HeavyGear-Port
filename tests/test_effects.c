@@ -110,6 +110,18 @@ int main(void)
     sp_n = 0;
     effects_splash(&fx, 1);
     CHECK(sp_n == 1 && sp_r == 20.0f && !sp_veh);
+    const float at[3] = {0, 500, 0};
+    const float pose[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    CHECK(effects_detach(&fx, 60, at, pose, 0));
+    CHECK(effects_detach(&fx, 61, at, pose, 1));
+    CHECK(effects_detach(&fx, 62, at, pose, 1));
+    CHECK(fx.flying == 3);
+    effects_reclaim(&fx, 62);
+    effects_reclaim(&fx, 62);
+    CHECK(fx.flying == 2);
+    shown[62] = 0;
+    effects_tick(&fx, 1810);
+    CHECK(fx.flying == 0 && !shown[60] && shown[61] && !shown[62]);
     if (!fails) printf("test_effects: ok\n");
     return fails != 0;
 }

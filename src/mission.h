@@ -148,6 +148,7 @@ typedef struct {
     int          tod_start;        /* INIT +0x10: the starting time of day, 0 dawn, 1 day, 2 dusk, 3 night */
     int32_t      day_length;       /* PLNT +0x14: a day's length in seconds (0x10110090) */
     int32_t      map_bottom;       /* PLNT +0x30: negative values extend the map below y = 0 */
+    int          damage_light;     /* PLNT +0x3c: damaged parts' light rows move toward 15 */
     char         luma[17];         /* LTBL: the luma table (TBL) */
     int          view_distance;   /* VIEW chunk (+4), e.g. 50000 */
     /* LITE (the ART record; HGSIM 0x100c1152, into the eyepoint at 0x1011f908 + 0x1c..0x2a, and 0x1011fa34) */
@@ -178,6 +179,8 @@ typedef struct {
 } mission;
 
 int  mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t errlen);
+/* local_blocks matches the per-record transform scope of older LAN clients. */
+int  mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blocks, char *err, size_t errlen);
 /* the engine's turn matrix (0x10051fb0, order 0): pitch ax, yaw ay, roll az in degrees -> Ry Rx Rz, rows */
 void mission_rot(float ax, float ay, float az, float r[9]);
 void mission_free(mission *m);

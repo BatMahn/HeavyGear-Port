@@ -199,13 +199,52 @@ static int find_tag(const gearmodel *g, const char *tag)
     return -1;
 }
 
+static void rotate_control(float out[9], float pitch, float yaw, float roll, int before)
+{
+    const float rad = 3.14159265f / 180.0f;
+    float sx = sinf(pitch * rad), cx = cosf(pitch * rad), sy = sinf(yaw * rad), cy = cosf(yaw * rad);
+    float sz = sinf(roll * rad), cz = cosf(roll * rad);
+    /* R = Ry(yaw) Rx(pitch) Rz(roll). */
+    const float m[9] = {
+        cy * cz + sy * sx * sz, -cy * sz + sy * sx * cz, sy * cx,
+        cx * sz, cx * cz, -sx,
+        -sy * cz + cy * sx * sz, sy * sz + cy * sx * cz, cy * cx
+    };
+    if (before) m3mul(m, out, out);
+    else m3mul(out, m, out);
+}
+
+static void controls_q(const gearmodel *g, float local[96][9], const gearmodel_controls *c, int head)
+{
+    int hip = find_tag(g, "TRHP"), torso = find_tag(g, "TRSO");
+    int arm = find_tag(g, g->vclass == 9 ? "LASH" : "RASH");
+    int neck = find_tag(g, "HDHD");
+    if (hip >= 0) rotate_control(local[hip], c->pitch, 0, c->roll, 1);
+    if (torso >= 0) rotate_control(local[torso], c->tilt / 6.0f, c->twist / 1.5f, 0, 0);
+    if (arm < 0) return;
+    /* 0x100600aa: start at the eye, extend along the aim to its lagged distance, then measure from the shoulder. */
+    const float rad = 3.14159265f / 180.0f;
+    const float *arm_at = g->rec[arm];
+    const float *eye_m = g->found_eye && g->eye_rec >= 0 && g->eye_rec < 96 ? g->rec_m[g->eye_rec] : NULL;
+    float tilt = c->tilt * rad, yaw = c->twist * rad;
+    if (eye_m) yaw = atan2f(eye_m[2], eye_m[8]) + c->twist * (rad / 4.0f);
+    float d = c->aim_dist > 0 ? c->aim_dist : 50000.0f;
+    float dx = g->eye[0] - arm_at[0] + d * cosf(tilt) * sinf(yaw);
+    float dy = g->eye[1] + g->eye_local[1] - arm_at[1] - d * sinf(tilt);
+    float dz = g->eye[2] - arm_at[2] + d * cosf(tilt) * cosf(yaw);
+    float aim = -atan2f(dy, hypotf(dx, dz)) / rad - c->tilt / 3.0f;
+    rotate_control(local[arm], aim, c->twist / 2.0f, 0, 0);
+    if (neck >= 0 && head) rotate_control(local[neck], aim / 2.0f, c->twist / 2.0f, 0, 0);
+}
+
 /* the skeleton from rec_q: the parts', points' and eye's places and rotations; with set_stand the standing height
  * becomes the lower sole's depth, else the parts are lowered to keep that sole on the ground */
-static void pose_q(gearmodel *g, unsigned flags, int set_stand)
+static void pose_q(gearmodel *g, unsigned flags, int set_stand, const gearmodel_controls *control, int head)
 {
     static const float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     float local[96][9];
     for (int i = 0; i < 96; i++) anim_quat_matrix(g->rec_q[i], local[i]);
+    if (control) controls_q(g, local, control, head);
     /* the records in order: a parent always comes before its children */
     float pos[96][3];
     for (int i = 0; i < g->nrec && i < 96; i++) {
@@ -258,20 +297,20 @@ void gearmodel_pose(gearmodel *g, const anim3di *an)
             int r = find_tag(g, an->track[t].tag);
             if (r >= 0) memcpy(g->rec_q[r], an->track[t].q0, sizeof g->rec_q[r]);
         }
-    pose_q(g, 0, 1);
+    pose_q(g, 0, 1, NULL, 1);
 }
 
-void gearmodel_animate(gearmodel *g, const anim_player *p, unsigned flags, int head)
+void gearmodel_animate(gearmodel *g, const anim_player *p, unsigned flags, int head, const gearmodel_controls *control)
 {
-    if (!p->an) return;
-    for (int t = 0; t < p->an->ntracks; t++) {
+    if (!p->an && !control) return;
+    for (int t = 0; p->an && t < p->an->ntracks; t++) {
         float q[4];
         if (anim_track_q(p, t, q)) continue;
         if (!head && !memcmp(p->an->track[t].tag, "HDHD", 4)) continue;
         int r = find_tag(g, p->an->track[t].tag);
         if (r >= 0) memcpy(g->rec_q[r], q, sizeof q);
     }
-    pose_q(g, flags, 0);
+    pose_q(g, flags, 0, control, head);
 }
 
 int gearmodel_stand(gearmodel *g, hg_archive *a, const int *types, const int *kinds, int nweapons, int version)

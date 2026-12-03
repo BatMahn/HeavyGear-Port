@@ -8,12 +8,12 @@ traced. Heavy Gear runs on a later generation of the MechWarrior 2 engine. The M
 compare against, never as code: every format and value here is taken from Heavy Gear's own binaries and data.
 Portable C99 with SDL3; builds on macOS, Linux and Windows. You need your own copy of the game's two CDs (see "Setting up the game folder": no installation needed).
 
-## Status (2026-11-20, v1.0.2)
+## Status
 
 **Playable.** The story campaign, training, Tour of Duty (with the original's random mission generator) and LAN
-multiplayer, with the original's AI, gear simulation, animations, HUD, views, sounds and both looks (SOFTWARE and 3D).
-Every value is traced from the original binaries (docs/RE_NOTES.md). KNOWN_ISSUES.md lists what is still missing or
-different; CHANGELOG.md lists what each release added.
+multiplayer, with AI, gear simulation, animations, HUD, views, sounds and both looks (SOFTWARE and 3D).
+See `docs/RE_NOTES.md` for comparisons with the original, `KNOWN_ISSUES.md` for remaining differences, and
+`CHANGELOG.md` for release history.
 
 - **Data:**
   - HEAVYG.MAP / HEAVYG.PRJ, including the PKWARE-imploded and zlib-packed records. All 19,545 records unpack, with
@@ -34,7 +34,8 @@ different; CHANGELOG.md lists what each release added.
 - **heavygear:** the front end (HGSHELL's screens and state machine, traced): main menu, game selection with saved
   games (CHARINFO.HG1, the original's format), the landship, the briefing with its campaign map and summary, the
   situation map, the squad panel, the gear editor (the original's design model and 3D view), launching the mission and
-  the debriefing. See KNOWN_ISSUES for what's missing.
+  the debriefing. During a narrated 3D briefing, use the arrow keys to turn the camera or the numeric keypad's
+  2/4/6/8 and +/− keys to move it. See KNOWN_ISSUES for the remaining parity gaps.
 - **Sound:** the mission's music from the game CD's tracks (read straight from a CD image, or WAV rips; see
   FOLDER_SETUP.md), the front end's screen sounds and the briefing narration; in missions the weapons, hits and
   impacts placed around you, and the spoken lines (objectives, mission results, the gear's computer) from the
@@ -46,7 +47,7 @@ different; CHANGELOG.md lists what each release added.
 
 Looks: **SOFTWARE** (the original's 8-bit software renderer: XEL texels through its lighting tables) and **3D** (the
 Direct3D renderer's textures, the 1.2 patch's textures, particles and lighting), picked by the options' Graphics Type
-(hgsnd.cfg) or L in a mission.
+(hgsnd.cfg) or Ctrl+L in a mission.
 
 docs/RE_NOTES.md holds everything traced so far, with addresses, and how it compares with MechWarrior 2.
 KNOWN_ISSUES.md lists what is still open.
@@ -202,12 +203,17 @@ heavygear <game folder>                  the front end and the game; in a missio
                                          1-9 / 0 / = / - throttle, arrows turn the legs, Shift + arrows side-step,
                                          Ctrl + arrows glance; mouse / Comma / Period / Up / Down the torso, M feet to
                                          torso, Keypad 5 reset; W skate, J jump jets, Tab crouch, S stand, Backspace
-                                         reverse; Space fire, Enter next weapon; T / Y / F target any / enemy /
+                                         reverse; Space fire, Enter next weapon, hold P to drop or recover a
+                                         handheld weapon in single player; Shift+1/2/3 assign weapon group,
+                                         Semicolon fire current group, Num Lock / Keypad Divide / Keypad Multiply
+                                         fire groups 1/2/3, Backslash toggle group fire; Ctrl+Alt+X self-destruct;
+                                         T / Y / F target any / enemy /
                                          friend (Shift back), E nearest enemy, Q under the reticle, N nav; C cockpit /
                                          outside, F10 missile view, F9 target display, F8 map, F11 HUD, Z zoom, X radar
                                          zoom; F1 mission channel, F2-F7 squad mates, F12 objectives; Esc the menu;
                                          Alt+P / Pause to pause a single-player mission, any key to resume;
-                                         Ctrl + ` free camera; L the look
+                                         A autopilot, I infrared, L enhanced vision (when installed);
+                                         Ctrl + ` free camera, Ctrl+L renderer look
 heavygear <game folder> -w              in a window (it starts in borderless full screen; Alt+Enter switches at any
                                          time; HG_WINDOWED=1 does the same as -w)
 heavygear with HG_MISSION=m01            a mission straight away (HG_GEAR picks the gear); HG_NET_HOST=<port> /
@@ -219,7 +225,7 @@ hgprj  <game folder> list | verify | get NAME.EXT out | extract outdir
 ```
 
 Missions follow the window or fullscreen aspect ratio. Wider displays show more to the sides at the same vertical
-field of view, with radar and speed on the left and damage and weapons on the right. The mission viewport supports
+field of view. The cockpit panels extend toward the edges in their original faction layout. The mission viewport supports
 ratios from 4:3 to 4:1. The menus and cutscenes use their original 4:3 presentation.
 
 In a mission, press Esc and then 6 for Display. Keys 1–5 change the aspect ratio, HUD layout, antialiasing,
@@ -228,6 +234,46 @@ The Esc menu and switching away from the game window pause the simulation in sin
 Monitor Brightness previews changes in both the Software and Direct3D looks.
 Command-line options override the saved choices for that session.
 The arrow keys also work in the in-mission menu. Up and Down select an item, Left and Right adjust it, and Enter activates it.
+
+In a LAN mission, F1 opens chat for everyone and F2–F7 address other players in lobby order. Press Enter to send
+or Esc to cancel. The mission continues while you type. Team missions alternate players between the two groups in
+lobby order. Each group starts at its own waypoint and has its own objectives. In Free For All the last surviving
+player wins.
+
+In the gear editor, select a torso, head, arm or leg on the model and open Details to change its internals.
+Accept applies the edits to the design. Accept again on the editor screen to save the design and select it
+for the pilot.
+
+Autopilot steers toward the selected waypoint while you control the throttle. Steering manually disengages it.
+Tour of Duty debriefs save faction points and front-line changes. When the debrief announces a transfer offer,
+visit the Barracks to select the unit.
+
+Open **Escape → Cockpit Controls** from the front end to remap the mission keyboard controls. Select a
+category and an action, then choose **Edit**. Press a shortcut or select it from the input list. Tab switches
+between the primary and alternate binding. Choose **Unassigned** to clear a binding. **Save** stores a named
+profile, and **Accept** applies the current setup to future missions. Select **Mouse**, then **Edit**, to
+switch between drag-to-aim and classic relative mouse aiming with left-click fire and right-click weapon cycle.
+
+The View category also includes the retail game’s unassigned HUD controls. Bind **Next radar mode** to cycle
+the small radar, full radar, and off. Bind **Cycle speed display** to change the speed panel and open its
+secondary views. **Save HUD layout** writes the retail-compatible `mercs.hud`. F11 cycles the default HUD,
+the saved layout when present, and the hidden HUD.
+
+In missions, a standard SDL gamepad steers with the left stick and aims with the right. Push the left stick
+forward or back to adjust throttle. Right trigger or the bottom face button fires. The shoulders cycle
+targets and weapons. The left, right and top face buttons jump, reverse and switch views. The D-pad steps
+throttle or opens the map and targets the reticle contact. Press the left stick to skate or the right stick
+to centre the torso. Start opens the mission menu, where the D-pad navigates and the bottom and right face
+buttons confirm and go back. On a joystick, X steers, Y aims vertically, and the first four buttons
+fire, cycle weapons, target the reticle contact and cycle targets. The first hat controls cockpit glances.
+Auto-centering governs whether releasing a flight stick’s torso axis centres it. Force feedback uses SDL
+rumble on supported controllers.
+Select **Controller** in Cockpit Controls, choose a flight-stick axis or action, and click **Edit**. To calibrate an
+axis, move it in the indicated direction first, sweep to both limits, then return it to center or idle and press
+Enter. For a button, press the desired button and then Enter. Delete resets the selected control. Accept applies the
+settings, and saved profiles remember the flight stick they were configured with.
+`--rudder-axis=2 --throttle-axis=3` can override the selected extra axes for one session. The numbers are zero-based SDL
+joystick indices. The default throttle direction is full at the negative end and idle at the positive end.
 
 - `--aspect=auto` follows the display aspect. `--aspect=4:3` keeps the original mission framing.
 - `--hud=wide` anchors instruments to the edges. `--hud=original` centres the original layout.

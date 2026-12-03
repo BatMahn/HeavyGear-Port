@@ -39,11 +39,15 @@ struct modelview {
     gearmodel    gm;
     int          has;
     int          part_mesh[GEARMODEL_MAX];
+    float        scene_matrix[GEARMODEL_MAX][9];
+    float        scene_eye[3], scene_angle[3], scene_pivot[3];
+    int          briefing;
     char         gear[32];
     float        mn[3], mx[3];
     uint8_t     *luma;      /* FOG.TBL (32 x 256), NULL if absent */
     int          luma_tried;
     int          ambient;   /* the light's +0x2a: 45 (FUN_1008f502 draws a gear over the game's level with 5) */
+    uint8_t      marked[96];
     raster_target rt;
     /* the last drawing's view (for modelview_screen / modelview_pick) */
     int          drawn, vx0, vy0, vw, vh;
@@ -188,6 +192,7 @@ static int setup(modelview *v)
 
 int modelview_set_gear(modelview *v, const char *gdf)
 {
+    v->briefing = 0;
     if (!gdf || !gdf[0]) { v->has = 0; v->gear[0] = 0; return -1; }
     if (v->has && !strcmp(v->gear, gdf)) return 0;
     snprintf(v->gear, sizeof v->gear, "%s", gdf);
@@ -198,6 +203,7 @@ int modelview_set_gear(modelview *v, const char *gdf)
 
 int modelview_set_data(modelview *v, const uint8_t *d, size_t len, const char (*extra)[9])
 {
+    v->briefing = 0;
     v->gear[0] = 0;
     v->has = 0;
     if (gearmodel_parse(d, len, &v->gm)) return -1;
@@ -215,6 +221,7 @@ int modelview_set_data(modelview *v, const uint8_t *d, size_t len, const char (*
 
 int modelview_set_parts(modelview *v, const char (*model)[9], const float (*pos)[3], int n)
 {
+    v->briefing = 0;
     v->gear[0] = 0;
     v->has = 0;
     memset(&v->gm, 0, sizeof v->gm);
@@ -229,6 +236,55 @@ int modelview_set_parts(modelview *v, const char (*model)[9], const float (*pos)
     return setup(v);
 }
 
+static void prop_matrix(float m[9], const brf_prop *p)
+{
+    const float rad = 3.14159265f / 180.0f;
+    float sx = sinf(p->angle[0] * rad), cx = cosf(p->angle[0] * rad);
+    float sy = sinf(p->angle[1] * rad), cy = cosf(p->angle[1] * rad);
+    float sz = sinf(p->angle[2] * rad), cz = cosf(p->angle[2] * rad);
+    const float r[9] = {
+        cy * cz, sx * sy * cz - cx * sz, cx * sy * cz + sx * sz,
+        cy * sz, sx * sy * sz + cx * cz, cx * sy * sz - sx * cz,
+        -sy,     sx * cy,                cx * cy
+    };
+    for (int i = 0; i < 9; i++) m[i] = r[i] * p->scale[i % 3];
+}
+
+int modelview_set_briefing(modelview *v, const brf_scene *scene)
+{
+    v->gear[0] = 0;
+    v->briefing = 1;
+    memset(&v->gm, 0, sizeof v->gm);
+    memcpy(v->scene_eye, scene->eye, sizeof v->scene_eye);
+    memcpy(v->scene_angle, scene->angle, sizeof v->scene_angle);
+    for (int i = 0; i < scene->nprops && i < GEARMODEL_MAX; i++) {
+        const brf_prop *p = &scene->prop[i];
+        gearmodel_part *q = &v->gm.part[v->gm.nparts++];
+        snprintf(q->model0, sizeof q->model0, "%s", p->model);
+        q->x = p->position[0]; q->y = p->position[1]; q->z = p->position[2];
+        q->rec = q->parent = -1;
+        prop_matrix(v->scene_matrix[i], p);
+    }
+    if (setup(v)) return -1;
+    /* The shell uses the bounding box of the loaded prop origins (0x100729a4). */
+    float lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+    for (int i = 0; i < v->gm.nparts; i++) {
+        if (v->part_mesh[i] < 0) continue;
+        const float *p = scene->prop[i].position;
+        for (int k = 0; k < 3; k++) { lo[k] = fminf(p[k], lo[k]); hi[k] = fmaxf(p[k], hi[k]); }
+    }
+    for (int k = 0; k < 3; k++) v->scene_pivot[k] = lo[k] * 0.5f + hi[k] * 0.5f;
+    return 0;
+}
+
+void modelview_offset_briefing(modelview *v, const float eye[3], const float angle[3])
+{
+    for (int i = 0; i < 3; i++) {
+        v->scene_eye[i] += eye[i];
+        v->scene_angle[i] += angle[i];
+    }
+}
+
 /* The camera (traced): the shell's camera (0x10204500) sits at the origin looking along +z, unturned; its zoom
  * (+0x18) is 1.0 and its aspect (+0x44) 480 x 4/3 / 640 = 1.0 (0x10178ff3). Projection (0x10056736, set up per
  * drawing by 0x100c4a40 from the view's rectangle): centre ((x0 + 1 + x1) >> 1, (y0 + 1 + y1) >> 1), focal length
@@ -236,7 +292,11 @@ int modelview_set_parts(modelview *v, const char (*model)[9], const float (*pos)
  * The object (the design's root, 0x1011b5fd): turned 180 degrees about y (it faces the camera), then by the arrow
  * keys; placed at the root item's view place (place[]). Its quaternion becomes the matrix of 0x1003d83f, applied
  * as M v + t (0x1003c8d0): for a turn a about y, x' = x cos a + z sin a, z' = z cos a - x sin a. */
-typedef struct { float ca, sa, px, py, pz, cx, cy, f, nearz; } mv_xf;
+typedef struct {
+    float ca, sa, px, py, pz, cx, cy, f, nearz;
+    int briefing;
+    float pivot[3], cp, sp, ch, sh, cr, sr;
+} mv_xf;
 
 static void xf_setup(const modelview *v, mv_xf *t)
 {
@@ -250,14 +310,34 @@ static void xf_setup(const modelview *v, mv_xf *t)
     t->cy = (float)(((y0 + 1 + y1) >> 1) - y0);
     t->f = (float)hw * 1.0f;
     t->nearz = (float)hw * 0.5f + 1.0f;
+    t->briefing = v->briefing;
+    if (t->briefing) {
+        memcpy(t->pivot, v->scene_pivot, sizeof t->pivot);
+        t->px = t->pivot[0] - v->scene_eye[0];
+        t->py = t->pivot[1] - v->scene_eye[1];
+        t->pz = t->pivot[2] - v->scene_eye[2];
+        const float rad = 3.14159265f / 180.0f;
+        float p = -v->scene_angle[0] * rad, h = v->scene_angle[1] * rad, r = v->scene_angle[2] * rad;
+        t->cp = cosf(p); t->sp = sinf(p); t->ch = cosf(h); t->sh = sinf(h);
+        t->cr = cosf(r); t->sr = sinf(r);
+    }
 }
 
 /* a point of the model (from its root) to the camera */
 static void xf_point(const mv_xf *t, float x, float y, float z, float out[3])
 {
+    if (t->briefing) { x -= t->pivot[0]; y -= t->pivot[1]; z -= t->pivot[2]; }
     out[0] = x * t->ca + z * t->sa + t->px;
     out[1] = y + t->py;
     out[2] = z * t->ca - x * t->sa + t->pz;
+    if (t->briefing) {
+        float side = out[0] * t->ch - out[2] * t->sh;
+        float forward = out[0] * t->sh + out[2] * t->ch;
+        float up = out[1] * t->cp - forward * t->sp;
+        out[2] = out[1] * t->sp + forward * t->cp;
+        out[0] = side * t->cr + up * t->sr;
+        out[1] = up * t->cr - side * t->sr;
+    }
 }
 
 /* SOFTWARE look's luma for a vertex (the shell's lighting, 0x1003ba56 with the camera's light from the shell's set-up,
@@ -314,6 +394,66 @@ void modelview_set_ambient(modelview *v, int ambient)
     if (v) v->ambient = ambient;
 }
 
+void modelview_mark(modelview *v, const uint8_t marked[96])
+{
+    memcpy(v->marked, marked, sizeof v->marked);
+}
+
+static void mark_edge(raster_target *r, const raster_vertex *a, const raster_vertex *b)
+{
+    const float start[2] = {a->x, a->y}, delta[2] = {b->x - a->x, b->y - a->y};
+    const int limit[2] = {r->w - 1, r->h - 1};
+    float lo = 0, hi = 1;
+    for (int axis = 0; axis < 2; axis++) {
+        if (!isfinite(start[axis]) || !isfinite(delta[axis])) return;
+        if (!delta[axis]) {
+            if (start[axis] < 0 || start[axis] > limit[axis]) return;
+        } else {
+            float first = -start[axis] / delta[axis], last = (limit[axis] - start[axis]) / delta[axis];
+            lo = fmaxf(lo, fminf(first, last));
+            hi = fminf(hi, fmaxf(first, last));
+        }
+    }
+    if (hi < lo) return;
+    int max_steps = r->w > r->h ? r->w : r->h;
+    float span = fmaxf(fabsf(delta[0]), fabsf(delta[1])) * (hi - lo);
+    int steps = (int)fmaxf(1, fminf((float)max_steps, ceilf(span)));
+    for (int i = 0; i <= steps; i++) {
+        float t = lo + (hi - lo) * ((float)i / (float)steps);
+        float sx = roundf(a->x + t * delta[0]), sy = roundf(a->y + t * delta[1]);
+        if (!(sx >= 0 && sx < r->w && sy >= 0 && sy < r->h)) continue;
+        int x = (int)sx, y = (int)sy;
+        size_t pixel = (size_t)y * r->w + x;
+        float depth = a->iw + t * (b->iw - a->iw);
+        if (depth * 1.005f < r->depth[pixel]) continue;
+        r->color[pixel] = 0xff00fc00u;
+        r->depth[pixel] = fmaxf(r->depth[pixel], depth);
+    }
+}
+
+typedef struct {
+    float x, y, z;
+    float u, v, light, lum;
+} model_vertex;
+
+static int clip_model_near(const model_vertex *in, int n, float near, model_vertex *out)
+{
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        const model_vertex *a = &in[i], *b = &in[(i + 1) % n];
+        int a_seen = a->z >= near, b_seen = b->z >= near;
+        if (a_seen) out[count++] = *a;
+        if (a_seen == b_seen) continue;
+        float t = (near - a->z) / (b->z - a->z);
+        out[count++] = (model_vertex){
+            a->x + t * (b->x - a->x), a->y + t * (b->y - a->y), near,
+            a->u + t * (b->u - a->u), a->v + t * (b->v - a->v),
+            a->light + t * (b->light - a->light), a->lum + t * (b->lum - a->lum)
+        };
+    }
+    return count;
+}
+
 void modelview_draw(modelview *v, uint32_t *out, const uint8_t (*pal)[3], int x0, int y0, int x1, int y1,
                     const float place[3], float turn)
 {
@@ -341,28 +481,51 @@ void modelview_draw(modelview *v, uint32_t *out, const uint8_t (*pal)[3], int x0
         rel[0] = 0.0f - tp[0]; rel[1] = 10000.0f - tp[1]; rel[2] = -3000.0f - tp[2];
         for (int j = 0; j < ms->npolys; j++) {
             const mv_poly *q = &ms->p[j];
-            raster_vertex rv[WTB_MAX_POLY];
+            model_vertex vertices[WTB_MAX_POLY], clipped[WTB_MAX_POLY * 2];
+            const model_vertex *front = vertices;
+            int behind = 0;
             int ok = 1;
             for (int k = 0; k < q->n && ok; k++) {
                 const wtb_vertex *mv = &ms->v[q->idx[k]];
                 float c[3];
-                xf_point(&t, mv->x + pt->x, mv->y + pt->y, mv->z + pt->z, c);
-                if (c[2] < t.nearz) { ok = 0; break; }
-                float lit, iz = 1.0f / c[2];
-                rv[k].lum = vertex_luma(rel, mv, &lit, v->ambient);
-                rv[k].x = t.cx + c[0] * t.f * iz;
-                rv[k].y = t.cy - c[1] * t.f * iz;
-                rv[k].iw = iz; rv[k].u = mv->u; rv[k].v = mv->v;
-                rv[k].r = rv[k].g = rv[k].b = lit;
-                rv[k].fog = 1.0f;
+                float x = mv->x, y = mv->y, z = mv->z;
+                if (v->briefing) {
+                    const float *m = v->scene_matrix[i];
+                    x = m[0] * mv->x + m[1] * mv->y + m[2] * mv->z;
+                    y = m[3] * mv->x + m[4] * mv->y + m[5] * mv->z;
+                    z = m[6] * mv->x + m[7] * mv->y + m[8] * mv->z;
+                }
+                xf_point(&t, x + pt->x, y + pt->y, z + pt->z, c);
+                if (!isfinite(c[0]) || !isfinite(c[1]) || !isfinite(c[2])) { ok = 0; break; }
+                behind += c[2] < t.nearz;
+                float lit;
+                float lum = vertex_luma(rel, mv, &lit, v->ambient);
+                vertices[k] = (model_vertex){c[0], c[1], c[2], mv->u, mv->v, lit, lum};
             }
-            if (!ok) continue;
+            if (!ok || behind == q->n) continue;
+            int n = q->n;
+            if (behind) {
+                n = clip_model_near(vertices, n, t.nearz, clipped);
+                front = clipped;
+            }
+            raster_vertex rv[WTB_MAX_POLY * 2];
+            for (int k = 0; k < n; k++) {
+                const model_vertex *p = &front[k];
+                float iz = 1.0f / p->z;
+                rv[k] = (raster_vertex){
+                    .x = t.cx + p->x * t.f * iz, .y = t.cy - p->y * t.f * iz, .iw = iz,
+                    .u = p->u, .v = p->v, .r = p->light, .g = p->light, .b = p->light,
+                    .fog = 1.0f, .lum = p->lum
+                };
+            }
             const raster_texture *tx = NULL;
             if (q->tex >= 0) {
                 const mv_tex *e = &v->tex[q->tex];
                 tx = sw && e->xel ? &e->xrt : e->px ? &e->rt : NULL;
             }
-            for (int k = 1; k + 1 < q->n; k++) raster_triangle(&v->rt, &rv[0], &rv[k], &rv[k + 1], tx, q->color);
+            for (int k = 1; k + 1 < n; k++) raster_triangle(&v->rt, &rv[0], &rv[k], &rv[k + 1], tx, q->color);
+            if (pt->rec >= 0 && pt->rec < (int)sizeof v->marked && v->marked[pt->rec])
+                for (int k = 0; k < n; k++) mark_edge(&v->rt, &rv[k], &rv[(k + 1) % n]);
         }
     }
     for (int j = 0; j < h; j++) {

@@ -201,6 +201,11 @@ static const combat_shot *view_missile_at(const combat_shots *shots, view_missil
     return shot->active && shot->serial == missile.serial ? shot : NULL;
 }
 
+const combat_shot *views_last_missile(const views *v, const combat_shots *shots)
+{
+    return view_missile_at(shots, v->last_missile);
+}
+
 void views_note_missiles(views *v, const combat_shots *shots, int player)
 {
     for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
@@ -213,7 +218,7 @@ void views_note_missiles(views *v, const combat_shots *shots, int player)
 
 void views_open_missile(views *v, const combat_shots *shots)
 {
-    if (v->view == VIEW_ORDINANCE || !view_missile_at(shots, v->last_missile)) return;
+    if (v->view == VIEW_ORDINANCE || !views_last_missile(v, shots)) return;
     v->followed_missile = v->last_missile;
     v->before = v->view;
     v->view = VIEW_ORDINANCE;
@@ -245,7 +250,8 @@ static int under(const gearmodel *g, int rec, int top)
 
 void views_player_parts(world *w, const unit *u, int show, int cockpit)
 {
-    float s = sinf(u->s.heading * PI_F / 180), c = cosf(u->s.heading * PI_F / 180);
+    unit_basis basis;
+    units_pose_basis(u, &basis);
     int arm = cockpit ? arm_rec(&u->gm) : -1;
     for (int k = 0; k < u->gm.nparts; k++) {
         if (u->obj[k] < 0) continue;
@@ -256,14 +262,9 @@ void views_player_parts(world *w, const unit *u, int show, int cockpit)
         world_show_object(w, u->obj[k], show && !gone && in_view);
         if (!in_view) continue;
         if (!show || gone) continue;
-        const gearmodel_part *p = &u->gm.part[k];
-        world_move_object(w, u->obj[k], u->s.x + p->x * c + p->z * s, u->s.y + p->y, u->s.z - p->x * s + p->z * c,
-                          u->s.heading);
-        const float ry[9] = {c, 0, s, 0, 1, 0, -s, 0, c};
-        float m[9];
-        for (int r = 0; r < 3; r++)
-            for (int q = 0; q < 3; q++)
-                m[r * 3 + q] = ry[r * 3] * p->m[q] + ry[r * 3 + 1] * p->m[3 + q] + ry[r * 3 + 2] * p->m[6 + q];
-        world_set_object_matrix(w, u->obj[k], m);
+        float pos[3], matrix[9];
+        units_part_pose(u, k, &basis, pos, matrix);
+        world_move_object(w, u->obj[k], pos[0], pos[1], pos[2], u->s.heading);
+        world_set_object_matrix(w, u->obj[k], matrix);
     }
 }

@@ -11,6 +11,7 @@
 #include "mpscreens.h"
 #include "brf.h"
 #include "career.h"
+#include "controls_screen.h"
 #include "debrief.h"
 #include "shell.h"
 #include "shell_picture.h"
@@ -45,12 +46,18 @@ enum {
     OP_GARAGE_ACCEPT,   /* B07's accept (FUN_1013fa9f, event 8): under 5 of top speed the question, else keep and back */
     OP_GARAGE_KEEP,     /* FUN_100f08c0: the selector's gear becomes the game's (the record's +0x14) */
     OP_GARAGE_DELETE,   /* delete piece (0x100f1aca -> the view's 0x100a9db6 -> 0x100bf2c0): the selected item goes */
+    OP_GARAGE_DETAILS,
     OP_BARRACKS_EXIT,   /* FUN_100efccb -> 0x100efd1a: stat 7 = the unit list's selected unit */
     OP_OPTIONS,         /* B64: a = 0 accept (FUN_100e3bae: the spinners saved), 1 cancel (FUN_100e3ed0), 2 defaults */
     OP_TOUR_ROUTE,      /* FUN_100e8f73 (a, b, c, d, e) -> 0x100e9072: story c, tour a (faction 1) / b, multiplayer d / e */
     OP_TOUR_NEW,        /* B08's accept (FUN_100ea492 -> FUN_100ea4fc): a tour game of B08's name, faction and unit */
     OP_TOUR_GEN,        /* FUN_100fcbc3 (0x15, 0x16, 0x17, 0x19, 2, 3) -> 0x100fcc3f: the random mission */
     OP_TOUR_TYPE,       /* FUN_100181c5 (B04's list, 0x17): var 0x17 = the selected mission type */
+    OP_GARAGE_HP,
+    OP_GARAGE_TYPE,
+    OP_GARAGE_THICKNESS,
+    OP_GARAGE_UPPER_ARMOR,
+    OP_GARAGE_LOWER_ARMOR,
     OP_TOUR_PICK,       /* B08's spinners: a = 0 faction, 1 unit; b = dir */
     OP_MP,              /* the multiplayer screens' actions (src/mpscreens.h mps_action): a = the action, b = dir */
     OP_TRAIN_SCN,       /* FUN_100e2504 (list, 2): string 2 = the scenario of the training list's mission */
@@ -81,6 +88,7 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     {0x13, "B19CNCL", {{OP_GOTO, 0x14}}},
     {0x48, "B72ACCT", {{OP_SETVAR, 0x2a, 1}, {OP_POP}}},
     {0x48, "B72ABRT", {{OP_SETVAR, 0x2a, 0}, {OP_POP}}},
+    {0x39, "B57CONT", {{OP_POP}}},
     /* the hub: each door plays its animation first (FUN_10015965 slot 2 / 3 / 4 in mode 3) */
     {0x0f, "B15BRIF", {{OP_ANIM, 2, 3}, {OP_GOTO, 0x05}}},
     {0x0f, "B15BARR", {{OP_SETVAR, 1, 0x0f}, {OP_ANIM, 3, 3}, {OP_GOTO, 0x03}}},
@@ -99,7 +107,7 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     {0x05, "B05P2GP", {{OP_GEAR, 1, -1}}},
     {0x05, "B05P2GN", {{OP_GEAR, 1, 1}}},
     {0x05, "B05BILD", {{OP_SETVAR, 1, 0x05}, {OP_SETVAR, 5, 1}, {OP_GOTO, 0x07}}},
-    /* the gear editor (FUN_1013fa9f). Not here yet: clear (its confirmation, 0x1023d828), details, delete piece, the
+    /* the gear editor (FUN_1013fa9f).
      * armour arrows, and accept's checks and saving (0x100f2585: the low top speed question 0x1023d720,
      * 0x100fc12d, 0x100fb6b8, 0x100f15cf) */
     {0x07, "B07TRSO", {{OP_GARAGE_CAT, 0}}},
@@ -117,9 +125,24 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     {0x07, "B07ARBD", {{OP_GARAGE_SCROLL, 1}}},
     {0x07, "B07G_LT", {{OP_GARAGE_GEAR, -1}}},
     {0x07, "B07G_RT", {{OP_GARAGE_GEAR, 1}}},
+    {0x07, "B07HPUF", {{OP_GARAGE_HP, 10}}},
+    {0x07, "B07HPUS", {{OP_GARAGE_HP, 1}}},
+    {0x07, "B07HPDS", {{OP_GARAGE_HP, -1}}},
+    {0x07, "B07HPDF", {{OP_GARAGE_HP, -10}}},
+    {0x07, "B07TYLT", {{OP_GARAGE_TYPE, -1}}},
+    {0x07, "B07TYRT", {{OP_GARAGE_TYPE, 1}}},
+    {0x07, "B07ATUF", {{OP_GARAGE_THICKNESS, 10}}},
+    {0x07, "B07ATUS", {{OP_GARAGE_THICKNESS, 1}}},
+    {0x07, "B07ATDS", {{OP_GARAGE_THICKNESS, -1}}},
+    {0x07, "B07ATDF", {{OP_GARAGE_THICKNESS, -10}}},
+    {0x07, "B07AULT", {{OP_GARAGE_UPPER_ARMOR, -1}}},
+    {0x07, "B07AURT", {{OP_GARAGE_UPPER_ARMOR, 1}}},
+    {0x07, "B07ALLT", {{OP_GARAGE_LOWER_ARMOR, -1}}},
+    {0x07, "B07ALRT", {{OP_GARAGE_LOWER_ARMOR, 1}}},
     {0x07, "B07ACCT", {{OP_GARAGE_ACCEPT}}},
     {0x07, "B07CNCL", {{OP_GOTO_VAR, 1}}},
     {0x07, "B07DEL_", {{OP_GARAGE_DELETE}}},
+    {0x07, "B07DETL", {{OP_GARAGE_DETAILS}}},
     /* clear (0x19b): var 0x2b = 0, the question (0x1023d828), the confirmation popup; its yes clears (pop below) */
     {0x07, "B07CLR_", {{OP_SETVAR, 0x2b, 0}, {OP_SETSTR, 0x13, 0, 0, "Are you sure you want to clear your gear?"}, {OP_PUSH, 0x48}}},
     {0x05, "B05LNCH", {{OP_SETVAR, 0, 0x06}, {OP_SET_MISSION, 0x1a, 0x17}, {OP_SAVE}, {OP_LAUNCH}}},
@@ -135,10 +158,10 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     /* the training debriefing (FUN_10148c3b, B17): launch again (var 0 = 0x11, FUN_100df6b3), abort to training */
     {0x11, "B06LNCH", {{OP_SETVAR, 0, 0x11}, {OP_LAUNCH}}},
     {0x11, "B17ABRT", {{OP_GOTO, 0x10}}},
-    /* the options popup (FUN_10163311, B63, opened by Esc): credits 0x43, environment (var 0x1e = 0, 0x40), return to
-     * the main menu, quit, cancel (the state in var 3). Controls (var 0x1e = 1, 0x41, B65) isn't done */
+    /* The options popup (FUN_10163311, B63), opened by Escape. The caller is saved in var 3. */
     {0x3f, "B63CRED", {{OP_GOTO, 0x43}}},
     {0x3f, "B63ENVR", {{OP_SETVAR, 0x1e, 0}, {OP_GOTO, 0x40}}},
+    {0x3f, "B63CTRL", {{OP_SETVAR, 0x1e, 1}, {OP_GOTO, 0x41}}},
     /* B63's return: FUN_10019126 runs the game object's (the shell's +0x44, FUN_1011e6cb, vtable 0x101c5bc8) second
      * method, FUN_1002abb8: an open multiplayer session closed (dpDestroy); nothing in single-player */
     {0x3f, "B63RETN", {{OP_GOTO, 0x00}}},
@@ -171,8 +194,13 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     {0x2e, "B46ABRT", {{OP_MP, 7}}},
     {0x2e, "B46M_LT", {{OP_MP, 13, -1}}},
     {0x2e, "B46M_RT", {{OP_MP, 13, 1}}},
+    {0x2e, "B46PREV", {{OP_MP, 15, -1}}},
+    {0x2e, "B46NEXT", {{OP_MP, 15, 1}}},
+    {0x2e, "B46RJCT", {{OP_MP, 16}}},
     {0x2f, "B47REDY", {{OP_MP, 8}}},
     {0x2f, "B47ABRT", {{OP_MP, 7}}},
+    {0x2f, "B47PREV", {{OP_MP, 15, -1}}},
+    {0x2f, "B47NEXT", {{OP_MP, 15, 1}}},
     {0x27, "B39CONT", {{OP_GOTO, 0x24}}},
     {0x27, "B39ABRT", {{OP_SETVAR, 0x29, 2}, {OP_GOTO, 0x01}}},
     {0x01, "B01ACCT", {{OP_SELECT_GAME}, {OP_SETVAR, 0x15, -2}, {OP_TOUR_ROUTE, 2, 9, -1}}},
@@ -221,6 +249,8 @@ struct front {
     design      g_des;                 /* the design being edited (src/design.h) */
     int         g_drag;                /* the item being dragged from the list, -1 none */
     int         g_pick;                /* the design item selected on the model (the view's +0x92), -1 none */
+    int         g_details, g_detail_press;
+    unsigned    g_detail_options;
     int         g_ids[128], g_n;       /* the list's items */
     float       g_turn;                /* the design's turn about y, degrees (0x1011b5fd: 180, the arrow keys) */
     int         g_root;                /* the equipment id the view's root object was made from, -1 none */
@@ -246,11 +276,12 @@ struct front {
     int         nlist_game;
     int         training;
     int         t_faction, t_unit;   /* B08's spinners */
-    int         t_types[16], t_ntypes, t_sel;   /* B04's mission types */
+    int         t_types[16], t_ntypes;   /* B04's mission types */
     rmg         t_rmg;          /* the last generated mission */
     int         t_ok;           /* the selected Tour of Duty mission generated successfully */
     shell_barracks bar;          /* the barracks' contents (src/barracks.h) */
     options     opt;             /* hgdif.cfg / hgsnd.cfg (src/options.h) */
+    controls_screen controls;
     char        dir[1100];       /* the game folder */
     uint64_t    credits_t0;
 };
@@ -264,7 +295,8 @@ enum { B08_X = 159, B08_Y = 33 };   /* B08LOCXY */
 
 static int is_popup(int state)
 {
-    return state == 0x08 || state == 0x13 || state == 0x48 || state == 0x3f || state == 0x15 || state == 0x31;
+    return state == 0x08 || state == 0x13 || state == 0x48 || state == 0x39 || state == 0x3f ||
+           state == 0x15 || state == 0x31;
 }
 
 static const char *screen_of(int state)
@@ -326,6 +358,7 @@ static void b01_info(front *f)
     shell_tbox_set(f->sh, 1, 430, 135, 526, 158, c ? k : "");
     shell_tbox_set(f->sh, 2, 314, 74, 521, 96, c ? barracks_rank_name(c->stat[CAREER_RANK]) : "");
     shell_tbox_set(f->sh, 3, 353, 187, 457, 206, c ? (tour_faction(c->type) == 1 ? "North" : "South") : "");
+    shell_set_tour_unit(f->sh, 0, c ? c->stat[7] : -1);
 }
 
 static void fill_games(front *f)
@@ -402,11 +435,11 @@ static void play_voice(front *f, const char *name)
 static void narration_stop(front *f)
 {
     f->narr_on = 0;
+    shell_set_briefing_scene(f->sh, -1, 0);
     voice_stop(f);
 }
 
-/* FUN_10072f4e: part i starts once the parts before it have run their seconds; each plays its WAV. After the last,
- * the narration ends. (The briefing's 3D units on the map during it are not done.) */
+/* FUN_10072f4e: a part starts after the preceding parts' duration and plays its WAV and camera scene. */
 static void narration_tick(front *f)
 {
     const hg_brf *b = shell_brf(f->sh);
@@ -416,9 +449,14 @@ static void narration_tick(front *f)
     int part = 0;
     while (part < b->nnarration && t < el) t += b->narration[part++].seconds;
     if (el < t) part--;
-    if (part >= b->nnarration) { f->narr_on = 0; return; }    /* done; the last WAV plays out */
+    if (part >= b->nnarration) {
+        f->narr_on = 0;
+        shell_set_briefing_scene(f->sh, -1, 0);
+        return;   /* Let the final WAV finish. */
+    }
     if (part <= f->narr_part) return;
     f->narr_part = part;
+    shell_set_briefing_scene(f->sh, part, f->now);
     if (b->narration[part].wav[0]) play_voice(f, b->narration[part].wav);
 }
 
@@ -455,9 +493,14 @@ static void view_of(const design *g, char extra[96][9], float place[3])
 static void garage_controls(front *f);
 static int same_name(const char *g, const char *n);
 static void garage_load(front *f);
-static void garage_save(front *f);
+static int garage_save(front *f);
+static void garage_change_part(front *f, int kind, int delta);
+static void garage_change_material(front *f, int lower, int delta);
 static void run(front *f, const action *act);
 static void garage_drop(front *f, int id, int x, int y);
+static void garage_details_open(front *f);
+static void garage_details_close(front *f, int accept);
+static void garage_detail_action(front *f, int action);
 static void fill_gears(front *f);
 
 /* B20's accept and delete (FUN_10149529's actions 6 / 7, event 0x21, FUN_10017c1d): disabled (+0x48) while the game
@@ -532,7 +575,10 @@ static int mp_state(int st) { return st == 0x15 || st == 0x24 || st == 0x31 || s
 
 static void enter(front *f, int state)
 {
+    if (f->state == 0x41) controls_screen_close(&f->controls);
+    if (f->g_details) garage_details_close(f, 0);
     if (state == 0x3a) state = 0x24;   /* B58 (FUN_1015e872): the session layer opened, then B36 */
+    if (f->state == 0x27 && state != 0x27 && state != 0x24) mps_leave(f->mp);
     if (state == 0x15 && f->state == 0x01 && f->mp && !mps_net(f->mp)) {
         mps_close(f->mp);
         f->mp = NULL;
@@ -549,7 +595,7 @@ static void enter(front *f, int state)
         if (state == 0x08) {
             /* B08's name entry is relative to the career creation popup (B08LOCXY). */
             shell_edit_set(f->sh, B08_X + 72, B08_Y + 43, B08_X + 245, B08_Y + 65, 0xf, "");
-            f->t_faction = 1;
+            f->t_faction = f->var[0x29] == 0 ? 1 : 0;
             f->t_unit = tour_units(f->t_faction, NULL);
             tour_b08(f);
         }
@@ -557,6 +603,7 @@ static void enter(front *f, int state)
          * 16 characters (FUN_101490b5); B72's text at (28, 20) in the popup at (192, 152), 193 x 90 (FUN_1016aae2) */
         if (state == 0x13) shell_edit_set(f->sh, 159 + 72, 163 + 53, 159 + 72 + 173, 163 + 53 + 22, 0x10, "");
         if (state == 0x48) shell_box_set(f->sh, 192 + 28, 152 + 20, 192 + 28 + 193, 152 + 20 + 90, f->str[0x13]);
+        if (state == 0x39) shell_box_set(f->sh, 220, 172, 413, 262, "Could not save your gear.");
         if (mp_state(state)) mps_enter(f->mp, f->sh, state);
         return;
     }
@@ -580,22 +627,24 @@ static void enter(front *f, int state)
     if (mp_state(state)) mps_enter(f->mp, f->sh, state);
     if (state == 0x01) fill_games(f);
     if (state == 0x04) {
-        /* B04 on entering: var 0x16 = 0, var 0x1a = 0x22 (the random mission), the list filled (0x100fcfcf) and
-         * the generator run for its first entry */
+        /* B04 on entering: show the list (0x100fcfcf) and the campaign map. Accept generates the mission. */
         f->var[0x16] = 0;
         f->var[0x1a] = 0x22;
         tour_types(f);
-        if (f->t_ntypes > 0) { f->var[0x17] = f->t_types[0]; tour_run_gen(f); f->t_sel = 0; }
+        shell_disable(f->sh, "B04ACCT", !f->t_ntypes);
     }
     if (state == 0x10) training_fill(f);
     if (state == 0x40) {
         options_load(&f->opt, f->dir, 0);
         spinners_show(f);
     }
+    if (state == 0x41) controls_screen_open(&f->controls, f->sh, f->dir);
     if (state == 0x43) { f->credits_t0 = f->now; shell_set_credits(f->sh, credits_text(), 0); }
     if (state == 0x03) {
         /* the barracks (FUN_1013ae22): its controls filled from the current game on entering */
-        barracks_build(f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL, &f->bar);
+        career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
+        if (c && barracks_award_units(c)) save(f);   /* Older saves already carry the counters used for transfers. */
+        barracks_build(c, &f->bar);
         shell_set_barracks(f->sh, &f->bar);
     }
     if (state == 0x11) shell_set_mission(f->sh, f->var[0x1a]);   /* B17: the mission's debriefing */
@@ -608,7 +657,8 @@ static void enter(front *f, int state)
         if (f->var[0x1a] == 0x22 && f->t_ok) shell_set_brf(f->sh, 0x22, &f->t_rmg.brf);
         else shell_set_mission(f->sh, f->var[0x1a]);
         /* the map's front line: the game's own outside the story (FUN_10112881) */
-        shell_set_front(f->sh, f->var[0x1a] == 0x22 && f->cur >= 0 && game_class(f) == 1 ? f->k.c[f->cur].front : NULL);
+        int tour = f->var[0x1a] == 0x22 && f->cur >= 0 && game_class(f) == 1;
+        shell_set_front(f->sh, tour ? f->k.c[f->cur].front : NULL, tour && f->t_ok ? f->t_rmg.region : -1);
     }
     /* the squad panel (0x100ef574 on entering, again only when the game or the mask changed): the wingmen */
     if (state == 0x05) front_squad_update(f);
@@ -666,8 +716,7 @@ static void pop(front *f)
     }
 }
 
-/* B04 (FUN_1013b3e7): the list's mission types (0x100fcfcf), their names (0x10254d80); the generator runs for the
- * selected one (FUN_1010900f's actions on a change: var 0x17, 0x100fcc3f, the summary FUN_100e9290) */
+/* B04 (FUN_1013b3e7): accepting a mission type runs the generator and supplies the briefing. */
 static void tour_run_gen(front *f)
 {
     career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
@@ -696,6 +745,9 @@ static void tour_run_gen(front *f)
 static void tour_types(front *f)
 {
     career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
+    static const int32_t empty_points[8] = {0};
+    shell_set_front(f->sh, c ? c->front : NULL, -1);
+    shell_set_tour_points(f->sh, c ? c->a8c : empty_points);
     const char *items[16];
     f->t_ntypes = 0;
     if (c) {
@@ -703,12 +755,12 @@ static void tour_types(front *f)
         f->t_ntypes = tour_mission_types(c, level, f->t_types);
     }
     for (int i = 0; i < f->t_ntypes; i++) items[i] = rmg_type_name(f->t_types[i]);
-    f->t_sel = -1;
     shell_list_set(f->sh, "B04_LIST", items, f->t_ntypes, 0);
 }
 
 static void tour_b08(front *f)
 {
+    shell_set_tour_unit(f->sh, 1, f->t_unit);
     shell_tbox_set(f->sh, 4, B08_X + 105, B08_Y + 100, B08_X + 211, B08_Y + 120,
                    f->t_faction == 1 ? "North" : "South");
     shell_tbox_set(f->sh, 5, B08_X + 49, B08_Y + 163, B08_X + 269, B08_Y + 185, barracks_unit_name(f->t_unit));
@@ -813,6 +865,15 @@ static void run(front *f, const action *act)
         case OP_GARAGE_GEAR:
             if (f->ngl > 0) { f->g_sel = ((f->g_sel + x->a) % f->ngl + f->ngl) % f->ngl; garage_load(f); garage_refresh(f); }
             break;
+        case OP_GARAGE_HP: case OP_GARAGE_TYPE: case OP_GARAGE_THICKNESS:
+            garage_change_part(f, x->op, x->a);
+            break;
+        case OP_GARAGE_UPPER_ARMOR: case OP_GARAGE_LOWER_ARMOR:
+            garage_change_material(f, x->op == OP_GARAGE_LOWER_ARMOR, x->a);
+            break;
+        case OP_GARAGE_DETAILS:
+            garage_details_open(f);
+            break;
         case OP_GARAGE_DELETE:
             if (f->g_pick >= 0 && f->g_pick < f->g_des.nitem) {
                 design_remove(&f->g_des, f->g_pick);
@@ -844,17 +905,22 @@ static void run(front *f, const action *act)
             return;
         }
         case OP_GARAGE_KEEP:
-            garage_save(f);
+            if (garage_save(f)) { enter(f, 0x39); return; }
             if (f->ngl > 0) {
                 f->pgsel = f->g_sel;
-                if (f->cur >= 0 && f->cur < f->k.count)
+                if (f->cur >= 0 && f->cur < f->k.count) {
                     snprintf(f->k.c[f->cur].desc, sizeof f->k.c[0].desc, "%s", f->gl[f->g_sel]);
+                    save(f);
+                }
                 squad_refresh(f);
             }
             break;
         case OP_BARRACKS_EXIT:
-            if (f->cur >= 0 && f->cur < f->k.count && f->bar.unit_sel >= 0 && f->bar.unit_sel < f->bar.nunit)
-                f->k.c[f->cur].stat[7] = f->bar.unit[f->bar.unit_sel];
+            if (f->cur >= 0 && f->cur < f->k.count && f->bar.unit_sel >= 0 && f->bar.unit_sel < f->bar.nunit) {
+                career_char *c = &f->k.c[f->cur];
+                int unit = f->bar.unit[f->bar.unit_sel];
+                if (c->stat[7] != unit) { c->stat[7] = unit; save(f); }
+            }
             break;
         case OP_OPTIONS:
             if (x->a == 0) { if (options_save(&f->opt, f->dir)) fprintf(stderr, "could not write the options\n"); }
@@ -962,6 +1028,7 @@ void front_keys(front *f, int left, int right)
 void front_tick(front *f, uint64_t ms)
 {
     f->now = ms;
+    if (f->state == 0x41) controls_screen_tick(&f->controls, f->sh);
     if (f->mp && mp_state(f->state)) {
         int to = mps_tick(f->mp, f->sh, f->state);
         if (to == -2) f->request = FRONT_LAUNCH;
@@ -981,16 +1048,6 @@ void front_tick(front *f, uint64_t ms)
     if (f->state == 0x07 && !f->g_mouse && f->g_des.gdf && (f->key_right || f->key_left)) {
         f->g_turn += (f->key_right ? 7.0f : 0.0f) - (f->key_left ? 7.0f : 0.0f);
         garage_view(f);
-    }
-    if (f->state == 0x04) {
-        /* B04's selection change (FUN_1010900f): var 0x17, the generator, the summary */
-        int i = shell_list_selected(f->sh, "B04_LIST");
-        if (i >= 0 && i != f->t_sel && i < f->t_ntypes) {
-            f->t_sel = i;
-            f->var[0x17] = f->t_types[i];
-            tour_run_gen(f);
-            if (f->t_ok) shell_set_brf(f->sh, 0x22, &f->t_rmg.brf);
-        }
     }
     narration_tick(f);
     shell_anim_tick(f->sh, ms);
@@ -1013,16 +1070,17 @@ void front_sound_pause(front *f)
 
 net *front_net(front *f) { return f && f->mp ? mps_net(f->mp) : NULL; }
 
-void front_mp_over(front *f, const char *results)
+void front_mp_over(front *f, int outcome, const char *scores, const char *objectives, const char *stats)
 {
     if (!f || !f->mp) return;
-    mps_over(f->mp, results);
+    mps_over(f->mp, outcome, scores, objectives, stats);
     enter(f, 0x27);   /* B39, the multiplayer debriefing */
 }
 
 void front_close(front *f)
 {
     if (!f) return;
+    controls_screen_close(&f->controls);
     mps_close(f->mp);
     front_sound_pause(f);
     design_free(&f->g_des);
@@ -1042,7 +1100,19 @@ void front_mouse(front *f, int x, int y, int down)
     int pressed = down && !f->mouse_down;
     int released = !down && f->mouse_down;
     f->mouse_down = down;
+    if (f->g_details) {
+        int action = shell_garage_detail_at(f->sh, x, y);
+        if (pressed) f->g_detail_press = action;
+        if (released && action != SHELL_DETAIL_NONE && action == f->g_detail_press)
+            garage_detail_action(f, action);
+        return;
+    }
     const char *b = shell_mouse(f->sh, x, y, down);
+    if (f->state == 0x41) {
+        if (released && controls_screen_mouse(&f->controls, f->sh, f->dir, b, x, y))
+            enter(f, f->var[3]);
+        return;
+    }
     if (f->state == 0x14) b20_controls(f);   /* after every event (event 0x21) */
     if (f->state == 0x01) b01_info(f);       /* FUN_100ebbde: the boxes follow the list's selection */
     /* the situation screen: a click anywhere returns to the state in var 1 */
@@ -1059,7 +1129,7 @@ void front_mouse(front *f, int x, int y, int down)
     if (f->state == 0x07 && !b) {
         /* the gear editor: an item dragged from the list (FUN_100b2dac) and dropped on the model (FUN_100c515d) */
         int in_view = x >= GARAGE_VX0 && x <= GARAGE_VX1 && y >= GARAGE_VY0 && y <= GARAGE_VY1;
-        if (pressed && f->g_drag < 0) {
+        if (pressed && f->g_drag < 0 && !shell_button_at(f->sh, x, y)) {
             int i = shell_garage_pick(f->sh, x, y);
             if (i >= 0 && f->g_top + i < f->g_n) f->g_drag = f->g_ids[f->g_top + i];
             else if (in_view) {
@@ -1076,6 +1146,7 @@ void front_mouse(front *f, int x, int y, int down)
         return;
     }
     if (f->state == 0x07 && !down) f->g_drag = -1;
+    if (!b && released && f->state == 0x2e) mps_pick_guest(f->mp, f->sh, x, y);
     if (!b) return;
     char stem[16];
     snprintf(stem, sizeof stem, "%s", b);
@@ -1112,15 +1183,24 @@ void front_cancel_mouse(front *f)
     shell_cancel_mouse(f->sh);
     f->mouse_down = f->mouse_ignored = f->g_mouse = 0;
     f->g_drag = -1;
+    f->g_detail_press = SHELL_DETAIL_NONE;
 }
 
 void front_key(front *f, int vk)
 {
+    if (f->state == 0x41 && vk == 0x1b) {
+        front_controls_key(f, SDL_SCANCODE_ESCAPE, SDL_KMOD_NONE, false);
+        return;
+    }
+    if (f->g_details) {
+        if (vk == 0x1b || vk == 0x0d) garage_details_close(f, vk == 0x0d);
+        return;
+    }
     if (vk == 0x1b) {
         /* Esc (the shell's loop, 0x101735b0 -> the table at 0x10173bbb): states 8, 0x13, 0x40 .. 0x43 ignore it,
          * the options popup (0x3f) goes back to var 3, any other state opens it (var 3 = the state) */
         int st = f->state;
-        if (st == 0x3f) { pop(f); return; }
+        if (st == 0x3f || st == 0x39) { pop(f); return; }
         if (st == 8 || st == 0x13 || (st >= 0x40 && st <= 0x43) || is_popup(st) || f->pending) return;
         f->var[3] = st;
         enter(f, 0x3f);
@@ -1132,6 +1212,15 @@ void front_key(front *f, int vk)
     }
     shell_key(f->sh, vk);
     if (f->state == 0x14) b20_controls(f);
+}
+
+bool front_controls_key(front *f, SDL_Scancode scan, SDL_Keymod mod, bool repeat)
+{
+    if (f->state != 0x41) return false;
+    if (repeat) return f->controls.dialog == 0;
+    int result = controls_screen_key(&f->controls, f->sh, f->dir, scan, mod);
+    if (result > 0) enter(f, f->var[3]);
+    return result >= 0;
 }
 
 void front_char(front *f, int ch)
@@ -1299,15 +1388,20 @@ static void garage_load(front *f)
 }
 
 /* accept: a changed design is written to the game folder (0x100fb719's name) and becomes the selector's */
-static void garage_save(front *f)
+static int garage_save(front *f)
 {
-    if (!f->g_des.dirty || f->ngl <= 0) return;
+    if (!f->g_des.dirty) return 0;
     char file[64];
-    design_save_name(hga_dir(f->a), f->gl[f->g_sel], f->gl_disp[f->g_sel], file, sizeof file);
-    if (design_write(&f->g_des, hga_dir(f->a), file)) { fprintf(stderr, "could not write %s\n", file); return; }
+    const char *current = f->ngl > 0 ? f->gl[f->g_sel] : "";
+    design_save_name(hga_dir(f->a), current, f->g_des.name, file, sizeof file);
+    if (design_write(&f->g_des, hga_dir(f->a), file)) {
+        fprintf(stderr, "could not write %s\n", file);
+        return -1;
+    }
     f->g_des.dirty = 0;
     fill_gears(f);
     for (int j = 0; j < f->ngl; j++) if (same_name(f->gl[j], file) || same_name(file, f->gl[j])) f->g_sel = j;
+    return 0;
 }
 
 /* an item dropped on the model at (x, y): put on the design where it fits nearest (src/design.h) */
@@ -1323,6 +1417,91 @@ static void garage_drop(front *f, int id, int x, int y)
     }
 }
 
+static int garage_level(const front *f)
+{
+    const career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
+    return c ? squad_tech_level(c->type, c->stat[0], c->a8c[f->sq_north ? 2 : 6], c->stat[7]) : 0;
+}
+
+static void garage_apply_design(front *f, design *edited)
+{
+    edited->gdf = NULL;
+    edited->len = 0;
+    if (design_build(edited, f->a)) return;
+    design_free(&f->g_des);
+    f->g_des = *edited;
+    f->g_des.dirty = 1;
+    garage_refresh(f);
+}
+
+static void garage_details_open(front *f)
+{
+    if (f->g_pick < 0 || f->g_pick >= f->g_des.nitem || f->g_des.model != GARAGE_GEAR) return;
+    const design_item *item = &f->g_des.item[f->g_pick];
+    if (!garage_detail_count(item->id)) return;
+    f->g_details = 1;
+    f->g_detail_press = SHELL_DETAIL_NONE;
+    f->g_detail_options = (unsigned)item->options;
+    shell_garage_details(f->sh, item->id, f->g_detail_options, garage_level(f));
+}
+
+static void garage_details_close(front *f, int accept)
+{
+    f->g_details = 0;
+    shell_garage_details(f->sh, -1, 0, 0);
+    if (!accept || f->g_detail_options == (unsigned)f->g_des.item[f->g_pick].options) return;
+    design edited = f->g_des;
+    edited.item[f->g_pick].options = (int)f->g_detail_options;
+    garage_apply_design(f, &edited);
+}
+
+static void garage_detail_action(front *f, int action)
+{
+    if (action < 0) {
+        garage_details_close(f, action == SHELL_DETAIL_ACCEPT);
+        return;
+    }
+    int id = f->g_des.item[f->g_pick].id, level = garage_level(f);
+    f->g_detail_options = garage_detail_step(id, f->g_detail_options, action / 2, level, action % 2 ? 1 : -1);
+    shell_garage_details(f->sh, id, f->g_detail_options, level);
+}
+
+static void garage_change_part(front *f, int kind, int delta)
+{
+    if (f->g_pick < 0 || f->g_pick >= f->g_des.nitem) return;
+    design edited = f->g_des;
+    design_item *it = &edited.item[f->g_pick];
+    unsigned options = (unsigned)it->options;
+    int armor = it->armor;
+    if (kind == OP_GARAGE_THICKNESS) it->armor = garage_step_armor(it->id, armor, edited.b30, delta);
+    else if (kind == OP_GARAGE_HP) it->options = (int)garage_step_hp(it->id, options, delta);
+    else {
+        int choices[4], n = garage_part_types(it->id, garage_level(f), choices);
+        if (n < 2) return;
+        int i = 0;
+        while (i + 1 < n && choices[i] != (int)(options >> 16)) i++;
+        it->options = (int)((options & 0xffffu) | ((unsigned)choices[(i + n + delta) % n] << 16));
+    }
+    if ((unsigned)it->options != options || it->armor != armor) garage_apply_design(f, &edited);
+}
+
+static void garage_change_material(front *f, int lower, int delta)
+{
+    if (!f->g_des.nitem) return;
+    design edited = f->g_des;
+    uint8_t *material = lower ? &edited.b31 : &edited.b30;
+    int next = garage_armor_material(*material, lower, garage_level(f), delta);
+    if (next == *material) return;
+    int bonus = garage_armor_bonus(next) - garage_armor_bonus(*material);
+    *material = (uint8_t)next;
+    if (bonus)
+        for (int i = 0; i < edited.nitem; i++) {
+            int thickness = edited.item[i].armor + bonus;
+            edited.item[i].armor = thickness > 0 ? thickness : 0;
+        }
+    garage_apply_design(f, &edited);
+}
+
 /* the editor's buttons by the design (FUN_1013fa9f's actions 9 - 0xb and 0x1e, run on entering and after every event,
  * FUN_10027e23): details (0x101089a7) with a piece selected on a GEAR.VDF design, delete piece (0x101088de) with a
  * piece selected, clear (0x10108b46) with a design; the categories (0x100f2d9d): an empty design has only the torso's
@@ -1336,12 +1515,11 @@ static void garage_controls(front *f)
     for (int i = 0; i < 4; i++) shell_disable(f->sh, parts[i], empty || model != 1);
     for (int i = 0; i < 6; i++) shell_disable(f->sh, weapons[i], empty);
     int sel = f->g_pick >= 0 && f->g_pick < f->g_des.nitem;
-    shell_disable(f->sh, "B07DETL", !(sel && model == 1));
+    shell_disable(f->sh, "B07DETL", !(sel && model == GARAGE_GEAR && garage_detail_count(f->g_des.item[f->g_pick].id)));
     shell_disable(f->sh, "B07DEL_", !sel);
     shell_disable(f->sh, "B07CLR_", empty);
-    career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
-    garage_panel(f->sh, &f->g_des, sel ? f->g_pick : -1,
-                 c ? squad_tech_level(c->type, c->stat[0], c->a8c[f->sq_north ? 2 : 6], c->stat[7]) : 0);
+    shell_garage_selection(f->sh, f->g_des.rec_item, sel ? f->g_pick : -1);
+    garage_panel(f->sh, &f->g_des, sel ? f->g_pick : -1, garage_level(f));
 }
 
 /* the view's root object: the design's root item (a torso or a strider), placed at its view place (FUN_100bec8a:
@@ -1411,8 +1589,7 @@ static void garage_refresh(front *f)
     /* the list is refilled, its place reset, when the design's skeleton (+0x6e) or the side changes (0x100f2d9d) */
     int key = (f->g_des.model << 1) | (f->sq_north ? 1 : 0);
     if (key != f->g_list_key) { f->g_list_key = key; f->g_top = 0; }
-    career_char *c = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
-    int level = c ? squad_tech_level(c->type, c->stat[0], c->a8c[f->sq_north ? 2 : 6], c->stat[7]) : 0;
+    int level = garage_level(f);
     int n = garage_list(f->g_cat, f->sq_north, f->g_des.model ? f->g_des.model : 1, level, f->g_ids, 128);
     f->g_n = n;
     if (f->g_top > n - 1) f->g_top = n - 1;
@@ -1462,6 +1639,18 @@ const char *front_player_gear(const front *f)
     return f->pgear;
 }
 
+unsigned front_pilot_abilities(const front *f)
+{
+    if (f->training || f->cur < 0 || game_class(f) == 2) return (unsigned)-1;
+    unsigned abilities = 0;
+    for (int i = 0; i < PILOT_COUNT; i++)
+        if (f->k.c[f->cur].flag[i]) abilities |= PILOT_BIT(i);
+    return abilities;
+}
+
+const unsigned char *front_mp_gears(const front *f) { return mps_round_gears(f->mp); }
+int front_mp_rules(const front *f) { return mps_round_rules(f->mp); }
+
 const squad *front_squad(const front *f)
 {
     /* training: no USERSTAR is written (the scenarios don't include it), so no wingmen */
@@ -1510,6 +1699,7 @@ void front_mission_over(front *f, int success)
         c->stat[11] = c->stat[CAREER_MISSION];
         debrief_list l;
         debrief_score(c, 1, success ? 2 : 1, &f->result, &l);
+        l.units = barracks_award_units(c);
         shell_set_score(f->sh, &l);
         save(f);
     } else {

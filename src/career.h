@@ -14,6 +14,8 @@
 #ifndef HG_CAREER_H
 #define HG_CAREER_H
 
+#include "pilot.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -23,7 +25,7 @@ typedef struct {
     char    name[CAREER_NAME], desc[CAREER_NAME];   /* Latin-1 */
     int     type;
     int32_t stat[26];
-    int32_t a8c[8], aac[14], flag[22];
+    int32_t a8c[8], aac[14], flag[PILOT_COUNT];
     uint8_t r25c[200];
     float   front[19];
     uint8_t b13c[128];
@@ -42,6 +44,7 @@ enum { CAREER_RANK = 2, CAREER_REACHED = 10, CAREER_MISSION = 12 };
 int  career_load(career *k, const char *path);
 int  career_save(const career *k, const char *path);
 void career_free(career *k);
+void career_update_tour_rank(career_char *c);
 /* a new story game (FUN_10110eaa with type 2): returns its index, or -1 */
 int  career_new_story(career *k, const char *name);
 void career_delete(career *k, int i);

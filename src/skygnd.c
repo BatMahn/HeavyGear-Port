@@ -53,7 +53,6 @@ int skygnd_load(const char *path, const char *mission, skygnd *s)
         norm(v.l1 + 3, v.l1dir);
         norm(v.l2 + 3, v.l2dir);
         if (v.skycolor[3] > 0x100) v.skycolor[3] = 0x100;
-        if (v.fogswitch < 0) v.fogswitch = 0;   /* hardware path: no fog-down */
         v.found = 1;
         *s = v;
         ok = 0;

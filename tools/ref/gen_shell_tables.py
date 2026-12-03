@@ -181,6 +181,11 @@ def garage_tables(img, ib):
                                               I(o + 0x20), I(o + 0x24)) for o in (0x101c3824 + n * 0x98 for n in range(52))) + '};')
     print('static const int shell_option_load[52][2] = {' + ', '.join(
         '{%d, %d}' % (I(0x101f0a78 + n * 8), I(0x101f0a7c + n * 8)) for n in range(52)) + '};')
+    print('/* the equipment detail options: long name (-0x58) and availability (-8) */')
+    print('static const char *const shell_option_name[52] = {' + ', '.join(
+        '"%s"' % cstr(img[a - 0x58 - ib:a - 0x08 - ib]) for a in (0x101c3824 + n * 0x98 for n in range(52))) + '};')
+    print('static const unsigned char shell_option_offered[52] = {' + ', '.join(
+        str(I(0x101c381c + n * 0x98)) for n in range(52)) + '};')
     parts = item_groups(img, ib, 0x100f4562, 0x100f4bd9, 0x16)   # a call every 0x16 bytes within a list
     arms = item_groups(img, ib, 0x100f2d9d, 0x100f4562, 0x30)
     if len(parts) != 2 or len(arms) != 3:

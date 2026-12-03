@@ -15,6 +15,7 @@ static int dead[4];
 static int player_dead;
 static int leader_missing;
 static float leader_x;
+static int structure_seen, structure_hit_group;
 static int vdead_p(void *c, int g) { (void)c; return g < 0 ? player_dead : g < 4 ? dead[g] : 0; }
 static int sdead(void *c, int t) { (void)c; (void)t; return 0; }
 static int lead(void *c, int g, float *x, float *y, float *z, int *f)
@@ -22,6 +23,20 @@ static int lead(void *c, int g, float *x, float *y, float *z, int *f)
     (void)c; (void)g;
     *x = leader_x; *y = *z = 0; *f = 0;
     return !leader_missing;
+}
+
+static int contact_seen(void *ctx, int kind, int index, int group)
+{
+    (void)ctx;
+    return kind == OBJT_STRUCTURE && index == 150 && group == 8 && structure_seen;
+}
+
+static int hit_by(void *ctx, int kind, int index, int group)
+{
+    (void)ctx;
+    if (kind != OBJT_STRUCTURE || index != 150 || group != structure_hit_group) return 0;
+    structure_hit_group = -1;
+    return 1;
 }
 
 static mission_objective ob[5];
@@ -134,6 +149,32 @@ int main(void)
     CHECK(objectives_tick(&o, 362, &w, 0) == GROUP_RUNNING, "leader remains inside the zone");
     leader_x = 2000;
     CHECK(objectives_tick(&o, 543, &w, 0) == GROUP_WON, "leader outside completes the leave objective");
+    objectives_free(&o);
+
+    /* Mission 8's HQ is a structure with a full-byte target index and both reach and hit objectives. */
+    memset(&m, 0, sizeof m);
+    static mission_target target[151];
+    target[150] = (mission_target){.tag = "HQ", .mask = 0x4008, .scope = 1, .seq = 2};
+    mission_objective hq[] = {
+        {.type = 8, .tag = "HQ", .limit = -1, .all = 1, .must = 1},
+        {.type = 0x4000, .tag = "HQ", .limit = -1, .all = 1, .must = 1},
+    };
+    m.tgt = target;
+    m.ntgt = 151;
+    m.reg_seq = 3;
+    m.user_seq = -1;
+    m.mtbl[8] = (mission_mtbl){.present = 1, .limit = -1, .nobj = 2, .obj = hq};
+    w.contact_seen = contact_seen;
+    w.hit_by = hit_by;
+    if (objectives_init(&o, &m, -1, 0x4007, 0)) return 1;
+    structure_hit_group = 7;
+    CHECK(objectives_tick(&o, 181, &w, 8) == GROUP_RUNNING, "an unvisited structure and wrong group hit remain open");
+    structure_seen = 1;
+    CHECK(objectives_tick(&o, 362, &w, 8) == GROUP_RUNNING && o.st[8][0].state == OBJ_DONE,
+          "tracking the HQ completes its reach objective");
+    structure_hit_group = 8;
+    CHECK(objectives_tick(&o, 543, &w, 8) == GROUP_WON && structure_hit_group == -1,
+          "the correct group's shot completes the hit objective");
     objectives_free(&o);
 
     if (fails) { printf("test_objectives: %d failures\n", fails); return 1; }

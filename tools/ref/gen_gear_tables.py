@@ -100,12 +100,12 @@ def main():
     print('typedef struct { int beam, burst, autofire, gravity; float speed; int reload, interval, life, power; float mult;')
     print('                 int chip, mode; const char *sound; int rounds; int kind; float min_range, max_range; int guided; int flags;')
     print('                 int sflags;')
-    print('                 const char *hit_sound; int flash; }')
+    print('                 const char *hit_sound; int flash, recoil; }')
     print('    gear_weapon_stats;   /* rounds +0x30 per magazine; kind +0x10 (the shot kind); the reticle\'s lock band +0x4c..+0x50;')
     print('                          * guided: +0x86 bit 0; flags +8: bit 0 / 1 the shot sound (0x100ba550); hit_sound +0xc2: a hit that pierces')
     print('                          * the armor (0x1005c1f8); sflags +0x86, the shot\'s +0x7e: bit 0 guided, 0x20 kept level, 0x40 a')
     print('                          * beam\'s look; flash +0x18: the effect started when it fires (0x100ba550, the muzzle')
-    print('                          * flash; a vehicle of kind 9: 0x1e; a model named S...: 0x4c unless 0x1a) */')
+    print('                          * flash; a vehicle of kind 9: 0x1e; a model named S...: 0x4c unless 0x1a); recoil +0x74 */')
     print('static const gear_weapon_stats gear_weapon_stat[GEAR_WEAPON_TYPES] = {')
     for t in range(n):
         e = va(0x101192f0 + t * 0xd6)
@@ -113,9 +113,9 @@ def main():
         F = lambda o: struct.unpack_from('<f', img, e + o)[0]
         H = lambda o: struct.unpack_from('<H', img, e + o)[0]
         snd = img[e + 0xb2:e + 0xc2].split(b'\0')[0].decode('latin1')
-        print('    {%d, %d, %d, %d, %s, %d, %d, %d, %d, %s, %d, %d, "%s", %d, %d, %s, %s, %d, %d, %d, "%s", %d},' % (
+        print('    {%d, %d, %d, %d, %s, %d, %d, %d, %d, %s, %d, %d, "%s", %d, %d, %s, %s, %d, %d, %d, "%s", %d, %d},' % (
             I(4) == 0x100baf31, I(0x2c), I(0x20), I(0x38), cf(F(0x3c)), I(0x54), I(0x58), I(0x5c), I(0x78), cf(F(0x7c)),
-            I(0x80), H(0x84), snd, I(0x30), I(0x10), cf(F(0x4c)), cf(F(0x50)), H(0x86) & 1, I(8), I(0x86), img[e + 0xc2:e + 0xd2].split(b'\0')[0].decode('latin1'), I(0x18)))
+            I(0x80), H(0x84), snd, I(0x30), I(0x10), cf(F(0x4c)), cf(F(0x50)), H(0x86) & 1, I(8), I(0x86), img[e + 0xc2:e + 0xd2].split(b'\0')[0].decode('latin1'), I(0x18), H(0x74)))
     print('};')
     print('/* Critical hits (0x1004e320): a gear\'s crit slots per zone from its type (+0xbdb: 1..5 by the torso, 0x1004e6a0)')
     print(' * and the zone\'s group (0x1010e670); counts 0x1010e8e8, slots 0x1010e6b8 (0x24c per type, 0x50 per group). */')

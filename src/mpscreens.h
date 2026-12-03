@@ -28,6 +28,7 @@ typedef struct mps mps;
 
 mps  *mps_open(hg_archive *a, const char *player);
 void  mps_close(mps *m);
+void  mps_leave(mps *m);
 /* the screen just entered: its areas filled */
 void  mps_enter(mps *m, shell *sh, int state);
 /* each pass of the shell's loop on a multiplayer screen: the session polled, the areas refreshed. Returns the state
@@ -37,10 +38,13 @@ int   mps_tick(mps *m, shell *sh, int state);
  * 6 B46 launch, 7 B46 / B47 abort, 8 B47 ready, 9 the session list's selection (dir), 12 B49's count (dir),
  * 13 B46's mission type (dir), 14 chat: the entry's text sent. Returns a state to go to, -2 launch, or -1 */
 int   mps_action(mps *m, shell *sh, int act, int dir, const char *text);
+void  mps_pick_guest(mps *m, shell *sh, int x, int y);
 /* the game being launched: its scenario, and the session the sim takes over (NULL outside multiplayer) */
 const char *mps_scenario(const mps *m);
 net  *mps_net(mps *m);
-/* back from the sim: the session is closed and the results kept for B39 */
-void  mps_over(mps *m, const char *results);
+const unsigned char *mps_round_gears(const mps *m);
+int mps_round_rules(const mps *m);
+/* Back from the sim. Keep the session running through B39 so final messages can reach the other players. */
+void  mps_over(mps *m, int outcome, const char *scores, const char *objectives, const char *stats);
 
 #endif

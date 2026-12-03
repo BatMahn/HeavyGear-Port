@@ -22,6 +22,30 @@ float hg_axis_value(const hg_axis *a)
     return (float)(v >> a->shift) * (1.0f / 65536.0f);
 }
 
+void hg_axis_set(hg_axis *a, float value)
+{
+    if (!a->range) return;
+    double p = ((double)value * (65536.0 * (1u << a->shift)) - a->min16) * 2.0 / a->range - 65536.0;
+    a->pos = p <= -65536.0 ? -65536 : p >= 65536.0 ? 65536 : (int)p;
+    a->speed = 0;
+}
+
+float hg_axis_joystick(hg_axis *a, float sample, float *previous, int auto_center)
+{
+    float cur = hg_axis_value(a);
+    float old = *previous;
+    *previous = sample;
+    /* 0x10048ff2: with auto center off, a stick returning toward center leaves the aim held.
+     * A new deflection in the opposite direction moves it back by that deflection. */
+    if (auto_center) {
+        if (sample != old || cur == 0) hg_axis_set(a, sample);
+    } else if (sample != old) {
+        if (cur == 0 || (cur > 0 && sample > cur) || (cur < 0 && sample < cur)) hg_axis_set(a, sample);
+        else if ((cur > 0 && sample < 0) || (cur < 0 && sample > 0)) hg_axis_set(a, cur + sample);
+    }
+    return hg_axis_value(a);
+}
+
 float hg_axis_step(hg_axis *a, int t, int plus, int minus, int reset)
 {
     /* 0x100489a8: "the value" is the speed (+0x16) or, for a _delta axis, the position (+0x1a) itself */
@@ -64,4 +88,6 @@ void hg_axes_init(hg_axis ax[AX_COUNT])
     hg_axis_init(&ax[AX_EYE_PAN], 0, -72, 72, 4, 0, 1);
     hg_axis_init(&ax[AX_TRACK_DIST], 0, -3600, 3600, 6, 0, 1);
     hg_axis_init(&ax[AX_TRACK_HEIGHT], 0, -3600, 3600, 6, 0, 1);
+    hg_axis_init(&ax[AX_TORSO_PAN], 0, -90, 90, 3, 0, 0);     /* 0x101140a8 */
+    hg_axis_init(&ax[AX_TORSO_TILT], 0, -60, 60, 4, 0, 0);    /* 0x10114028 */
 }

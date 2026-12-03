@@ -6,12 +6,33 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+static void detonate_test_mine(void *ctx, int target, int mover)
+{
+    structures *st = ctx;
+    CHECK(mover == 0 && target == 0, "mine reports the contacted structure and moving gear");
+    st->s[target].dead = 1;
+}
+
 int main(void)
 {
+    unit turret = {.gm = {.nparts = 1, .nrec = 1, .vclass = 4}, .s = {.heading = 90}};
+    turret.gm.rec_parent[0] = -1;
+    turret.gm.part[0] = (gearmodel_part){.z = 100, .rec = 0, .m = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+    memcpy(turret.gm.rec_tag[0], "TRSO", 4);
+    turret.s.twist.cur = 90;
+    unit_basis basis;
+    float pos[3], turn[9];
+    units_pose_basis(&turret, &basis);
+    units_part_pose(&turret, 0, &basis, pos, turn);
+    CHECK(fabsf(pos[0]) < 0.001f && fabsf(pos[2] + 100.0f) < 0.001f &&
+          fabsf(turn[0] + 1.0f) < 0.001f && fabsf(turn[8] + 1.0f) < 0.001f,
+          "the shot and draw pose include both hull and turret yaw");
+
     static units squad;
     squad.n = 4;
     squad.u[0].group = 0; squad.u[0].slot = 1; squad.u[0].placed = 1;
@@ -25,6 +46,73 @@ int main(void)
     CHECK(units_squad_mate(&squad, 3, 2) == 1, "F3 keeps its recipient after slot 1 is lost");
     squad.u[1].placed = 0;
     CHECK(units_squad_mate(&squad, 3, 2) == -1, "unplaced squad mate cannot receive orders");
+
+    static units traffic;
+    traffic.n = 2;
+    traffic.u[0].gm.stand = traffic.u[1].gm.stand = 200;
+    traffic.u[1].placed = 1;
+    traffic.u[1].s.z = 500;
+    sim_gear mover = {.vclass = 1, .on_ground = 1};
+    units_motion motion = {.vehicles = &traffic, .mover = 0};
+    float move[3] = {0, 0, 1000}, velocity[3] = {0, 0, 10};
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(motion.other == 1 && fabsf(move[2] - 100) < 0.01f && velocity[2] == 0,
+          "a fast gear stops at the sum of the contact radii");
+    mover.z = 120;
+    move[2] = -30; velocity[2] = -3;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(motion.other == -1 && move[2] == -30, "a gear can back out of an initial overlap");
+    traffic.u[1].s.y = 600;
+    move[2] = 500; velocity[2] = 5;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(motion.other == -1 && move[2] == 500, "an aircraft above the contact radius leaves the ground path clear");
+    traffic.impact_damage = 1;
+    traffic.u[0].s.vclass = traffic.u[0].cb.vclass = 1;
+    traffic.u[0].cb.armor[1] = 100;
+    traffic.u[0].cb.internal[1] = 100;
+    traffic.u[1].s.y = 0;
+    mover.z = 0;
+    move[2] = 500; velocity[2] = 30;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(traffic.u[0].cb.armor[1] == 80 && (traffic.u[0].cb.fall & ANIM_FALLB),
+          "a hard frontal impact damages the torso and starts the fall animation");
+    move[2] = 500; velocity[2] = 30;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(traffic.u[0].cb.armor[1] == 80, "continuous contact does not deal a second impact's damage");
+
+    static structures minefield;
+    minefield.n = minefield.nmines = 1;
+    minefield.mine[0].centre[1] = -100;
+    minefield.mine[0].centre[2] = 600;
+    minefield.mine[0].radius = 160;
+    traffic.n = 1;
+    traffic.scene_structures = &minefield;
+    traffic.mine_trigger = detonate_test_mine;
+    traffic.mine_ctx = &minefield;
+    traffic.u[0].cb.armor[4] = traffic.u[0].cb.armor[5] = 40;
+    traffic.u[0].cb.internal[4] = traffic.u[0].cb.internal[5] = 100;
+    traffic.impact_damage = 0;
+    move[2] = 1000; velocity[2] = 4;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(move[2] == 0 && velocity[1] > 0 && velocity[2] < 0 && !minefield.s[0].dead &&
+          traffic.u[0].cb.armor[4] == 40, "mine rebounds without detonating when collision damage is off");
+    traffic.impact_damage = 1;
+    move[2] = 1000; velocity[1] = 0; velocity[2] = 4;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(minefield.s[0].dead && traffic.u[0].cb.armor[4] == 38 && traffic.u[0].cb.armor[5] == 38,
+          "an armed mine chips both legs before detonating");
+    move[2] = 1000; velocity[2] = 4;
+    units_resolve_motion(&motion, &mover, move, velocity);
+    CHECK(move[2] == 1000 && traffic.u[0].cb.armor[5] == 38, "spent mines can be crossed");
+
+    anim_event throw_markers[] = {{.frame = 26, .foot = -1, .stance = 1}, {.frame = 27, .foot = 0, .stance = -1}};
+    anim3di throw_clip = {.frames = 46, .fps = 30, .nev = 2, .ev = throw_markers};
+    anim_player throwing = {.cur = 8, .next = 8, .frame = 24, .an = &throw_clip};
+    unsigned throw_flags = ANIM_GRENADE;
+    anim_advance(&throwing, NULL, 6, &throw_flags, 0);
+    CHECK(throwing.frame == 25 && !(throw_flags & ANIM_STANCE), "grenade stays held before the release marker");
+    anim_advance(&throwing, NULL, 25, &throw_flags, 0);
+    CHECK(throwing.frame == 29 && (throw_flags & ANIM_STANCE), "a long step still crosses the grenade release marker");
 
     units_aimd aim = {0};
     float distance = 0;
@@ -52,6 +140,26 @@ int main(void)
     CHECK(fabsf(d - 384.0f * 3600.0f / 65536.0f) < 1e-2f, "track distance delta %g", d);
     d = hg_axis_step(&ax[AX_TRACK_DIST], 1, 0, 0, 0);
     CHECK(d == 0.0f, "track distance released %g", d);
+    float pan = 0, tilt = 0;
+    for (int f = 0; f < 4; f++) {
+        pan = hg_axis_step(&ax[AX_TORSO_PAN], 18, 1, 0, 0);
+        tilt = hg_axis_step(&ax[AX_TORSO_TILT], 18, 1, 0, 0);
+    }
+    CHECK(fabsf(pan - 5.932617f) < 1e-4f && fabsf(tilt - 7.910156f) < 1e-4f,
+          "original torso keyboard acceleration: pan %g, tilt %g", pan, tilt);
+    hg_axis_set(&ax[AX_TORSO_TILT], -18);
+    CHECK(fabsf(hg_axis_step(&ax[AX_TORSO_TILT], 18, 0, 0, 0) + 18) < 0.002f,
+          "direct input takes over the tilt axis");
+    hg_axis_set(&ax[AX_TORSO_TILT], 0);
+    float last_sample = 0;
+    hg_axis_joystick(&ax[AX_TORSO_TILT], 24, &last_sample, 0);
+    tilt = hg_axis_joystick(&ax[AX_TORSO_TILT], 0, &last_sample, 0);
+    CHECK(fabsf(tilt - 24) < 0.002f, "without auto center, releasing the stick holds the torso");
+    tilt = hg_axis_joystick(&ax[AX_TORSO_TILT], -8, &last_sample, 0);
+    CHECK(fabsf(tilt - 16) < 0.002f, "opposite joystick movement reduces the held angle");
+    hg_axis_joystick(&ax[AX_TORSO_TILT], -8, &last_sample, 1);
+    tilt = hg_axis_joystick(&ax[AX_TORSO_TILT], 0, &last_sample, 1);
+    CHECK(tilt == 0, "auto center returns the torso to zero when the stick is released");
 
     radar r;
     radar_init(&r);
@@ -81,6 +189,22 @@ int main(void)
     CHECK(r.hud == 0, "F11 with no saved HUD turns it off (%d)", r.hud);
     radar_toggle_hud(&r);
     CHECK(r.hud == 1, "F11 again: on (%d)", r.hud);
+    radar_next_mode(&r);
+    radar_step(&r, 0);
+    CHECK(r.mode == 2, "next radar mode starts with the large radar (%d)", r.mode);
+    radar_cycle_mfd(&r, MFD_SPEED);
+    CHECK(r.layout.mfd[MFD_SPEED] == 10, "speed panel cycles from throttle to mode ten");
+    radar_cycle_mfd(&r, MFD_AUX29);
+    CHECK(r.layout.mfd[MFD_AUX29] == 0, "MFD modes wrap after thirteen");
+    r.saved = r.layout;
+    r.saved.radar_mode = 2;
+    r.saved.compass = 0;
+    r.hud_saved = 1;
+    CHECK(radar_toggle_hud(&r) && r.hud == 2 && !r.layout.compass, "F11 recalls the saved HUD");
+    CHECK(radar_toggle_hud(&r) && r.hud == 0, "saved HUD wraps to off");
+    CHECK(radar_toggle_hud(&r) && r.hud == 1 && r.layout.compass, "F11 restores the default HUD");
+    radar_step(&r, 0);
+    CHECK(r.mode == 1 && r.layout.mfd[MFD_SPEED] == MFD_THROTTLE, "default HUD restores radar and speed");
 
     views v;
     views_init(&v, 0);
@@ -175,6 +299,16 @@ int main(void)
         raster_triangle(&target, &a, &b, &c, &effect, 0);
         CHECK(target.color[0] == 0xff0000ffu && target.depth[0] == 0, "zero alpha with filtering %d", filter);
     }
+
+    raster_clear(&target, 0xffc08040u);
+    const raster_depth_plane plane = {.dy = 0.5f, .origin = 0.75f};
+    target.depth[1] = 2;   /* foreground geometry covering part of the shadow */
+    raster_shadow_triangle(&target, &a, &b, &c, &plane, 0);
+    CHECK(target.color[0] == 0xff604020u && target.depth[0] == 1, "flat shadow alpha and depth");
+    CHECK(target.color[1] == 0xffc08040u && target.depth[1] == 2, "foreground geometry occludes shadows");
+    raster_vertex overlap = {.x = 4, .y = 2, .iw = 2};
+    raster_shadow_triangle(&target, &a, &overlap, &c, &plane, 0);
+    CHECK(target.color[0] == 0xff604020u, "overlapping faces sharing a shadow plane blend once");
 
     const uint8_t palette[256][3] = {[5] = {45, 90, 135}};
     uint8_t index = 5;

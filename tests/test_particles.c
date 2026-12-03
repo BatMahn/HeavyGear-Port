@@ -50,6 +50,16 @@ int main(void)
     CHECK(particles_count(p) == 1, "smoke alive at 0x16a");
     particles_frame(p, 0x16b, eff, NULL);
     CHECK(particles_count(p) == 0, "smoke gone at 0x16b");
+    particles_footstep(p, 0, 1, at, d);
+    particles_frame(p, 181, eff, NULL);
+    CHECK(particles_count(p) == 1, "footstep dust alive for one sim second");
+    particles_frame(p, 182, eff, NULL);
+    CHECK(particles_count(p) == 0, "footstep dust gone after one sim second");
+    particles_damage_smoke(p, 0, 1, at, d);
+    particles_frame(p, 543, eff, NULL);
+    CHECK(particles_count(p) == 1, "damage smoke alive for three sim seconds");
+    particles_frame(p, 544, eff, NULL);
+    CHECK(particles_count(p) == 0, "damage smoke expired");
     /* behind the eye: no system */
     float back[3] = {0, 0, -1000};
     particles_tracer(p, 0, back, d);

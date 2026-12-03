@@ -68,7 +68,7 @@ static int rd_char(const uint8_t *d, size_t len, size_t *o, career_char *c)
     if (rd_str(d, len, o, c->name) || rd_str(d, len, o, c->desc) || rd_ints(d, len, o, &t, 1)) return -1;
     c->type = t;
     if (rd_ints(d, len, o, c->stat, 26) || rd_ints(d, len, o, c->a8c, 8) || rd_ints(d, len, o, c->aac, 14) ||
-        rd_ints(d, len, o, c->flag, 22)) return -1;
+        rd_ints(d, len, o, c->flag, PILOT_COUNT)) return -1;
     if (*o + 200 + 76 + 128 > len) return -1;
     memcpy(c->r25c, d + *o, 200); *o += 200;
     for (int i = 0; i < 19; i++) { int32_t v = rd32(d + *o + 4 * i); memcpy(&c->front[i], &v, 4); }
@@ -88,7 +88,7 @@ static size_t wr_char(uint8_t *d, const career_char *c)
         for (int i = 0; i < 26; i++) wr32(d + o + 4 + 4 * i, c->stat[i]);
         for (int i = 0; i < 8; i++) wr32(d + o + 0x6c + 4 * i, c->a8c[i]);
         for (int i = 0; i < 14; i++) wr32(d + o + 0x8c + 4 * i, c->aac[i]);
-        for (int i = 0; i < 22; i++) wr32(d + o + 0xc4 + 4 * i, c->flag[i]);
+        for (int i = 0; i < PILOT_COUNT; i++) wr32(d + o + 0xc4 + 4 * i, c->flag[i]);
         memcpy(d + o + 0x11c, c->r25c, 200);
         for (int i = 0; i < 19; i++) { int32_t v; memcpy(&v, &c->front[i], 4); wr32(d + o + 0x1e4 + 4 * i, v); }
         memcpy(d + o + 0x230, c->b13c, 128);
@@ -128,8 +128,10 @@ int career_load(career *k, const char *path)
     k->c = calloc((size_t)count + 1, sizeof *k->c);
     if (!k->c) { free(u); return -1; }
     size_t o = 0;
-    for (int i = 0; i < count; i++)
+    for (int i = 0; i < count; i++) {
         if (rd_char(u, (size_t)got, &o, &k->c[i])) { free(u); career_free(k); return -1; }
+        if (k->c[i].type == 1 && k->c[i].stat[CAREER_RANK] < 11) k->c[i].stat[CAREER_RANK] = 11;
+    }
     k->count = count;
     free(u);
     return 0;
@@ -156,6 +158,22 @@ int career_save(const career *k, const char *path)
     int status = fs_write_atomic(path, file, 20 + zlen);
     free(file);
     return status;
+}
+
+/* HGSHELL 0x101112bb compares score per mission and the number of missions, keeping the higher rank. */
+void career_update_tour_rank(career_char *c)
+{
+    static const int score[] = {0, 100, 200, 225, 250, 275, 300, 315, 330, 340, 350, 360};
+    static const int missions[] = {0, 1, 3, 7, 10, 15, 20, 25, 30, 35, 40, 45};
+    int south = c->type == 1;
+    int base = south ? 11 : 0;
+    float average = c->stat[3] > 0 ? (float)c->stat[0] / c->stat[3] : 0.0f;
+    int rank = base;
+    for (int step = south ? 11 : 10; step > 0; step--) {
+        int count = south && step <= 2 ? (step == 1 ? 2 : 5) : missions[step];
+        if (c->stat[3] >= count && average >= score[step]) { rank += step; break; }
+    }
+    if (c->stat[CAREER_RANK] < rank) c->stat[CAREER_RANK] = rank;
 }
 
 int career_new_story(career *k, const char *name)

@@ -68,6 +68,10 @@ typedef struct {
     float          root_dy;             /* the root lowered so the lower sole stands on the ground (0x1001386b) */
 } gearmodel;
 
+typedef struct {
+    float pitch, roll, twist, tilt, aim_dist;
+} gearmodel_controls;
+
 /* 0 on success */
 int gearmodel_load(hg_archive *a, const char *gdf, gearmodel *g);
 /* the same from a GDF in memory */
@@ -89,7 +93,7 @@ int  gearmodel_stand(gearmodel *g, hg_archive *a, const int *types, const int *k
  * head: not for a wreck or a stunned vehicle, 0x10013d53's 0x10108378), then the skeleton is posed and stood on its
  * lower sole (a sole whose leg is gone, flags 0x2000 / 0x4000, left out) - the standing height (stand) is kept, the
  * parts lowered by root_dy */
-void gearmodel_animate(gearmodel *g, const anim_player *p, unsigned flags, int head);
+void gearmodel_animate(gearmodel *g, const anim_player *p, unsigned flags, int head, const gearmodel_controls *control);
 
 /* part k is gone: its zone or an ancestor part's is destroyed (zone_gone[17], combatant.zone_gone); 0x100964e4 takes
  * the part whose object's zone it is with everything under it */

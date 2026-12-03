@@ -2,6 +2,7 @@
 #include "hgrand.h"
 
 #include "gear_tables.h"
+#include "pilot.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -9,18 +10,30 @@
 
 #define GRAVITY 0.0296f   /* 0x10110088 */
 
-int combat_init(combatant *c, hg_archive *a, const char *gdf, float internal_scale)
+static void init_zones(combatant *c, float internal_scale)
 {
-    memset(c, 0, sizeof *c);
-    c->vclass = 1;
-    c->strike_zone = 2;
-    if (gear_load(a, gdf, &c->gr)) return -1;
     for (int z = 0; z < GEAR_ZONES; z++) {
         c->armor[z] = c->gr.armor[z];
         c->internal[z] = c->gr.internal[z] * internal_scale;
         int t = (int)((c->internal[z] * 0.5f + c->armor[z] * 0.5f) / 5.0f);
         c->ztotal[z] = t > 0xffff ? 0xffff : t;
     }
+}
+
+void combat_set_pilot(combatant *c, unsigned abilities, float internal_scale)
+{
+    if (c->gr.pilot == abilities) return;
+    gear_set_pilot(&c->gr, abilities);
+    init_zones(c, internal_scale);
+}
+
+int combat_init(combatant *c, hg_archive *a, const char *gdf, float internal_scale)
+{
+    memset(c, 0, sizeof *c);
+    c->vclass = 1;
+    c->strike_zone = 2;
+    if (gear_load(a, gdf, &c->gr)) return -1;
+    init_zones(c, internal_scale);
     for (int k = 0; k < c->gr.nweapons; k++) {
         int t = c->gr.weapon[k].type;
         c->ammo[k] = c->gr.weapon[k].ammo;
@@ -53,6 +66,21 @@ void combat_cycle(combatant *c)
         int n = (c->sel + k) % (c->gr.nweapons ? c->gr.nweapons : 1);
         if (c->state[n] >= 0) { c->sel = n; return; }
     }
+}
+
+/* 0x100bc0e4: a numbered trigger seeks the first usable linkable slot in its group. */
+int combat_select_group(combatant *c, int group)
+{
+    if (group < 0 || group > 2 || c->sel < 0 || c->sel >= c->gr.nweapons) return 0;
+    if (c->wgroup[c->sel] == group) return 1;
+    for (int i = 0; i < c->gr.nweapons; i++) {
+        int type = c->gr.weapon[i].type;
+        if (c->wgroup[i] != group || c->state[i] < 0 || type < 0 || type >= GEAR_WEAPON_TYPES ||
+            !(gear_weapon_stat[type].flags & 4)) continue;
+        c->sel = i;
+        return 1;
+    }
+    return 0;
 }
 
 /* the weapon's +0x76 (0x101192f0 + type x 0xd6): 3 for the hand grenades (types 0x1c, 0x26, 0x27, kind 0x3d), whose
@@ -125,24 +153,44 @@ static void spawn(combat_shots *s, int owner, int type, int power, const float f
     }
 }
 
+static void start_burst(combatant *c, int slot, const gear_weapon_stats *st)
+{
+    c->state[slot] = 2;
+    c->left[slot] = st->burst;
+    c->timer[slot] = 0;
+    c->fire_lock[slot] = (st->sflags & 1) ? c->lock : -1;
+    c->burst_started |= 1u << slot;
+}
+
 int combat_weapons_tick(combatant *c, int owner, int trigger, const float from[3], const float to[3],
                         combat_mount_fn mount, void *mctx, combat_shots *s)
 {
     if (c->dead) return 0;
     if (c->stun > 0) trigger = 0;   /* 0x100bb425: no firing while the power is out (+0xc3d) */
     int fired = 0, pulled = trigger && !c->trigger_was;
-    c->trigger_was = trigger;
+    c->trigger_was = trigger != 0;
     for (int k = 0; k < c->gr.nweapons; k++) {
         int t = c->gr.weapon[k].type;
         if (c->state[k] < 0 || t < 0 || t >= GEAR_WEAPON_TYPES) continue;
         const gear_weapon_stats *st = &gear_weapon_stat[t];
         int selected = k == c->sel;
-        int in_group = c->fire_all && c->sel >= 0 && c->sel < c->gr.nweapons && c->wgroup[k] == c->wgroup[c->sel] &&
-                       (st->flags & 4);
+        int in_group = (c->fire_all || trigger == COMBAT_FIRE_GROUP) && c->sel >= 0 && c->sel < c->gr.nweapons &&
+                       c->wgroup[k] == c->wgroup[c->sel] && (st->flags & 4);
         switch (c->state[k]) {
         case 1:
-            if (!((selected || in_group) && pulled)) break;
-            c->state[k] = 2; c->left[k] = st->burst; c->timer[k] = 0;
+            if (c->throw_phase == THROW_RELEASE && c->throw_slot == k && !c->stun) {
+                c->throw_phase = THROW_FOLLOW_THROUGH;
+            } else {
+                if (!((selected || in_group) && pulled)) break;
+                if (c->animate_throw && st->kind == 0x3d) {
+                    if (c->throw_phase == THROW_IDLE) {
+                        c->throw_slot = k;
+                        c->throw_phase = THROW_WINDUP;
+                    }
+                    break;
+                }
+            }
+            start_burst(c, k, st);
             /* the pull's tick counts toward the first shot (0x100ba550 starts the count that tick) */
             /* fall through */
         case 2:
@@ -150,9 +198,17 @@ int combat_weapons_tick(combatant *c, int owner, int trigger, const float from[3
             c->timer[k] = 0;
             {
                 float f[3] = {from[0], from[1], from[2]};
-                int kind = c->gr.weapon[k].kind;
-                if (mount) mount(mctx, kind, f);
-                spawn(s, owner, t, st->power + c->gr.weapon[k].power_bonus, f, to, c->lock, kind);
+                const gear_weapon *w = &c->gr.weapon[k];
+                if (c->recoil_enabled && !st->beam) {
+                    /* 0x100bb4de: only the player's shell weapons add their uncompensated recoil. */
+                    static const float kick[] = {0, 5, 15, 20, 25, 45};
+                    int n = st->recoil + w->recoil_bonus - c->gr.handling;
+                    if (n > 0) c->recoil += kick[n < 5 ? n : 5];
+                }
+                if (mount) mount(mctx, w->kind, f);
+                int power = st->power + w->power_bonus;
+                if (c->gr.pilot & PILOT_BIT(PILOT_SECONDARY_SENSORS)) power += 2;   /* 0x100bb297 / 0x100bb88d */
+                spawn(s, owner, t, power, f, to, c->fire_lock[k], w->kind);
                 fired++;
             }
             if (!c->unlimited_ammo && --c->ammo[k] <= 0) { c->state[k] = -1; break; }
@@ -160,7 +216,9 @@ int combat_weapons_tick(combatant *c, int owner, int trigger, const float from[3
             break;
         case 3:
             if (++c->timer[k] < st->reload) break;
-            if (selected && trigger && st->autofire) { c->state[k] = 2; c->left[k] = st->burst; c->timer[k] = 0; }
+            if (selected && trigger == COMBAT_FIRE_SINGLE && st->autofire) {
+                start_burst(c, k, st);
+            }
             else c->state[k] = 1;
             break;
         }
@@ -186,6 +244,7 @@ static void destroy_zone(combatant *c, int zone)
     case 5: case 6:
         c->crippled = 1;          /* 0x1005ab68: +0x500 = 0, +0x560 | 0x20 */
         c->speed_factor = 0;
+        if (c->vclass == 1 && !c->legs_gone) c->leg_smoke = 3620;
         c->legs_gone = 1;
         if (c->vclass == 1 || c->vclass == 9) c->fall |= hg_rand(2) == 0 ? 4u : 0x400u;   /* +0xc19 2 / 1 */
         if (c->vclass == 1) c->fall |= zone == 5 ? 0x4000u : 0x2000u;
@@ -239,39 +298,58 @@ static int weapon_subject(int type)
 static void crit(combatant *c, int zone, int i)
 {
     if (zone < 1 || zone > 16 || i < 0 || i >= 20 || c->dead) return;
+    c->crit_hits++;
     int id = c->crit[zone][i];
+    unsigned pilot = c->gr.pilot;
     switch (id) {
     case 0:
         if (i < c->crit_n[zone]) crit(c, zone, i + 1);
         break;
     case 0x1b8a: c->crit_zones++; destroy_zone(c, zone); break;   /* the player's: HGCAR +0x138 (0x1005b5c6) */
     case 0x1bee:   /* low-light (head option bit 1, +0xbaf) and satellite uplink (bit 7, +0xbb3) */
+        if (pilot & (PILOT_BIT(PILOT_DAMAGE_CONTROL) | PILOT_BIT(PILOT_SECONDARY_SENSORS))) break;
         if (c->gr.head_flags & 2) { say(c, 1, 3); c->gr.head_flags &= ~2; }
         if (c->gr.head_flags & 0x80) { say(c, 0x10, 3); c->gr.head_flags &= ~0x80; }
         break;
     case 0x1c20:   /* IR (bit 0, +0xbab) and the autopilot (bit 4, +0xc35) */
+        if (pilot & PILOT_BIT(PILOT_SECONDARY_SENSORS)) break;
         if (c->gr.head_flags & 1) { say(c, 0, 3); c->gr.head_flags &= ~1; }
         if (c->gr.head_flags & 0x10) { say(c, 2, 3); c->gr.head_flags &= ~0x10; }
         break;
     case 0x1c52: say(c, 5, 3); break;                                   /* camera */
-    case 0x1c84: say(c, 6, 2); c->speed_factor *= 0.9f; break;          /* engine */
+    case 0x1c84:
+        if (pilot & PILOT_BIT(PILOT_DAMAGE_CONTROL)) break;
+        say(c, 6, 2); c->speed_factor *= 0.9f; break;                    /* engine */
     case 0x1cb6: say(c, 6, 2); c->speed_factor *= 0.5f; break;
     case 0x1ce8: say(c, 7, -1); c->speed_factor = 0; break;
     case 0x1d1a:   /* sensors: a backup (head bit 6, +0xbc3) shrugs it off, the slot stays */
         if (c->gr.head_flags & 0x40) return;
         say(c, 4, 2); c->sensor_factor *= 0.5f; c->gr.sensors >>= 1; break;
     case 0x1d4c: say(c, 4, 3); c->sensor_factor = 0; c->gr.sensors = 0; break;
-    case 0x1d7e: say(c, 8, 2); break;                                   /* arm actuator */
-    case 0x1db0: say(c, 9, 2); c->speed_factor *= 0.9f; break;          /* leg actuator */
+    case 0x1d7e:
+        if (pilot & PILOT_BIT(PILOT_DAMAGE_CONTROL)) break;
+        say(c, 8, 2);                                                     /* arm actuator */
+        if (c->gr.handling > 0) c->gr.handling--;
+        break;
+    case 0x1db0:
+        if (pilot & PILOT_BIT(PILOT_DAMAGE_CONTROL)) break;
+        say(c, 9, 2); c->speed_factor *= 0.9f; break;                    /* leg actuator */
     case 0x1de2:   /* hydraulics: the first hit on a gear with limbs is spared (+0xbbb), the slot stays */
+        if (pilot & PILOT_BIT(PILOT_DAMAGE_CONTROL)) break;
         if (c->hyd_spare) { c->hyd_spare = 0; return; }
-        say(c, 0x28, 2); c->speed_factor *= 0.9f; break;
+        say(c, 0x28, 2); c->speed_factor *= 0.9f;
+        if (c->gr.handling > 0) c->gr.handling--;
+        break;
     case 0x1e14: say(c, 0x29, -1); break;
     case 0x1e46: say(c, 0xc, 2); if (c->vclass == 1 || c->vclass == 9) c->knock = 1; break;   /* +0xc15: knocked down */
     case 0x1e78: say(c, 0xd, 2); break;
     case 0x1eaa: if (c->gr.power_spare) return; say(c, 0x2a, -1); c->stun = 0x21f; break;   /* +0xbbf: the torso's field 2
                                                                                      * is 9; +0xc3d = 0x21f */
-    case 8000: if (c->gr.head_flags & 0x800) return; say(c, 0xf, 2); break;   /* cockpit; head bit 11 (+0xbb7) */
+    case 8000:
+        if (c->gr.head_flags & 0x800) return;
+        c->cockpit_hit = 1;
+        say(c, 0xf, 2);
+        break;
     case 9000:                                                          /* a weapon in this zone (0x1005bfca) */
         for (int k = 0; k < c->gr.nweapons; k++)
             if (c->gr.weapon[k].kind == zone && c->state[k] >= 0) {
@@ -393,48 +471,49 @@ static int bounce_tick(combat_shots *s, const combat_world *w, combat_shot *p, c
     return 0;
 }
 
+/* 0x1001aec9 updates guidance after the flight step. The near-target speed reduction is once per frame. */
+static void guide(combat_shot *p, const combat_world *w)
+{
+    if (p->target < 0 || !w->target_pos) return;
+    float tp[3];
+    if (!w->target_pos(w->ctx, p->target, tp)) {
+        p->target = -1;
+        p->ax = p->ay = p->az = 0;
+        p->flags &= ~0x8000u;
+        return;
+    }
+    if (p->arm < 0) {
+        /* 0x100af2a0: the time the launch parabola takes to return to the target's height. */
+        float a = -GRAVITY * (float)gear_weapon_stat[p->type].gravity * 0.5f, h = tp[1] - p->y;
+        float disc = p->vy * p->vy - 4.0f * a * h;
+        if (disc < 0 || a == 0) p->arm = 1e30f;
+        else {
+            float t = (-p->vy - sqrtf(disc)) / (2.0f * a);
+            if (t < 0) t = (sqrtf(disc) - p->vy) / (2.0f * a);
+            p->arm = t;
+        }
+    }
+    if (!(p->arm < (float)p->age)) return;
+    float dx = tp[0] - p->x, dy = tp[1] - p->y, dz = tp[2] - p->z;
+    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    float sp = sqrtf(p->vx * p->vx + p->vy * p->vy + p->vz * p->vz);
+    if (d < 100.0f) p->flags |= 0x8000;
+    if (d <= 1e-3f || sp <= 1e-3f) return;
+    p->ax = dx / d - p->vx / sp;
+    if (!(gear_weapon_stat[p->type].sflags & 0x20)) p->ay = dy / d - p->vy / sp;
+    p->az = dz / d - p->vz / sp;
+    if (d < 3000.0f) { p->vx *= 0.95f; p->vy *= 0.95f; p->vz *= 0.95f; }
+}
+
 int combat_shots_tick(combat_shots *s, const combat_world *w)
 {
     int hits = 0;
     for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
         combat_shot *p = &s->shot[i];
-        if (!p->active) continue;
-        if (p->beam) continue;
-        /* guidance (0x1001aec9): the acceleration is the unit vector to the target less the unit vector of the
-         * velocity (vertical only for shots not kept level, +0x7e bit 0x20); within 3000 the speed drops 5% a tick;
-         * within 100 the shot strikes the target (0x8000) */
-        int strike = 0;
+        if (!p->active || p->beam) continue;
         p->age++;
-        if (p->target >= 0 && w->target_pos) {
-            float tp[3];
-            int there = w->target_pos(w->ctx, p->target, tp);
-            if (there && p->arm < 0) {
-                /* 0x100af2a0 (at the firing): the time the launch velocity's parabola takes to reach the target's
-                 * height, the later root first; none (a negative square) never arms */
-                float a = -GRAVITY * (float)gear_weapon_stat[p->type].gravity * 0.5f, h = tp[1] - p->y;
-                float disc = p->vy * p->vy - 4.0f * a * h;
-                if (disc < 0 || a == 0) p->arm = 1e30f;
-                else {
-                    float t = (-p->vy - sqrtf(disc)) / (2.0f * a);
-                    if (t < 0) t = (sqrtf(disc) - p->vy) / (2.0f * a);
-                    p->arm = t;
-                }
-            }
-            if (!there) { p->target = -1; p->ax = p->az = 0; p->ay = -GRAVITY * (float)gear_weapon_stat[p->type].gravity; }
-            else if (!(p->arm < (float)p->age)) {
-                /* not armed yet (0x100191d7 steers only once +0x82 < the age): a plain shot */
-            } else {
-                float dx = tp[0] - p->x, dy = tp[1] - p->y, dz = tp[2] - p->z, d = sqrtf(dx * dx + dy * dy + dz * dz);
-                float sp = sqrtf(p->vx * p->vx + p->vy * p->vy + p->vz * p->vz);
-                if (d <= 100.0f) strike = 1;
-                if (d > 1e-3f && sp > 1e-3f) {
-                    if (d < 3000.0f) { p->vx *= 0.95f; p->vy *= 0.95f; p->vz *= 0.95f; }
-                    p->ax = dx / d - p->vx / sp;
-                    if (!(gear_weapon_stat[p->type].sflags & 0x20)) p->ay = dy / d - p->vy / sp;
-                    p->az = dz / d - p->vz / sp;
-                }
-            }
-        }
+        if (!s->flight_by_frame || p->arm < 0) guide(p, w);
+        int strike = p->flags & 0x8000;
         float p0[3] = {p->x, p->y, p->z};
         float p1[3] = {p->x + p->vx + p->ax * 0.5f, p->y + p->vy + p->ay * 0.5f, p->z + p->vz + p->az * 0.5f};
         p->vx += p->ax; p->vy += p->ay; p->vz += p->az;
@@ -452,7 +531,7 @@ int combat_shots_tick(combat_shots *s, const combat_world *w)
                 if (combat_damage(c, p->type, p->power, c->strike_zone) && s->ev.killed) s->ev.killed(s->ev.ctx, p->target, p->owner);
                 pen = alive ? c->pierced : -1;
                 if (w->hit_vehicle) w->hit_vehicle(w->ctx, p->target, p->owner);
-            }
+            } else if (w->hit_other) w->hit_other(w->ctx, p->target, p->owner, p->power);
             if (s->ev.impact) s->ev.impact(s->ev.ctx, p->owner, p->type, p->target, pen, at);
             p->active = 0;
             hits++;
@@ -481,8 +560,17 @@ int combat_shots_tick(combat_shots *s, const combat_world *w)
             if (s->ev.impact) { float at[3] = {p->x, p->y, p->z}; s->ev.impact(s->ev.ctx, p->owner, p->type, -1, -1, at); }
         } else if (--p->life <= 0) p->active = 0;
     }
-    if (!s->beams_by_frame) hits += combat_beams_frame(s, w, 1);
+    if (!s->flight_by_frame) hits += combat_beams_frame(s, w, 1);
     return hits;
+}
+
+int combat_shots_frame(combat_shots *s, const combat_world *w, int ticks)
+{
+    for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
+        combat_shot *p = &s->shot[i];
+        if (p->active && !p->beam) guide(p, w);
+    }
+    return combat_beams_frame(s, w, ticks);
 }
 
 int combat_beams_frame(combat_shots *s, const combat_world *w, int ticks)

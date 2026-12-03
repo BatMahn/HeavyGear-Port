@@ -10,7 +10,7 @@
 
 #define PI_F 3.14159265f
 
-enum { PF_TRACER = 1, PF_MISSILE, PF_SMOKE, PF_SPRAY, PF_LASER, PF_ACCEL, PF_RAIL };
+enum { PF_TRACER = 1, PF_MISSILE, PF_SMOKE, PF_SPRAY, PF_LASER, PF_ACCEL, PF_RAIL, PF_FOOT };
 
 struct particles {
     part_spec spec[PART_TYPES];
@@ -180,7 +180,7 @@ static int project(const camera *c, int w, int h, const float p[3], float *sx, f
 
 /* the spawns' test (0x10084362 ..): its distance from the eye if within the far distance, on the screen and in
  * sight, else 0 (no system) */
-static float spawn_distance(const particles *p, const float at[3])
+static float spawn_distance(const particles *p, int emitter, const float at[3])
 {
     if (!p->have_view) return 0;
     const part_view *v = &p->view;
@@ -191,7 +191,7 @@ static float spawn_distance(const particles *p, const float at[3])
     if (!project(&v->cam, v->w, v->h, at, &sx, &sy, &z)) return 0;
     if (v->blocked) {
         float eye[3] = {v->cam.x, v->cam.y, v->cam.z};
-        if (v->blocked(v->ctx, at, eye)) return 0;
+        if (v->blocked(v->ctx, emitter, at, eye)) return 0;
     }
     return d;
 }
@@ -235,7 +235,7 @@ static void free_sys(particles *p, part_sys *s)
  * it each frame */
 void particles_tracer(particles *p, int clock, const float at[3], const float d[3])
 {
-    float dist = spawn_distance(p, at);
+    float dist = spawn_distance(p, -1, at);
     if (dist == 0) return;
     part_sys *s = alloc_sys(p, PF_TRACER, 12, clock);
     if (!s) return;
@@ -248,7 +248,7 @@ void particles_tracer(particles *p, int clock, const float at[3], const float d[
 /* 0x10082556: the same, each node off by rand(10) - 5, rand(50) - 25, rand(10) - 5 */
 void particles_missile(particles *p, int clock, const float at[3], const float d[3])
 {
-    float dist = spawn_distance(p, at);
+    float dist = spawn_distance(p, -1, at);
     if (dist == 0) return;
     part_sys *s = alloc_sys(p, PF_MISSILE, 10, clock);
     if (!s) return;
@@ -261,17 +261,44 @@ void particles_missile(particles *p, int clock, const float at[3], const float d
     }
 }
 
-/* 0x100805dc: nodes at (k + 2) / 16 of the motion, each off by rand(50) - 25; drifting by 1/256 of it */
-void particles_smoke(particles *p, int clock, const float at[3], const float d[3])
+static void smoke(particles *p, int clock, int emitter, const float at[3], const float d[3], int type)
 {
-    float dist = spawn_distance(p, at);
+    float dist = spawn_distance(p, emitter, at);
     if (dist == 0) return;
-    part_sys *s = alloc_sys(p, PF_SMOKE, 8, clock);
+    part_sys *s = alloc_sys(p, PF_SMOKE, type, clock);
     if (!s) return;
     s->persp = p->view.camdist / dist / 4.0f;
     for (int k = 0; k < 3; k++) { s->pos[k] = at[k]; s->drift[k] = d[k] / 256.0f; }
     for (int n = 0; n < 8; n++)
-        for (int k = 0; k < 3; k++) s->n[n].o[k] = (float)(prand(50) - 25) + d[k] / 16.0f * (float)(n + 2);
+        for (int k = 0; k < 3; k++)
+            s->n[n].o[k] = type == 7 ? d[k] / 8.0f * (float)(n + 2) :
+                              (float)(prand(50) - 25) + d[k] / 16.0f * (float)(n + 2);
+}
+
+void particles_smoke(particles *p, int clock, const float at[3], const float d[3])
+{
+    smoke(p, clock, -1, at, d, 8);    /* 0x100805dc: projectile smoke */
+}
+
+void particles_damage_smoke(particles *p, int clock, int emitter, const float at[3], const float d[3])
+{
+    smoke(p, clock, emitter, at, d, 7);    /* 0x1007f8a9: damaged gear smoke */
+}
+
+void particles_footstep(particles *p, int clock, int emitter, const float at[3], const float velocity[3])
+{
+    float dist = spawn_distance(p, emitter, at);
+    if (dist == 0) return;
+    part_sys *s = alloc_sys(p, PF_FOOT, 21, clock);
+    if (!s) return;
+    memcpy(s->pos, at, sizeof s->pos);
+    s->persp = p->view.camdist / (dist * 4);
+    s->colour = 0x5f;
+    s->colour2 = 3;
+    for (int k = 0; k < 3; k++) {
+        s->drift[k] = -velocity[k] / 256.0f;
+        for (int n = 0; n < 8; n++) s->n[n].o[k] = -(float)(n + 2) * velocity[k] / 8.0f;
+    }
 }
 
 /* 0x1008514d (the 3D renderers only): the type by the weapon type - 0xf..0x1b "missilepuff", 0x25 / 0x2d
@@ -280,7 +307,7 @@ void particles_smoke(particles *p, int clock, const float at[3], const float d[3
 void particles_spray(particles *p, int clock, const float at[3], const float v[3], int wtype)
 {
     if (p->have_view && p->view.software) return;
-    float dist = spawn_distance(p, at);
+    float dist = spawn_distance(p, -1, at);
     if (dist == 0) return;
     int type = wtype >= 0xf && wtype <= 0x1b ? 20 : (wtype == 0x25 || wtype == 0x2d) ? 19 :
                ((wtype >= 0x21 && wtype <= 0x23) || wtype == 0x28) ? 18 : 17;
@@ -356,15 +383,18 @@ void particles_frame(particles *p, int clock, void (*effect)(void *ctx, int type
             s->pos[2] += s->drift[2];
             s->colour = ramp_grey((int)((float)age / 110.0f * 15.0f));
             break;
-        case PF_SMOKE:    /* 0x1007ffb3: 0x16a ticks; the nodes wander rand(60) - 30 a frame; 0x1018ef40 by age / 362 */
-            if (age > 0x16a || s->ended) { free_sys(p, s); continue; }
+        case PF_SMOKE: {  /* 0x1007ffb3 / 0x1007e99d */
+            int life = s->type == 7 ? 543 : 362;
+            int spread = s->type == 7 ? 20 : 60;
+            if (age > life || s->ended) { free_sys(p, s); continue; }
             s->pos[0] += s->drift[0];
             s->pos[1] += (float)prand(10) + s->drift[1];
             s->pos[2] += s->drift[2];
-            s->colour = ramp_smoke((int)((float)age / 362.0f * 15.0f));
+            s->colour = ramp_smoke(age * 15 / life);
             for (int n = 0; n < 8; n++)
-                for (int k = 0; k < 3; k++) s->n[n].o[k] += (float)(prand(60) - 30);
+                for (int k = 0; k < 3; k++) s->n[n].o[k] += (float)(prand(spread) - spread / 2);
             break;
+        }
         case PF_SPRAY: {  /* 0x10084a87: 0x5a ticks; 0x1018f010 / 0x1018f000 by age / 90 x 3 */
             if (age > 0x5a || s->ended) { free_sys(p, s); continue; }
             s->pos[0] += s->drift[0];
@@ -373,6 +403,21 @@ void particles_frame(particles *p, int clock, void (*effect)(void *ctx, int type
             int ix = (int)((float)age / 90.0f * 3.0f);
             s->colour = 0x27 - ix;
             s->colour2 = (15 - ix) / 4;
+            break;
+        }
+        case PF_FOOT: {   /* 0x10085992: one sim second, rising and spreading over the ground */
+            if (age > 181 || s->ended) { free_sys(p, s); continue; }
+            s->pos[0] += s->drift[0];
+            s->pos[1] += s->drift[1] + (float)prand(10);
+            s->pos[2] += s->drift[2];
+            int index = age * 15 / 181;
+            s->colour = 0x5f - index / 2;
+            s->colour2 = (15 - index) / 4;
+            for (int n = 0; n < 8; n++) {
+                s->n[n].o[0] += (float)(prand(100) - 50);
+                s->n[n].o[1] += (float)(prand(20) - 10);
+                s->n[n].o[2] += (float)(prand(100) - 50);
+            }
             break;
         }
         case PF_LASER: case PF_ACCEL: case PF_RAIL:
@@ -572,7 +617,7 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
                 if (frame < 0) { nq = first; break; }   /* the animation ran out: nothing drawn (returns 0) */
             }
             int base = 1;
-            if (s->fn == PF_SPRAY) base = (int)((float)(s->colour2 * 2000) / z);   /* 0x10084f3f: by 0x100b87f9's z */
+            if (s->fn == PF_SPRAY || s->fn == PF_FOOT) base = (int)((float)(s->colour2 * 2000) / z);
             int size = 1;
             if (!sw) size = node_size(p, s, sp, base);
             else if (s->fn == PF_SPRAY) continue;

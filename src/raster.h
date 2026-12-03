@@ -36,6 +36,8 @@ typedef struct {
     float lum;        /* SOFTWARE look: I76DRAW's table index, 0..31 (fractional; interpolated, truncated; TBL row 31 - it) */
 } raster_vertex;
 
+typedef struct { float dx, dy, origin; } raster_depth_plane;   /* inverse depth at an output sample's x and y */
+
 int  raster_init(raster_target *t, int w, int h);
 void raster_free(raster_target *t);
 /* Resolve an even-width, even-height scene of opaque pixels to half size on each axis. */
@@ -44,5 +46,8 @@ void raster_clear(raster_target *t, uint32_t color);
 /* tex NULL: flat colour (argb) */
 void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
                      const raster_texture *tex, uint32_t argb);
+/* Projected black shadows use a common plane depth so adjacent faces cannot darken the same sample twice. */
+void raster_shadow_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                            const raster_depth_plane *plane, int opaque);
 
 #endif

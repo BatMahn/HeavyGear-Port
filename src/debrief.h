@@ -43,8 +43,12 @@ typedef struct {
     int         n;
     debrief_obj o[DEBRIEF_MAX];
     int         kills, deaths;
+    unsigned    faction_kills[2][7];   /* North then South, indexed by the destroyed vehicle's class of armor. */
     int         valid;
     int         crit_zones;   /* HGCAR +0x138: the player's zones destroyed by critical hits (0x1005b5c6) */
+    int         shots, hits, hits_taken, fire_at_player;
+    int         skate_engagements, missile_hits;
+    int         elusive_contact, crit_hits, cockpit_hit, design_stealth;
 } debrief_in;
 
 /* the list as 0x100b9fad draws it */
@@ -52,6 +56,9 @@ typedef struct {
     int  n;
     struct { char text[64]; int cat; int value; } item[DEBRIEF_MAX];   /* cat: 2 Complete, 1 Incomplete */
     int  bonus, kill_bonus, death_penalty, total, career;
+    unsigned medals;   /* award indices whose saved counters increased in this debriefing */
+    unsigned abilities;   /* pilot ability flags earned in this debriefing */
+    unsigned units;   /* Tour units newly available for transfer */
     int  valid;
 } debrief_list;
 
@@ -60,5 +67,6 @@ typedef struct {
 int debrief_score(career_char *c, int cls, int outcome, const debrief_in *in, debrief_list *out);
 /* 0x1011275d: the record's medal counter i + 1, with its carries */
 void debrief_medal_count(career_char *c, int i);
+const char *debrief_medal_name(int i);
 
 #endif

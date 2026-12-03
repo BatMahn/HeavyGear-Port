@@ -40,6 +40,8 @@ typedef struct {
 
 /* Generate into the game folder of `a`. Returns 1 on success, 0 on a failure (as 0x1006f69d). */
 int  rmg_generate(rmg *r, hg_archive *a);
+/* Run the same generation choices and fill the briefing without publishing any files. */
+int  rmg_preview(rmg *r, hg_archive *a);
 /* the mission type's name (0x10254d80 table) */
 const char *rmg_type_name(int t);
 

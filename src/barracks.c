@@ -13,6 +13,22 @@ static const char *const unit_names[BARRACKS_UNITS] = {
     "12th Azure Devils (MILICIA)", "99th Skyhawks", "1st Pride of the Republic", "2nd Legion Noire - The Damned",
 };
 
+/* 0x101aafa0 + unit x 0x80 */
+static const char *const unit_requirements[BARRACKS_UNITS] = {
+    "Combat Priority of B1 or less.", "None.", "None.", "None.",
+    "Combat priority of B9 or better.",
+    "Completed two successful Recon missions without regenerating or getting killed.",
+    "Completed two Strike missions and earned three kills without getting killed or regenerating.",
+    "B5 Combat Priority or better with at least three kills in a successful Hold the Line mission.",
+    "Successfully complete, without being killed once, two Strike or Supply Raid missions.",
+    "B5 combat priority, ten kills in five missions in which the pilot never died.",
+    "Combat Priority of B1 or less.", "Combat Priority of B1 or less.", "None.",
+    "C7 Combat Priority.", "Minimum C1 combat priority.",
+    "Successfully complete, without being killed, three recon missions.",
+    "Survive three missions with at least 4 kills.", "Minimum A5 combat priority.",
+    "B5 combat priority, ten kills in five missions in which the pilot never died.",
+};
+
 /* 0x101ab9a0 + unit x 0x100 */
 static const char *const unit_perks[BARRACKS_UNITS] = {
     "Effective combat priority never exceeds B1.  +10 Victory points for every Garrison completed with a member of "
@@ -49,7 +65,7 @@ static const char *const rank_names[23] = {
 };
 
 /* 0x102564b8 + flag x 0x10 (0x101129f6) */
-static const char *const flag_names[22] = {
+static const char *const flag_names[PILOT_COUNT] = {
     "Speed Increase 1", "Speed Increase 2", "Speed Increase 3", "Control Increase", "Skater", "Auto Target",
     "Missile Warning", "Auto Target Missile", "Land Mine Detection", "Faster Reload", "Recoil Control 1",
     "Recoil Control 2", "Recoil Control 3", "Precision Firing", "Clever Sensors", "Clever ECM", "Smart Radar",
@@ -57,8 +73,10 @@ static const char *const flag_names[22] = {
 };
 
 const char *barracks_unit_name(int u) { return u >= 0 && u < BARRACKS_UNITS ? unit_names[u] : ""; }
+const char *barracks_unit_requirement(int u) { return u >= 0 && u < BARRACKS_UNITS ? unit_requirements[u] : ""; }
 const char *barracks_unit_perk(int u) { return u >= 0 && u < BARRACKS_UNITS ? unit_perks[u] : ""; }
 const char *barracks_rank_name(int r) { return r >= 0 && r < 23 ? rank_names[r] : ""; }
+const char *barracks_ability_name(int k) { return k >= 0 && k < PILOT_COUNT ? flag_names[k] : ""; }
 
 const char *barracks_priority_name(int level)
 {
@@ -80,6 +98,39 @@ static void cat(char *dst, size_t cap, const char *s)
 {
     size_t n = strlen(dst);
     if (n + 1 < cap) snprintf(dst + n, cap - n, "%s", s);
+}
+
+/* HGSHELL 0x100eeb51 evaluates unadjusted combat priority and the saved Tour mission counters. */
+unsigned barracks_award_units(career_char *c)
+{
+    if (career_class(c->type) != 1 || c->stat[5] <= 0) return 0;
+    const int priority = squad_base_priority(c->type, c->stat[0]);
+    unsigned recent = (unsigned)c->stat[25];
+    int last_three = (int)((recent & 63) + (recent >> 6 & 63) + (recent >> 12 & 63));
+    int last_five = last_three + (int)((recent >> 18 & 63) + (recent >> 24 & 63));
+    unsigned unlock = 0;
+    if (barracks_side(c->type) == 1) {
+        unlock |= (1u << 1) | (1u << 2) | (1u << 3);
+        if (priority <= 17) unlock |= 1u << 0;
+        if (priority >= 9) unlock |= 1u << 4;
+        if (c->stat[20] >= 2) unlock |= 1u << 5;
+        if (c->stat[21] >= 2 && c->stat[22] >= 3) unlock |= 1u << 6;
+        if (c->stat[23] >= 3) unlock |= 1u << 7;
+        if (c->stat[21] >= 2 || c->stat[24] >= 2) unlock |= 1u << 8;
+        if (priority >= 13 && last_five >= 10) unlock |= 1u << 9;
+    } else {
+        unlock |= 1u << 12;
+        if (priority <= 17) unlock |= (1u << 10) | (1u << 11);
+        if (priority >= 2) unlock |= 1u << 13;
+        if (priority >= 8) unlock |= 1u << 14;
+        if (c->stat[20] >= 3) unlock |= 1u << 15;
+        if (c->stat[5] >= 3 && last_three >= 4) unlock |= 1u << 16;
+        if (priority >= 22) unlock |= 1u << 17;
+        if (priority >= 13 && last_five >= 10) unlock |= 1u << 18;
+    }
+    unsigned before = (unsigned)c->stat[8];
+    c->stat[8] = (int32_t)(before | unlock);
+    return unlock & ~before;
 }
 
 void barracks_build(const career_char *c, shell_barracks *b)

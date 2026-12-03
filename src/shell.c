@@ -2,9 +2,11 @@
 
 #include "garagepic.h"
 #include "modelview.h"
+#include "gearmodel.h"
 
 #include "barracks.h"
 #include "brf.h"
+#include "garage.h"
 #include "pcx.h"
 #include "shell_picture.h"
 #include "shell_tables.h"
@@ -13,6 +15,7 @@
 #include "smk.h"
 #include "fsutil.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,12 +42,13 @@ typedef struct {
 
 /* a list (FUN_10002f9f): the list's picture (B20CLIST), its inner area (*INNR), the selection bar (*SLCT) and its
  * up / down buttons; the selected item sits in the bar, the others above and below it */
-#define SHELL_MAX_LISTS 4
+#define SHELL_MAX_LISTS 6
 typedef struct {
-    int    rec;
+    int    rec, layer;
     char   up[9], down[9];
     int    ix0, iy0, ix1, iy1;      /* inner, absolute */
     int    bx0, by0, bx1, by1;      /* selection bar, absolute */
+    int    cx0[3], cx1[3];        /* B65's separate action, modifier and input columns */
     char **item;
     int    n, sel;
 } shell_list;
@@ -66,16 +70,26 @@ struct shell {
     int         font_tried[SHELL_FONTS];
     int         mission;    /* campaign table entry */
     float       own_front[19];  /* the game's own front line (FUN_10112881 outside the story) */
-    int         has_own_front, own_front_gen;
+    int         has_own_front, own_front_gen, front_region;
     hg_brf      brf;
     int         has_brf;
+    modelview  *brief_scene;
+    int         brief_ready;
+    uint64_t    brief_started;
+    modelview  *lobby_gear;
+    float       lobby_gear_pos[3];
+    int         lobby_has_gear;
     int         outcome;        /* the last mission's: 2 accomplished, 1 failed, -1 none */
-    front_map   map5, map62;    /* B05's (B05_BASE ...) and the situation screen's (B62_BASE ...) */
+    front_map   map4, map5, map62; /* Tour mission command, briefing and situation maps */
     hg_shape    mapov;          /* B05MAPOV, the map's frame */
     int         mapov_tried;
+    hg_shape    map_pin;        /* B05SGEAR, the selected Tour region */
+    int         map_pin_tried;
     front_map   map16;          /* training's (B16_BASE ...), its frame B16MAPOV (src/modes) */
     hg_shape    mapov16;
     int         mapov16_tried;
+    int32_t     tour_points[8];
+    int         tour_unit, new_tour_unit;
     shell_barracks *bar;        /* the barracks' contents (src/barracks.h), NULL none */
     struct { int rec, is_pcx; hg_pcx pcx; hg_shape shp; } pic[48];   /* pictures drawn by record (draw_rec) */
     int         npic;
@@ -123,6 +137,12 @@ struct shell {
     char        g_weap[16][8];
     int         g_wcol[16], g_nweap;
     char        g_stats[256];
+    int         g_stats_offset;
+    char        g_hp[24], g_type[24];
+    char        g_upper[24], g_thick[24], g_lower[24];
+    int         g_detail_on, g_detail_id, g_detail_level;
+    unsigned    g_detail_options;
+    uint8_t     g_marked[96];
     char        g_gear[32];
     char        g_gdf[2];
     modelview  *g_view;
@@ -299,13 +319,16 @@ static void free_layer(layer *l)
     l->root = -1;
 }
 
+static void free_list(shell_list *l)
+{
+    for (int j = 0; j < l->n; j++) free(l->item[j]);
+    free(l->item);
+    memset(l, 0, sizeof *l);
+}
+
 static void free_widgets(shell *s)
 {
-    for (int i = 0; i < s->nlist; i++) {
-        for (int j = 0; j < s->list[i].n; j++) free(s->list[i].item[j]);
-        free(s->list[i].item);
-    }
-    memset(s->list, 0, sizeof s->list);
+    for (int i = 0; i < s->nlist; i++) free_list(&s->list[i]);
     s->nlist = 0;
     s->edit.on = 0;
     s->box.on = 0;
@@ -315,6 +338,7 @@ static void free_widgets(shell *s)
 
 static void free_screen(shell *s)
 {
+    s->g_detail_on = 0;
     s->nhidden = 0;
     s->ndisabled = 0;
     for (int i = 0; i < 2; i++) free_layer(&s->lay[i]);
@@ -325,7 +349,14 @@ static void free_screen(shell *s)
 shell *shell_open(hg_archive *a)
 {
     shell *s = calloc(1, sizeof *s);
-    if (s) { s->a = a; s->lay[0].root = s->lay[1].root = -1; s->mission = 1; s->outcome = -1; s->seed = (uint32_t)time(NULL); }
+    if (s) {
+        s->a = a;
+        s->lay[0].root = s->lay[1].root = -1;
+        s->tour_unit = s->new_tour_unit = -1;
+        s->mission = 1;
+        s->outcome = -1;
+        s->seed = (uint32_t)time(NULL);
+    }
     return s;
 }
 
@@ -346,9 +377,13 @@ void shell_close(shell *s)
     modelview_close(s->g_view);
     garagepic_close(s->g_pics);
     modelview_close(s->b_view);
+    modelview_close(s->brief_scene);
+    modelview_close(s->lobby_gear);
+    map_free(&s->map4);
     map_free(&s->map5);
     map_free(&s->map62);
     shp_free(&s->mapov);
+    shp_free(&s->map_pin);
     map_free(&s->map16);
     shp_free(&s->mapov16);
     free(s->bar);
@@ -579,11 +614,31 @@ static void draw_shape(shell *s, uint32_t *out, const hg_shape *sh, int x, int y
             if (sh->mask[(size_t)j * sh->w + i]) put(s, out, x + sh->x0 + i, y + sh->y0 + j, sh->px[(size_t)j * sh->w + i]);
 }
 
+/* 0x100af3a6 places B05SGEAR at the selected sector and the saved front-line height there. */
+static void draw_front_pin(shell *s, uint32_t *out, const front_map *map, int x, int y)
+{
+    int region = s->front_region;
+    if (!s->has_own_front || !map->ok || region < 0 || region >= 17) return;
+    if (!s->map_pin_tried) {
+        s->map_pin_tried = 1;
+        size_t len;
+        uint8_t *data = hga_load(s->a, "B05SGEAR", "SHP", &len, NULL);
+        if (data) shp_parse(data, len, 0, &s->map_pin);
+        free(data);
+    }
+    float line = fmaxf(0, fminf(1, s->own_front[region]));
+    x += (map->base.w / 17) * region;
+    y += (int)(map->base.h * line);
+    const hg_shape *pin = &s->map_pin;
+    draw_shape(s, out, pin, x - pin->x0 - pin->w / 2, y - pin->y0 - pin->h / 2);
+}
+
 int shell_set_mission(shell *s, int entry)
 {
     if (entry < 0 || entry >= SHELL_CAMPAIGN) return -1;
     s->mission = entry;
     s->has_brf = 0;
+    s->brief_ready = 0;
     const char *name = shell_campaign[entry].briefing;
     if (!name[0]) return -1;
     size_t len;
@@ -593,11 +648,23 @@ int shell_set_mission(shell *s, int entry)
     return s->has_brf ? 0 : -1;
 }
 
-void shell_set_front(shell *s, const float *ys)
+void shell_set_front(shell *s, const float *ys, int region)
 {
     s->has_own_front = ys != NULL;
+    s->front_region = region;
     if (ys) memcpy(s->own_front, ys, sizeof s->own_front);
     s->own_front_gen = (s->own_front_gen + 1) % 1000;
+}
+
+void shell_set_tour_points(shell *s, const int32_t points[8])
+{
+    memcpy(s->tour_points, points, sizeof s->tour_points);
+}
+
+void shell_set_tour_unit(shell *s, int popup, int unit)
+{
+    if (popup) s->new_tour_unit = unit;
+    else s->tour_unit = unit;
 }
 
 void shell_set_brf(shell *s, int entry, const struct hg_brf_s *b)
@@ -605,6 +672,20 @@ void shell_set_brf(shell *s, int entry, const struct hg_brf_s *b)
     s->mission = entry;
     s->brf = *b;
     s->has_brf = 1;
+    s->brief_ready = 0;
+}
+
+void shell_set_briefing_scene(shell *s, int part, uint64_t start)
+{
+    s->brief_ready = 0;
+    if (!s->has_brf || part < 0 || part >= s->brf.nobjective) return;
+    brf_scene scene;
+    if (brf_scene_load(s->a, s->brf.objective_file[part], &scene)) return;
+    if (!s->brief_scene) s->brief_scene = modelview_open(s->a);
+    if (s->brief_scene && !modelview_set_briefing(s->brief_scene, &scene)) {
+        s->brief_ready = 1;
+        s->brief_started = start;
+    }
 }
 
 const struct hg_brf_s *shell_brf(const shell *s)
@@ -647,6 +728,21 @@ void shell_briefing_gear_turn(shell *s, float turn)
     s->b_turn = turn;
 }
 
+void shell_set_lobby_gear(shell *s, const char *gdf)
+{
+    s->lobby_has_gear = 0;
+    if (!gdf) return;
+    gearmodel gm;
+    if (gearmodel_load(s->a, gdf, &gm)) return;
+    if (!s->lobby_gear) s->lobby_gear = modelview_open(s->a);
+    if (!s->lobby_gear || modelview_set_gear(s->lobby_gear, gdf)) return;
+    float height = gm.stand > 0.0f ? gm.stand : 245.0f;
+    s->lobby_gear_pos[0] = 0.0f;
+    s->lobby_gear_pos[1] = -0.52f * height;
+    s->lobby_gear_pos[2] = 2.35f * height;
+    s->lobby_has_gear = 1;
+}
+
 void shell_set_garage(shell *s, const char *cat, const char *const *items, int n, const char *gear,
                       const unsigned char *gdf, size_t len, const char (*extra)[9])
 {
@@ -657,6 +753,7 @@ void shell_set_garage(shell *s, const char *cat, const char *const *items, int n
     s->g_gdf[0] = gdf && len ? 1 : 0;
     if (!s->g_view) s->g_view = modelview_open(s->a);
     if (s->g_view && gdf) modelview_set_data(s->g_view, gdf, len, extra);
+    if (s->g_view) modelview_mark(s->g_view, s->g_marked);
 }
 
 void shell_garage_spin(shell *s, int on, const int *ids, int n, int dragged, uint64_t ms)
@@ -670,7 +767,7 @@ void shell_garage_spin(shell *s, int on, const int *ids, int n, int dragged, uin
 }
 
 void shell_garage_panel(shell *s, const char *priority, const char *const *weapons, const int *colour, int n,
-                        const char *stats)
+                        const char *stats, int stats_offset, const char *hp, const char *type)
 {
     snprintf(s->g_prty, sizeof s->g_prty, "%s", priority ? priority : "");
     s->g_nweap = 0;
@@ -680,11 +777,101 @@ void shell_garage_panel(shell *s, const char *priority, const char *const *weapo
         s->g_nweap++;
     }
     snprintf(s->g_stats, sizeof s->g_stats, "%s", stats ? stats : "");
+    s->g_stats_offset = stats_offset;
+    snprintf(s->g_hp, sizeof s->g_hp, "%s", hp);
+    snprintf(s->g_type, sizeof s->g_type, "%s", type);
 }
 
 void shell_garage_ids(shell *s, const int *ids, int n)
 {
     for (int i = 0; i < s->g_n; i++) s->g_ids[i] = ids && i < n ? ids[i] : -1;
+}
+
+void shell_garage_armor(shell *s, const char *upper, const char *thickness, const char *lower)
+{
+    snprintf(s->g_upper, sizeof s->g_upper, "%s", upper);
+    snprintf(s->g_thick, sizeof s->g_thick, "%s", thickness);
+    snprintf(s->g_lower, sizeof s->g_lower, "%s", lower);
+}
+
+void shell_garage_selection(shell *s, const int rec_item[96], int selected)
+{
+    for (int i = 0; i < (int)sizeof s->g_marked; i++) s->g_marked[i] = selected >= 0 && rec_item[i] == selected;
+    if (s->g_view) modelview_mark(s->g_view, s->g_marked);
+}
+
+enum { DETAIL_X = 65, DETAIL_END = 575, DETAIL_TOP = 92, DETAIL_BOTTOM = 391,
+       DETAIL_FIRST = 144, DETAIL_LINE = 20, DETAIL_LEFT = 220, DETAIL_RIGHT = 404,
+       DETAIL_BUTTON_Y = 358, DETAIL_BUTTON_BOTTOM = 381, DETAIL_OK_X = 331,
+       DETAIL_CANCEL_X = 427, DETAIL_BUTTON_W = 94 };
+
+void shell_garage_details(shell *s, int id, unsigned options, int level)
+{
+    s->g_detail_on = id >= 0;
+    s->g_detail_id = id;
+    s->g_detail_options = options;
+    s->g_detail_level = level;
+}
+
+int shell_garage_detail_at(const shell *s, int x, int y)
+{
+    if (!s->g_detail_on) return SHELL_DETAIL_NONE;
+    if (y >= DETAIL_BUTTON_Y && y <= DETAIL_BUTTON_BOTTOM) {
+        if (x >= DETAIL_OK_X && x < DETAIL_OK_X + DETAIL_BUTTON_W) return SHELL_DETAIL_ACCEPT;
+        if (x >= DETAIL_CANCEL_X && x < DETAIL_CANCEL_X + DETAIL_BUTTON_W) return SHELL_DETAIL_CANCEL;
+    }
+    if (y < DETAIL_FIRST) return SHELL_DETAIL_NONE;
+    int row = (y - DETAIL_FIRST) / DETAIL_LINE;
+    garage_detail d;
+    if (!garage_detail_read(s->g_detail_id, s->g_detail_options, row, s->g_detail_level, &d) || !d.editable)
+        return SHELL_DETAIL_NONE;
+    if (x >= DETAIL_LEFT - 12 && x <= DETAIL_LEFT + 12) return row * 2;
+    if (x >= DETAIL_RIGHT - 12 && x <= DETAIL_RIGHT + 12) return row * 2 + 1;
+    return SHELL_DETAIL_NONE;
+}
+
+static void detail_rect(uint32_t *out, int x0, int y0, int x1, int y1, uint32_t colour)
+{
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) out[y * 640 + x] = colour;
+}
+
+static void garage_draw_details(shell *s, uint32_t *out)
+{
+    static const int col[4] = {434, 472, 512, 550};
+    static const char *const labels[] = {"Load", "Cap", "Str", "Struct"};
+    char buf[96];
+    detail_rect(out, DETAIL_X, DETAIL_TOP, DETAIL_END, DETAIL_BOTTOM, 0xff6b8290);
+    detail_rect(out, DETAIL_X + 2, DETAIL_TOP + 2, DETAIL_END - 2, DETAIL_BOTTOM - 2, 0xff132431);
+    detail_rect(out, DETAIL_X + 4, DETAIL_TOP + 4, DETAIL_END - 4, 121, 0xff253c4d);
+    snprintf(buf, sizeof buf, "%s Details", garage_name(s->g_detail_id));
+    text_left(s, out, 9, 0xfe, 80, 103, 558, 119, buf);
+    text_left(s, out, 9, 0xfe, 80, 128, 206, 142, "Component");
+    text_center(s, out, 9, 0xfe, DETAIL_LEFT + 9, 128, DETAIL_RIGHT - 9, 142, "Setting");
+    for (int i = 0; i < 4; i++) text_center(s, out, 9, 0xfe, col[i] - 22, 128, col[i] + 22, 142, labels[i]);
+    for (int row = 0; row < garage_detail_count(s->g_detail_id); row++) {
+        garage_detail d;
+        garage_detail_read(s->g_detail_id, s->g_detail_options, row, s->g_detail_level, &d);
+        int y = DETAIL_FIRST + row * DETAIL_LINE;
+        detail_rect(out, 73, y, 567, y + DETAIL_LINE - 2, row & 1 ? 0xff1a2e3b : 0xff203645);
+        text_left(s, out, 9, 0xfe, 80, y + 3, 206, y + 17, d.name);
+        text_center(s, out, 9, 0xfe, DETAIL_LEFT + 9, y + 3, DETAIL_RIGHT - 9, y + 17, d.value);
+        if (d.editable) {
+            detail_rect(out, DETAIL_LEFT - 10, y + 1, DETAIL_LEFT + 10, y + 16, 0xff34505d);
+            detail_rect(out, DETAIL_RIGHT - 10, y + 1, DETAIL_RIGHT + 10, y + 16, 0xff34505d);
+            text_center(s, out, 9, 0xfe, DETAIL_LEFT - 8, y + 3, DETAIL_LEFT + 8, y + 17, "<");
+            text_center(s, out, 9, 0xfe, DETAIL_RIGHT - 8, y + 3, DETAIL_RIGHT + 8, y + 17, ">");
+        }
+        const int value[4] = {d.load, d.capacity, d.strength, d.structure};
+        for (int i = 0; i < 4; i++) {
+            snprintf(buf, sizeof buf, "%d", value[i]);
+            text_center(s, out, 9, 0xfe, col[i] - 19, y + 3, col[i] + 19, y + 17, buf);
+        }
+    }
+    detail_rect(out, DETAIL_OK_X, DETAIL_BUTTON_Y, DETAIL_OK_X + DETAIL_BUTTON_W - 1, DETAIL_BUTTON_BOTTOM, 0xff335858);
+    detail_rect(out, DETAIL_CANCEL_X, DETAIL_BUTTON_Y, DETAIL_CANCEL_X + DETAIL_BUTTON_W - 1, DETAIL_BUTTON_BOTTOM, 0xff2a4254);
+    text_center(s, out, 9, 0xfe, DETAIL_OK_X, DETAIL_BUTTON_Y + 6, DETAIL_OK_X + DETAIL_BUTTON_W - 1, DETAIL_BUTTON_BOTTOM, "Accept");
+    text_center(s, out, 9, 0xfe, DETAIL_CANCEL_X, DETAIL_BUTTON_Y + 6, DETAIL_CANCEL_X + DETAIL_BUTTON_W - 1, DETAIL_BUTTON_BOTTOM, "Cancel");
 }
 
 void shell_garage_view(shell *s, const float place[3], float turn)
@@ -840,6 +1027,8 @@ int shell_popup(shell *s, const char *root)
 void shell_popup_close(shell *s)
 {
     if (s->nlay < 2) return;
+    /* Popup lists are appended after the underlying screen's lists. */
+    while (s->nlist && s->list[s->nlist - 1].layer == 2) free_list(&s->list[--s->nlist]);
     free_layer(&s->lay[1]);
     s->nlay = 1;
     s->edit.on = 0;
@@ -874,20 +1063,44 @@ static shell_list *list_of(shell *s, const char *name)
 
 int shell_list_set(shell *s, const char *name, const char *const *items, int n, int sel)
 {
+    char **copy = n > 0 ? calloc((size_t)n, sizeof *copy) : NULL;
+    if (n > 0 && !copy) return -1;
+    for (int j = 0; j < n; j++) {
+        copy[j] = strdup(items[j]);
+        if (copy[j]) continue;
+        for (int k = 0; k < j; k++) free(copy[k]);
+        free(copy);
+        return -1;
+    }
     shell_list *l = list_of(s, name);
     if (!l) {
         int r = find_rec(name);
         const element *e = r >= 0 ? find_el(s, r) : NULL;
         int in = r >= 0 ? find_child(r, "INNR") : -1, bar = r >= 0 ? find_child(r, "SLCT") : -1;
+        if (r >= 0 && !strcmp(name, "B65OLIST")) in = find_child(r, "TINR");
         if (r >= 0 && in < 0) in = find_child(r, "INNER");   /* B16INNER */
         if (r >= 0 && bar < 0) bar = find_child(r, "SELCT");  /* B16SELCT */
-        if (!e || in < 0 || bar < 0 || s->nlist >= SHELL_MAX_LISTS) return -1;
+        if (!e || in < 0 || bar < 0 || s->nlist >= SHELL_MAX_LISTS) {
+            for (int j = 0; j < n; j++) free(copy[j]);
+            free(copy);
+            return -1;
+        }
         l = &s->list[s->nlist++];
         memset(l, 0, sizeof *l);
         l->rec = r;
+        l->layer = root_of(r) == s->lay[0].root ? 1 : 2;
         const shell_picture *pi = &shell_pictures[in], *pb = &shell_pictures[bar];
         l->ix0 = e->x + pi->x0; l->iy0 = e->y + pi->y0; l->ix1 = e->x + pi->x1; l->iy1 = e->y + pi->y1;
         l->bx0 = e->x + pb->x0; l->by0 = e->y + pb->y0; l->bx1 = e->x + pb->x1; l->by1 = e->y + pb->y1;
+        if (!strcmp(name, "B65OLIST")) {
+            static const char *const suffix[] = {"AINR", "MINR", "IINR"};
+            for (int k = 0; k < 3; k++) {
+                int cell = find_child(r, suffix[k]);
+                if (cell < 0) continue;
+                l->cx0[k] = e->x + shell_pictures[cell].x0;
+                l->cx1[k] = e->x + shell_pictures[cell].x1;
+            }
+        }
         /* its buttons in table order: up, then down */
         for (int i = 0; i < SHELL_PICTURES; i++) {
             const shell_picture *p = &shell_pictures[i];
@@ -899,13 +1112,8 @@ int shell_list_set(shell *s, const char *name, const char *const *items, int n, 
     }
     for (int j = 0; j < l->n; j++) free(l->item[j]);
     free(l->item);
-    l->item = n ? calloc((size_t)n, sizeof *l->item) : NULL;
-    l->n = 0;
-    for (int j = 0; j < n; j++) {
-        size_t m = strlen(items[j]);
-        l->item[j] = malloc(m + 1);
-        if (l->item[j]) { memcpy(l->item[j], items[j], m + 1); l->n++; }
-    }
+    l->item = copy;
+    l->n = n;
     l->sel = n ? (sel < 0 ? 0 : sel >= l->n ? l->n - 1 : sel) : -1;
     return 0;
 }
@@ -914,6 +1122,12 @@ int shell_list_selected(const shell *s, const char *name)
 {
     const shell_list *l = list_of((shell *)s, name);
     return l ? l->sel : -1;
+}
+
+void shell_list_select(shell *s, const char *name, int sel)
+{
+    shell_list *l = list_of(s, name);
+    if (l && l->n) l->sel = sel < 0 ? 0 : sel >= l->n ? l->n - 1 : sel;
 }
 
 /* ---- text entry (FUN_10013137) and text box (FUN_100140a7) ---- */
@@ -937,6 +1151,26 @@ const char *shell_edit_text(const shell *s)
  * in at it while the text is shorter than the maximum (Tab, Return and line feed are not taken) */
 void shell_key(shell *s, int key)
 {
+    if (s->brief_ready && s->nlay == 1) {
+        /* 0x10071ce2: camera angles in five-degree steps, translation in 100-unit steps. */
+        static const struct { int key; float eye[3], angle[3]; } move[] = {
+            {SHELL_KEY_LEFT,      {0},            {0, -5, 0}},
+            {SHELL_KEY_RIGHT,     {0},            {0,  5, 0}},
+            {SHELL_KEY_UP,        {0},            {5,  0, 0}},
+            {SHELL_KEY_DOWN,      {0},           {-5,  0, 0}},
+            {SHELL_KEY_PAD2,      {0, 0,  100},   {0}},
+            {SHELL_KEY_PAD8,      {0, 0, -100},   {0}},
+            {SHELL_KEY_PAD4,      {-100, 0, 0},   {0}},
+            {SHELL_KEY_PAD6,      { 100, 0, 0},   {0}},
+            {SHELL_KEY_PAD_PLUS,  {0,  100, 0},   {0}},
+            {SHELL_KEY_PAD_MINUS, {0, -100, 0},   {0}}
+        };
+        for (size_t i = 0; i < sizeof move / sizeof move[0]; i++) {
+            if (key != move[i].key) continue;
+            modelview_offset_briefing(s->brief_scene, move[i].eye, move[i].angle);
+            return;
+        }
+    }
     if (!s->edit.on) return;
     char *t = s->edit.text;
     int n = (int)strlen(t), c = s->edit.cursor;
@@ -1031,6 +1265,11 @@ static const char *hit(const shell *s, int x, int y)
         if (x >= e->x && y >= e->y && x < e->x + e->w && y < e->y + e->h) return is_disabled(s, e->stem) ? NULL : e->stem;
     }
     return NULL;
+}
+
+int shell_button_at(const shell *s, int x, int y)
+{
+    return hit(s, x, y) != NULL;
 }
 
 const char *shell_mouse(shell *s, int x, int y, int down)
@@ -1255,24 +1494,77 @@ static void draw_score(shell *s, uint32_t *out, const debrief_list *l)
 
 /* FUN_1000364b: the selected item in the selection bar, centred in its height; the items before it upward from
  * the bar's top, the items after it downward from its bottom, all clipped to the inner area */
+static int list_line_height(shell *s, const shell_list *l, int i)
+{
+    if (l->cx1[0]) return text_height(s, 9, l->ix1 - l->ix0 + 1, "");
+    return text_height(s, 9, l->ix1 - l->ix0 + 1, l->item[i]);
+}
+
+static void draw_list_line(shell *s, uint32_t *out, const shell_list *l, const hg_font *f, int i, int x, int y)
+{
+    if (!l->cx1[0]) {
+        text_at(s, out, 9, 0xfe, x, y, l->ix0, l->iy0, l->ix1, l->iy1, l->item[i]);
+        return;
+    }
+    const char *next = l->item[i];
+    for (int col = 0; col < 3 && next; col++) {
+        char cell[96];
+        const char *tab = strchr(next, '\t');
+        size_t len = tab ? (size_t)(tab - next) : strlen(next);
+        if (len >= sizeof cell) len = sizeof cell - 1;
+        memcpy(cell, next, len);
+        cell[len] = 0;
+        int start = l->cx0[col];
+        if (col) {
+            int w = 0;
+            for (size_t j = 0; j < len; j++) w += glyph_w(f, (unsigned char)cell[j]);
+            int gap = l->cx1[col] + 1 - start - w;
+            if (gap > 0) start += gap / 2;
+        }
+        draw_string(s, out, f, 0xfe, start, y, l->cx0[col], l->iy0, l->cx1[col], l->iy1, cell);
+        next = tab ? tab + 1 : NULL;
+    }
+}
+
 static void draw_list(shell *s, uint32_t *out, const shell_list *l)
 {
     if (l->sel < 0 || l->sel >= l->n) return;
     const hg_font *f = font(s, 9);
     if (!f) return;
-    int iw = l->ix1 - l->ix0 + 1, barh = l->by1 - l->by0 + 1;
-    int h = text_height(s, 9, iw, l->item[l->sel]);
-    text_at(s, out, 9, 0xfe, l->bx0, l->by0 + (barh - h) / 2, l->ix0, l->iy0, l->ix1, l->iy1, l->item[l->sel]);
+    int barh = l->by1 - l->by0 + 1, h = list_line_height(s, l, l->sel);
+    draw_list_line(s, out, l, f, l->sel, l->bx0, l->by0 + (barh - h) / 2);
     int y = l->by0;
     for (int i = l->sel - 1; i >= 0 && l->iy0 < y; i--) {
-        y -= text_height(s, 9, iw, l->item[i]);
-        text_at(s, out, 9, 0xfe, l->ix0, y, l->ix0, l->iy0, l->ix1, l->iy1, l->item[i]);
+        y -= list_line_height(s, l, i);
+        draw_list_line(s, out, l, f, i, l->ix0, y);
     }
     y = l->by1;
     for (int i = l->sel + 1; i < l->n && y < l->iy1; i++) {
-        text_at(s, out, 9, 0xfe, l->ix0, y, l->ix0, l->iy0, l->ix1, l->iy1, l->item[i]);
-        y += text_height(s, 9, iw, l->item[i]);
+        draw_list_line(s, out, l, f, i, l->ix0, y);
+        y += list_line_height(s, l, i);
     }
+}
+
+int shell_list_pick(shell *s, const char *name, int x, int y)
+{
+    const shell_list *l = list_of(s, name);
+    if (!l || l->layer != s->nlay || l->sel < 0 || x < l->ix0 || x > l->ix1 || y < l->iy0 || y > l->iy1)
+        return -1;
+    if (y >= l->by0 && y <= l->by1) return l->sel;
+    if (y < l->by0) {
+        int line = l->by0;
+        for (int i = l->sel - 1; i >= 0 && line > l->iy0; i--) {
+            line -= list_line_height(s, l, i);
+            if (y >= line) return i;
+        }
+    } else {
+        int line = l->by1;
+        for (int i = l->sel + 1; i < l->n && line <= l->iy1; i++) {
+            line += list_line_height(s, l, i);
+            if (y < line) return i;
+        }
+    }
+    return -1;
 }
 
 void shell_set_spinner(shell *s, const char *stem, const char *text)
@@ -1325,13 +1617,26 @@ static void draw_rec(shell *s, uint32_t *out, int rec, int x, int y)
 }
 
 /* the other modes' screens: training (B16, FUN_10147d38) and its debriefing (B17, FUN_10148c3b) */
+static void draw_briefing_scene(shell *s, uint32_t *out, const char *background, int x, int y)
+{
+    draw_rec(s, out, find_rec(background), x, y);
+    const float place[3] = {0, 0, 0};
+    uint64_t ms = s->now >= s->brief_started ? s->now - s->brief_started : 0;
+    float turn = (float)(ms % 7200u) * 0.05f;
+    modelview_draw(s->brief_scene, out, (const uint8_t (*)[3])s->pal, x, y, x + 270, y + 269, place, turn);
+}
+
 static void draw_modes(shell *s, uint32_t *out, const char *scr)
 {
-    if (!strcmp(scr, "B16UNDER")) {
+    if ((!strcmp(scr, "B46UNDER") || !strcmp(scr, "B47UNDER")) && s->lobby_has_gear) {
+        modelview_draw(s->lobby_gear, out, (const uint8_t (*)[3])s->pal, 471, 172, 623, 301,
+                       s->lobby_gear_pos, (float)(s->now % 6000u) * 0.06f);
+    } else if (!strcmp(scr, "B16UNDER")) {
         /* the front-line map in (341, 61)-(611, 330) under B16MAPOV (FUN_1008994f with B16_BASE / B16NORTH /
          * B16SOUTH, the record 0x101e3df3); the briefing's summary in B16BRIEF's (33, 228)-(296, 358), font 9, colour
          * 0xfe (FUN_10072e2f, the record 0x101e3bde) */
-        draw_map(s, out, &s->map16, "B16_BASE", "B16NORTH", "B16SOUTH", 341, 61);
+        if (s->brief_ready) draw_briefing_scene(s, out, "B16MAPBK", 341, 61);
+        else draw_map(s, out, &s->map16, "B16_BASE", "B16NORTH", "B16SOUTH", 341, 61);
         if (!s->mapov16_tried) {
             s->mapov16_tried = 1;
             size_t len;
@@ -1352,7 +1657,24 @@ static void draw_modes(shell *s, uint32_t *out, const char *scr)
         }
         if (s->objtext[0]) text_left(s, out, 9, 0xfe, 29, 95, 321, 309, s->objtext);
         if (s->stats[0]) text_left(s, out, 9, 0xfe, 28, 344, 320, 420, s->stats);
-    } else if (!strcmp(scr, "B64UNDER")) {
+    } else if (!strcmp(scr, "B01UNDER") && s->tour_unit >= 0 && s->tour_unit < BARRACKS_UNITS) {
+        int unit = s->tour_unit;
+        draw_rec(s, out, 0x5e + unit, 353, 260);
+        char info[400];
+        snprintf(info, sizeof info, "%s\n\nRequirements: %s\nPerks: %s",
+                 barracks_unit_name(unit), barracks_unit_requirement(unit), barracks_unit_perk(unit));
+        text_left(s, out, 7, 0xfe, 322, 250, 601, 405, info);
+    } else if (!strcmp(scr, "B04UNDER")) {
+        /* 0x1013b908: B04's front-line map. 0x100ec76e draws the eight campaign points. */
+        draw_map(s, out, &s->map4, "B04_BASE", "B04NORTH", "B04SOUTH", 325, 46);
+        draw_rec(s, out, find_rec("B04MAPOV"), 325, 46);
+        for (int k = 0; k < 8; k++) {
+            char points[16];
+            snprintf(points, sizeof points, "%d", (int)s->tour_points[k]);
+            int x = k < 4 ? 214 : 279, y = 382 + (k % 4) * 16;
+            text_center(s, out, 9, 0xfe, x, y, x + 42, y + 13, points);
+        }
+    } else if (!strcmp(scr, "B64UNDER") || !strcmp(scr, "B65UNDER")) {
         /* the spinners (FUN_100122e5, drawn by 0x10012c4d): the current item centred (FUN_10033a59) in the spinner's
          * inner rectangle (its "INR" child, relative to its "SPN" picture), moved down by (height - the font's) / 2;
          * font 9, colour 0xfe */
@@ -1441,7 +1763,11 @@ void shell_draw(shell *s, uint32_t *out)
         /* the briefing (FUN_1013c185): the front-line map in (38, 191)-(308, 460) under its frame B05MAPOV
          * (FUN_1008994f, FUN_10089b18); the mission summary in DEVDDEUT (font 9), colour 0xfe, in (353, 195)-(619, 365)
          * (FUN_10072e2f, FUN_10072c27) */
-        draw_map(s, out, &s->map5, "B05_BASE", "B05NORTH", "B05SOUTH", 38, 191);
+        if (s->brief_ready) draw_briefing_scene(s, out, "B05MAPBK", 38, 191);
+        else {
+            draw_map(s, out, &s->map5, "B05_BASE", "B05NORTH", "B05SOUTH", 38, 191);
+            draw_front_pin(s, out, &s->map5, 38, 191);
+        }
         if (!s->mapov_tried) {
             s->mapov_tried = 1;
             size_t len;
@@ -1507,6 +1833,7 @@ void shell_draw(shell *s, uint32_t *out)
          * colour 0xfe, in the BRF's rectangle of the screen; each marker's icon at its place and its label right of
          * the icon, bottom-aligned with it (FUN_100e962d, FUN_100e97ee) */
         draw_map(s, out, &s->map62, "B62_BASE", "B62NORTH", "B62SOUTH", 0, 0);
+        draw_front_pin(s, out, &s->map62, 0, 0);
         if (s->has_brf) {
             const hg_brf *b = &s->brf;
             int W = 640, H = 480;
@@ -1563,19 +1890,60 @@ void shell_draw(shell *s, uint32_t *out)
             text_left(s, out, 9, s->g_wcol[i], 501, wy, 623, 141, s->g_weap[i]);
             wy += text_height(s, 9, 623 - 501 + 1, s->g_weap[i]);
         }
-        if (s->g_stats[0]) text_left(s, out, 9, 0xfe, 501, 141, 623, 255, s->g_stats);
+        if (s->g_stats[0]) text_left(s, out, 9, 0xfe, 501, 141 + s->g_stats_offset, 623, 255, s->g_stats);
+        const hg_font *f = font(s, 9);
+        int off = f ? (11 - f->height) / 2 : 0;
+        if (s->g_hp[0]) text_center(s, out, 9, 0xfe, 531, 225 + off, 593, 236, s->g_hp);
+        if (s->g_type[0]) text_center(s, out, 9, 0xfe, 516, 242 + off, 607, 253, s->g_type);
+        if (s->g_upper[0]) text_center(s, out, 9, 0xfe, 516, 292 + off, 607, 303, s->g_upper);
+        if (s->g_thick[0]) text_center(s, out, 9, 0xfe, 531, 321 + off, 593, 332, s->g_thick);
+        if (s->g_lower[0]) text_center(s, out, 9, 0xfe, 516, 350 + off, 607, 361, s->g_lower);
         /* the gear name selector (FUN_100a041c at B07GLIST): the name in its inner area (34, 4)-(183, 21) */
         if (s->g_gear[0]) text_center(s, out, 9, 0xfe, 241 + 34, 91 + 4, 241 + 183, 91 + 21, s->g_gear);
+        if (s->g_detail_on) garage_draw_details(s, out);
     }
     if (!strcmp(scr, "B06UNDER") && s->has_brf && s->outcome >= 0) {
         /* the debriefing (FUN_100e2610 / FUN_100e27c9): the BRF's first debriefing on success (outcome 2), its second
          * otherwise; the title centred in (56, 47)-(293, 68), the text in (360, 53)-(612, 416), DEVDDEUT, colour
-         * 0xfe. The objectives' list isn't drawn yet. */
+         * 0xfe. */
         const brf_debrief *d = &s->brf.debrief[s->outcome == 2 ? 0 : 1];
         if (s->brf.ndebrief > (s->outcome == 2 ? 0 : 1)) {
             text_center(s, out, 9, 0xfe, 56, 47, 293, 68, d->title);
-            text_left(s, out, 9, 0xfe, 360, 53, 612, 416, d->text);
         }
+        char report[sizeof d->text + 512 + PILOT_COUNT * 24 + BARRACKS_UNITS * 48];
+        size_t at = 0;
+        if (s->score.medals) {
+            snprintf(report, sizeof report, "Medals earned\n");
+            at = strlen(report);
+            for (int i = 0; i < 14; i++) {
+                if (!(s->score.medals & (1u << i))) continue;
+                snprintf(report + at, sizeof report - at, "%s\n", debrief_medal_name(i));
+                at = strlen(report);
+            }
+            report[at++] = '\n';
+        }
+        if (s->score.abilities) {
+            snprintf(report + at, sizeof report - at, "Pilot abilities earned\n");
+            at = strlen(report);
+            for (int i = 0; i < PILOT_COUNT; i++) {
+                if (!(s->score.abilities & PILOT_BIT(i))) continue;
+                snprintf(report + at, sizeof report - at, "%s\n", barracks_ability_name(i));
+                at = strlen(report);
+            }
+            report[at++] = '\n';
+        }
+        if (s->score.units) {
+            snprintf(report + at, sizeof report - at, "New units available in the Barracks\n");
+            at = strlen(report);
+            for (int i = 0; i < BARRACKS_UNITS; i++) {
+                if (!(s->score.units & (1u << i))) continue;
+                snprintf(report + at, sizeof report - at, "%s\n", barracks_unit_name(i));
+                at = strlen(report);
+            }
+            report[at++] = '\n';
+        }
+        snprintf(report + at, sizeof report - at, "%s", s->brf.ndebrief > (s->outcome == 2 ? 0 : 1) ? d->text : "");
+        text_left(s, out, 9, 0xfe, 360, 53, 612, 416, report);
         /* the statistics (FUN_100e27c9, at 0x100e3497): one text, "Vehicle Kills: " n "\n" "Hit Rate: " n "%" "\n"
          * "Hits Taken: " n "\n" "Squad-mate Kills: " n "\n" "Squad-mates Killed: " n (the separator the string at
          * 0x10254f90, "\n" in the running original), drawn as the debriefing text (FUN_10032e5f) in its control's
@@ -1585,9 +1953,15 @@ void shell_draw(shell *s, uint32_t *out)
         else if (s->objtext[0]) text_left(s, out, 9, 0xfe, 29, 95, 321, 309, s->objtext);
         if (s->stats[0]) text_left(s, out, 9, 0xfe, 28, 344, 320, 420, s->stats);
     }
-    for (int i = 0; i < s->nlist; i++) draw_list(s, out, &s->list[i]);
+    for (int i = 0; i < s->nlist; i++) if (s->list[i].layer == 1) draw_list(s, out, &s->list[i]);
     draw_text_boxes(s, out, 1);
-    if (s->nlay > 1) draw_layer(s, out, &s->lay[1], hover, 0);
+    if (s->nlay > 1) {
+        draw_layer(s, out, &s->lay[1], hover, 0);
+        for (int i = 0; i < s->nlist; i++) if (s->list[i].layer == 2) draw_list(s, out, &s->list[i]);
+        int unit = s->new_tour_unit;
+        if (!strcmp(shell_popup_name(s), "B08UNDER") && unit >= 0 && unit < BARRACKS_UNITS)
+            draw_rec(s, out, 0x5e + unit, 208, 188);
+    }
     if (s->edit.on) {
         /* FUN_10013d9d: the text with '|' at the cursor */
         char t[80];

@@ -70,6 +70,33 @@ static float edge(const raster_vertex *a, const raster_vertex *b, float x, float
     return (b->x - a->x) * (y - a->y) - (b->y - a->y) * (x - a->x);
 }
 
+void raster_shadow_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                            const raster_depth_plane *plane, int opaque)
+{
+    float area = edge(a, b, c->x, c->y);
+    if (!isfinite(area) || fabsf(area) < 1e-6f) return;
+    float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));
+    float miny = fminf(a->y, fminf(b->y, c->y)), maxy = fmaxf(a->y, fmaxf(b->y, c->y));
+    if (maxx < 0 || minx >= t->w || maxy < 0 || miny >= t->h) return;
+    int x0 = (int)fmaxf(0, floorf(minx)), x1 = (int)fminf((float)t->w - 1, ceilf(maxx));
+    int y0 = (int)fmaxf(0, floorf(miny)), y1 = (int)fminf((float)t->h - 1, ceilf(maxy));
+    float sign = area < 0 ? -1.0f : 1.0f;
+    for (int y = y0; y <= y1; y++) {
+        float py = (float)y + 0.5f, row = plane->origin + plane->dy * py;
+        for (int x = x0; x <= x1; x++) {
+            float px = (float)x + 0.5f;
+            if (edge(a, b, px, py) * sign < 0 || edge(b, c, px, py) * sign < 0 || edge(c, a, px, py) * sign < 0) continue;
+            float iw = row + plane->dx * px;
+            size_t i = (size_t)y * t->w + x;
+            if (iw <= t->depth[i]) continue;
+            t->depth[i] = iw;
+            /* At alpha 128, rounding src * a + dst * (1 - a) with a black source halves each channel. */
+            uint32_t rgb = opaque ? 0 : (t->color[i] & 0x00fefefeu) >> 1;
+            t->color[i] = 0xff000000u | rgb;
+        }
+    }
+}
+
 static int wrap_texel(int pixel, int size, int mask)
 {
     if (mask >= 0) return (int)((unsigned)pixel & (unsigned)mask);
@@ -77,7 +104,7 @@ static int wrap_texel(int pixel, int size, int mask)
     return wrapped < 0 ? wrapped + size : wrapped;
 }
 
-void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+void raster_triangle(raster_target *t, const raster_vertex *restrict a, const raster_vertex *restrict b, const raster_vertex *restrict c,
                      const raster_texture *tex, uint32_t argb)
 {
     float area = edge(a, b, c->x, c->y);
@@ -98,15 +125,41 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
     /* attributes over w */
     float aw = t->orthographic ? 1.0f : a->iw, bw = t->orthographic ? 1.0f : b->iw, cw = t->orthographic ? 1.0f : c->iw;
     float au = a->u * aw, av = a->v * aw, bu = b->u * bw, bv = b->v * bw, cu = c->u * cw, cv = c->v * cw;
+    /* Clip wide bounding boxes to conservative scanline spans, then retain the exact edge tests. */
+    int wide = x1 - x0 >= 16 && fabsf(minx) < 524288 && fabsf(maxx) < 524288 &&
+               fabsf(miny) < 524288 && fabsf(maxy) < 524288;
+    double slope[3], side[3];
+    const raster_vertex *vertices[4] = {a, b, c, a};
+    if (wide) {
+        for (int k = 0; k < 3; k++) {
+            double dy = (double)vertices[k + 1]->y - vertices[k]->y;
+            slope[k] = dy ? ((double)vertices[k + 1]->x - vertices[k]->x) / dy : 0;
+            side[k] = dy * area;
+        }
+    }
+    float *restrict depth = t->depth;
+    uint32_t *restrict color = t->color;
     for (int y = y0; y <= y1; y++) {
         float py = (float)y + 0.5f;
-        for (int x = x0; x <= x1; x++) {
+        int first = x0, last = x1;
+        if (wide) {
+            double left = x0, right = x1;
+            for (int k = 0; k < 3; k++) {
+                double at = vertices[k]->x + (py - (double)vertices[k]->y) * slope[k];
+                if (side[k] < 0 && at - 2 > left) left = at - 2;
+                if (side[k] > 0 && at + 2 < right) right = at + 2;
+            }
+            if (left > right) continue;
+            first = (int)left;
+            last = (int)right;
+        }
+        for (int x = first; x <= last; x++) {
             float px = (float)x + 0.5f;
             float w0 = edge(b, c, px, py) * inv, w1 = edge(c, a, px, py) * inv, w2 = edge(a, b, px, py) * inv;
             if (w0 < 0 || w1 < 0 || w2 < 0) continue;
             float iw = w0 * a->iw + w1 * b->iw + w2 * c->iw;
             size_t o = (size_t)y * t->w + x;
-            if (iw <= t->depth[o]) continue;
+            if (iw <= depth[o]) continue;
             uint32_t col;
             if (tex) {
                 float w = t->orthographic ? 1.0f : iw;
@@ -144,8 +197,8 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
                         uint8_t ix = tex->idx[sample];
                         if (ix == 0xff) continue;
                         const uint8_t *p = t->pal[t->luma ? t->luma[row * 256 + ix] : ix];
-                        t->depth[o] = iw;
-                        t->color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+                        depth[o] = iw;
+                        color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
                         continue;
                     }
                     col = tex->texels[sample];
@@ -155,20 +208,20 @@ void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vert
             }
             uint32_t al = tex ? col >> 24 : 255;
             if (al == 0) continue;
-            t->depth[o] = iw;
+            depth[o] = iw;
             uint32_t out = shade(col, w0 * a->r + w1 * b->r + w2 * c->r, w0 * a->g + w1 * b->g + w2 * c->g,
                                  w0 * a->b + w1 * b->b + w2 * c->b, w0 * a->fog + w1 * b->fog + w2 * c->fog, t->fog_rgb);
             if (al < 255) {
                 /* the 3D look blends by the texel's alpha (HG's Direct3D plugin draws textured polygons with
                  * SRCALPHA / INVSRCALPHA, DX5DRAW 0x10004360 mode 8; the depth is written all the same) */
-                uint32_t d = t->color[o], r = 0;
+                uint32_t d = color[o], r = 0;
                 for (int sh = 0; sh < 24; sh += 8) {
                     uint32_t sc = (out >> sh) & 255, dc = (d >> sh) & 255;
                     r |= ((sc * al + dc * (255 - al) + 127) / 255) << sh;
                 }
                 out = 0xff000000u | r;
             }
-            t->color[o] = out;
+            color[o] = out;
         }
     }
 }

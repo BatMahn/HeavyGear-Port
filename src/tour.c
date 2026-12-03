@@ -21,8 +21,7 @@ int tour_new_game(career *k, const char *name, int faction, int unit)
     c->stat[7] = unit;               /* FUN_10110eaa: +0x40 = its 4th argument, +0x50 = -1 */
     c->stat[11] = -1;
     c->stat[8] = 1 << (c->stat[7] & 31);
-    /* the rank (FUN_101112bb, types 0 / 1 / 3 / 4): with no missions (stat 3, +0x30) the lowest step, max(rank, 0) */
-    c->stat[CAREER_RANK] = 0;
+    career_update_tour_rank(c);
     for (int i = 0; i < 10; i++) c->r25c[i * 20] = 1;   /* DAT_101aef80 */
     /* FUN_1011109f: outside the story the front line is 19 x rand() % 1000 / 50000 + 0.5 (0x101afc34 / 0x101afc38) */
     for (int i = 0; i < 19; i++) c->front[i] = (float)(rmg_rand() % 1000) / 50000.0f + 0.5f;

@@ -22,3 +22,4 @@ __pycache__/
 /test_rmg
 /test_net
 /test_display
+/test_keymap

@@ -6,6 +6,7 @@
 #include "vidfx.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,10 +108,11 @@ static int from_file(const char *path, msrc *out)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size < 0) { fclose(f); return -1; }
     memset(out, 0, sizeof *out);
     out->f = f;
-    fseek(f, 0, SEEK_END);
-    out->size = ftell(f);
+    out->size = size;
     return 0;
 }
 
@@ -223,9 +225,11 @@ static int dm_open(demux *d, const msrc *src)
     d->src = *src;
     d->src.pos = 0;
     uint8_t *buf = av_malloc(65536);
+    if (!buf) return -1;
     d->io = avio_alloc_context(buf, 65536, 0, &d->src, io_read, NULL, io_seek);
+    if (!d->io) { av_free(buf); return -1; }
     d->fc = avformat_alloc_context();
-    if (!d->io || !d->fc) return -1;
+    if (!d->fc) return -1;
     d->fc->pb = d->io;
     if (avformat_open_input(&d->fc, NULL, NULL, NULL) < 0) { d->fc = NULL; return -1; }
     if (avformat_find_stream_info(d->fc, NULL) < 0) return -1;
@@ -262,34 +266,42 @@ static int load_sound(const msrc *src, hg_wave *w)
     AVPacket *pk = av_packet_alloc();
     AVFrame *fr = av_frame_alloc();
     int cap = 0, ch = cc->ch_layout.nb_channels > 1 ? 2 : 1;
+    int result = -1;
+    if (!pk || !fr || cc->ch_layout.nb_channels < 1) goto end;
     w->channels = ch;
     w->rate = cc->sample_rate;
     while (av_read_frame(d.fc, pk) >= 0) {
         if (pk->stream_index == si && avcodec_send_packet(cc, pk) >= 0)
             while (avcodec_receive_frame(cc, fr) >= 0) {
-                if (w->frames + fr->nb_samples > cap) {
-                    cap = (w->frames + fr->nb_samples) * 2;
+                if (fr->nb_samples < 0 || fr->nb_samples > INT_MAX - w->frames) goto end;
+                int count = w->frames + fr->nb_samples;
+                if (count > cap) {
+                    cap = count <= INT_MAX / 2 ? count * 2 : count;
+                    if ((size_t)cap > SIZE_MAX / (size_t)ch / sizeof *w->pcm) goto end;
                     int16_t *np = realloc(w->pcm, (size_t)cap * (size_t)ch * sizeof *np);
-                    if (!np) break;
+                    if (!np) goto end;
                     w->pcm = np;
                 }
                 for (int i = 0; i < fr->nb_samples; i++)
                     for (int c = 0; c < ch; c++) {
                         int16_t v = 0;
                         if (fr->format == AV_SAMPLE_FMT_S16) v = ((int16_t *)fr->data[0])[i * cc->ch_layout.nb_channels + c];
-                        else if (fr->format == AV_SAMPLE_FMT_U8) v = (int16_t)((((uint8_t *)fr->data[0])[i * cc->ch_layout.nb_channels + c] - 128) << 8);
+                        else if (fr->format == AV_SAMPLE_FMT_U8) v = (int16_t)((((uint8_t *)fr->data[0])[i * cc->ch_layout.nb_channels + c] - 128) * 256);
                         else if (fr->format == AV_SAMPLE_FMT_S16P) v = ((int16_t *)fr->data[c])[i];
                         w->pcm[(w->frames + i) * ch + c] = v;
                     }
-                w->frames += fr->nb_samples;
+                w->frames = count;
             }
         av_packet_unref(pk);
     }
+    result = w->frames ? 0 : -1;
+end:
+    if (result) wave_free(w);
     av_frame_free(&fr);
     av_packet_free(&pk);
     avcodec_free_context(&cc);
     dm_close(&d);
-    return w->frames ? 0 : -1;
+    return result;
 }
 
 static inline uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
@@ -345,34 +357,81 @@ typedef struct {
     int pitch, first, end;
 } movie_band;
 
-static int SDLCALL movie_band_run(void *data)
+enum { MOVIE_FILTER_BANDS = 8 };
+
+typedef struct {
+    SDL_Thread *thread;
+    SDL_Semaphore *ready, *done;
+    movie_band band;
+    int result;
+} movie_worker;
+
+typedef struct {
+    movie_worker workers[MOVIE_FILTER_BANDS - 1];
+    int count;
+    bool start_failed;
+} movie_workers;
+
+static int SDLCALL movie_worker_run(void *data)
 {
-    const movie_band *band = data;
-    return vidfx_rows(band->fx, band->out, band->pitch, band->first, band->end);
+    movie_worker *worker = data;
+    for (;;) {
+        SDL_WaitSemaphore(worker->ready);
+        const movie_band *band = &worker->band;
+        if (!band->fx) return 0;
+        worker->result = vidfx_rows(band->fx, band->out, band->pitch, band->first, band->end);
+        SDL_SignalSemaphore(worker->done);
+    }
 }
 
-static int movie_filter_rows(const vidfx *fx, uint8_t *pixels, int pitch, int h)
+static bool movie_worker_start(movie_worker *worker)
 {
-    enum { MAX_BANDS = 8 };
-    int count = SDL_clamp(SDL_min(SDL_GetNumLogicalCPUCores(), h / 64), 1, MAX_BANDS);
-    SDL_Thread *threads[MAX_BANDS] = {0};
-    movie_band bands[MAX_BANDS];
-    int result = 0;
-    for (int i = 0; i < count; i++) {
-        int first = i * h / count;
-        bands[i] = (movie_band){fx, pixels + (size_t)first * pitch, pitch, first, (i + 1) * h / count};
-        if (i) threads[i] = SDL_CreateThread(movie_band_run, "fmv filter", &bands[i]);
-        if (!threads[i] && movie_band_run(&bands[i])) result = -1;
+    worker->ready = SDL_CreateSemaphore(0);
+    worker->done = SDL_CreateSemaphore(0);
+    if (worker->ready && worker->done)
+        worker->thread = SDL_CreateThread(movie_worker_run, "fmv filter", worker);
+    if (worker->thread) return true;
+    SDL_DestroySemaphore(worker->ready);
+    SDL_DestroySemaphore(worker->done);
+    return false;
+}
+
+static void movie_workers_stop(movie_workers *pool)
+{
+    for (int i = 0; i < pool->count; i++) {
+        movie_worker *worker = &pool->workers[i];
+        worker->band.fx = NULL;
+        SDL_SignalSemaphore(worker->ready);
+        SDL_WaitThread(worker->thread, NULL);
+        SDL_DestroySemaphore(worker->ready);
+        SDL_DestroySemaphore(worker->done);
     }
-    for (int i = 1; i < count; i++) if (threads[i]) {
-        int status;
-        SDL_WaitThread(threads[i], &status);
-        if (status) result = -1;
+}
+
+static int movie_filter_rows(movie_workers *pool, const vidfx *fx, uint8_t *pixels, int pitch, int h)
+{
+    int bands = SDL_clamp(SDL_min(SDL_GetNumLogicalCPUCores(), h / 64), 1, MOVIE_FILTER_BANDS);
+    while (pool->count < bands - 1 && !pool->start_failed) {
+        if (movie_worker_start(&pool->workers[pool->count])) pool->count++;
+        else pool->start_failed = true;
+    }
+    bands = SDL_min(bands, pool->count + 1);
+    for (int i = 1; i < bands; i++) {
+        movie_worker *worker = &pool->workers[i - 1];
+        int first = i * h / bands;
+        worker->band = (movie_band){fx, pixels + (size_t)first * pitch, pitch, first, (i + 1) * h / bands};
+        SDL_SignalSemaphore(worker->ready);
+    }
+    int result = vidfx_rows(fx, pixels, pitch, 0, h / bands);
+    for (int i = 1; i < bands; i++) {
+        movie_worker *worker = &pool->workers[i - 1];
+        SDL_WaitSemaphore(worker->done);
+        if (worker->result) result = -1;
     }
     return result;
 }
 
-static SDL_Texture *movie_filtered(SDL_Renderer *ren, vidfx *fx, SDL_Texture **texture, int filter,
+static SDL_Texture *movie_filtered(SDL_Renderer *ren, vidfx *fx, movie_workers *pool, SDL_Texture **texture, int filter,
                                    const uint8_t *rgb, int sw, int sh, SDL_FRect dst, float scale)
 {
     int w = (int)(dst.w * scale + 0.5f), h = (int)(dst.h * scale + 0.5f);
@@ -390,7 +449,7 @@ static SDL_Texture *movie_filtered(SDL_Renderer *ren, vidfx *fx, SDL_Texture **t
     void *pixels;
     int pitch;
     if (!SDL_LockTexture(*texture, NULL, &pixels, &pitch)) return NULL;
-    int ret = movie_filter_rows(fx, pixels, pitch, h);
+    int ret = movie_filter_rows(pool, fx, pixels, pitch, h);
     SDL_UnlockTexture(*texture);
     return ret ? NULL : *texture;
 }
@@ -412,6 +471,7 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int fi
     AVFrame *fr = av_frame_alloc();
     SDL_Texture *tx = NULL;
     SDL_Texture *filtered = NULL;
+    movie_workers pool = {0};
     uint8_t *rgb = NULL;
     int sw = 0, sh = 0;
     vidfx *fx = filter != VIDFX_ORIGINAL ? vidfx_new() : NULL;
@@ -442,7 +502,7 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int fi
                 to_rgb(fr, rgb);
                 SDL_FRect dst = movie_rect(ren, fr, native);
                 Uint64 render_start = SDL_GetTicksNS();
-                SDL_Texture *picture = native ? movie_filtered(ren, fx, &filtered, filter, rgb, sw, sh, dst, filter_scale) : NULL;
+                SDL_Texture *picture = native ? movie_filtered(ren, fx, &pool, &filtered, filter, rgb, sw, sh, dst, filter_scale) : NULL;
                 if (picture && fps > 0.0 && (double)(SDL_GetTicksNS() - render_start) * fps > 600000000.0) {
                     if (++slow >= 2) { filter_scale = SDL_max(0.5f, filter_scale * 0.75f); slow = 0; }
                 } else slow = 0;
@@ -478,6 +538,7 @@ int movie_play(SDL_Renderer *ren, const char *game_dir, const char *name, int fi
         SDL_SetRenderLogicalPresentation(ren, lw, lh, presentation);
         display_confine_pointer(win);
     }
+    movie_workers_stop(&pool);
     if (filtered) SDL_DestroyTexture(filtered);
     vidfx_free(fx);
     if (tx) SDL_DestroyTexture(tx);

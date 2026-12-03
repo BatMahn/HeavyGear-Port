@@ -5,10 +5,18 @@
 #include "rmg_tables.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 static void wr_u32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
@@ -424,20 +432,117 @@ static uint8_t *build_comput(hg_archive *a, const char *rec, size_t *size)
     return result;
 }
 
+typedef struct {
+    const char *name;
+    char path[1024];
+    int exists, backed_up, installed;
+} mission_target;
+
+/* Staging must be on the same filesystem as the mission files for rename and rollback. */
+static int mission_staging_dir(const char *dir, char *out, size_t size)
+{
+#ifdef _WIN32
+    unsigned long pid = (unsigned long)_getpid();
+#else
+    unsigned long pid = (unsigned long)getpid();
+#endif
+    char name[48];
+    if (strlen(dir) + sizeof name + 20 >= size) return 0;
+    for (unsigned attempt = 0; attempt < 128; attempt++) {
+        snprintf(name, sizeof name, ".hg-mission-%lu-%u", pid, attempt);
+        fs_join(out, size, dir, name);
+#ifdef _WIN32
+        if (!_mkdir(out)) return 1;
+#else
+        if (!mkdir(out, 0700)) return 1;
+#endif
+        if (errno != EEXIST) return 0;
+    }
+    return 0;
+}
+
+static void mission_stage_path(char *out, size_t size, const char *dir, const char *kind, int index)
+{
+    char name[32];
+    snprintf(name, sizeof name, "%s-%d", kind, index);
+    fs_join(out, size, dir, name);
+}
+
 static int publish_mission(hg_archive *a, const rmg_file *files, int count)
 {
-    /* 0x10066572: clear optional includes and any prior scenario before publishing the new bundle. */
+    enum { SCENARIO_COUNT = 4 };
+    /* 0x10066572: clear optional includes and any prior scenario on successful publication. */
     static const char *const gone[] = {"RAN1SCN1.BWD", "RAN2SCN1.BWD", "RAN3SCN1.BWD", "RAN4SCN1.BWD",
         "RANDART1.BWD", "RANDLOC1.BWD", "RANDWAY1.BWD", "OBJECT01.BWD", "OBJECT02.BWD", "OBJECT03.BWD",
         "COMPUT01.BWD", "COMPUT02.BWD", "RANDOBJ1.BRF", "RANDOBJ2.BRF", "RANDOBJ3.BRF"};
-    for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) {
-        char p[1024];
-        if (!fs_find_ci(hga_dir(a), gone[i], p, sizeof p) && remove(p)) return 0;
+    mission_target targets[sizeof gone / sizeof *gone + RMG_FILES_MAX] = {0};
+    int ntargets = sizeof gone / sizeof *gone;
+    int target_index[RMG_FILES_MAX];
+    for (int i = 0; i < ntargets; i++) targets[i].name = gone[i];
+    for (int i = 0; i < count; i++) {
+        int target = 0;
+        while (target < ntargets && strcasecmp(targets[target].name, files[i].name)) target++;
+        if (target == ntargets) targets[ntargets++].name = files[i].name;
+        target_index[i] = target;
     }
-    /* The last file is the scenario. A failed include write cannot publish it. */
-    for (int i = 0; i < count; i++)
-        if (!write_file(a, files[i].name, files[i].data, files[i].len)) return 0;
-    return 1;
+
+    char staging[1024], path[1024];
+    const char *dir = hga_dir(a);
+    if (!mission_staging_dir(dir, staging, sizeof staging)) return 0;
+    int success = 0, preserve_backups = 0;
+    for (int i = 0; i < ntargets; i++) {
+        mission_target *target = &targets[i];
+        target->exists = !fs_find_ci(dir, target->name, target->path, sizeof target->path);
+        if (target->exists) {
+            struct stat info;
+            if (stat(target->path, &info) || !S_ISREG(info.st_mode)) goto cleanup;
+        } else fs_join(target->path, sizeof target->path, dir, target->name);
+    }
+    for (int i = 0; i < count; i++) {
+        mission_stage_path(path, sizeof path, staging, "new", i);
+        if (fs_write_atomic(path, files[i].data, files[i].len)) goto cleanup;
+    }
+    /* Save the old scenarios first so none points at a bundle while the includes are being replaced. */
+    for (int i = 0; i < ntargets; i++) {
+        mission_target *target = &targets[i];
+        if (!target->exists) continue;
+        mission_stage_path(path, sizeof path, staging, "old", i);
+        if (rename(target->path, path)) goto cleanup;
+        target->backed_up = 1;
+    }
+    for (int i = 0; i < count; i++) {
+        mission_target *target = &targets[target_index[i]];
+        mission_stage_path(path, sizeof path, staging, "new", i);
+        if (rename(path, target->path)) goto cleanup;
+        target->installed = 1;
+    }
+    success = 1;
+
+cleanup:
+    if (!success) {
+        for (int i = 0; i < ntargets; i++)
+            if (targets[i].installed && remove(targets[i].path) && errno != ENOENT) preserve_backups = 1;
+    }
+    /* On rollback, restore includes before making the old scenarios visible again. */
+    for (int i = ntargets - 1; i >= 0; i--) {
+        mission_target *target = &targets[i];
+        if (!target->backed_up) continue;
+        if (!success && preserve_backups && i < SCENARIO_COUNT) continue;
+        mission_stage_path(path, sizeof path, staging, "old", i);
+        if (success) remove(path);
+        else if (rename(path, target->path)) preserve_backups = 1;
+    }
+    for (int i = 0; i < count; i++) {
+        mission_stage_path(path, sizeof path, staging, "new", i);
+        remove(path);
+    }
+    if (preserve_backups) fprintf(stderr, "Could not restore the previous mission. Backups are in %s\n", staging);
+#ifdef _WIN32
+    else _rmdir(staging);
+#else
+    else rmdir(staging);
+#endif
+    return success;
 }
 
 static int build_mission(rmg *r, hg_archive *a, int write)

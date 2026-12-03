@@ -34,7 +34,7 @@ typedef struct {
     float zoom1, zoom2;                     /* 0x10110404 (zoom_factor, the cockpit's) / 0x10110408 (the others') */
     float pilot_pan, pilot_tilt;            /* 0x1013353c / 0x10133538: the pilot's pan and tilt (their axes) */
     int   noglance;                         /* 0x10131714: the last frame had no glance */
-    int   rise_start; float rise_v;         /* view 4: its start (0x10131710) and rising speed (0x1013170c) */
+    int   rise_start; float rise_v, rise_heading;  /* view 4: start tick, rising speed, and initial heading */
     view_missile last_missile, followed_missile;
 } views;
 

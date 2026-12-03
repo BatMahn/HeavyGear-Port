@@ -347,22 +347,27 @@ int main(void)
         CHECK(best < 2500, "guided missile's closest pass %g", best);
     }
 
-    /* Near-target slowdown happens once per frame. An ATM must retain enough speed to catch a moving target. */
+    /* An ATM must retain enough speed to catch a moving target at laptop and high-refresh frame rates. */
     {
+        static const int frame_sizes[] = {1, 2, 3, 5, 10, 16};
         static combat_shots gs;
-        gs.flight_by_frame = 1;
-        gs.shot[0] = (combat_shot){.active = 1, .type = 27, .power = 750, .vz = 50, .life = 400, .target = 1};
-        hunter(&guided_victim);
-        guided_victim.strike_zone = 2;
-        combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
-        int hit = 0;
-        for (int t = 1; t <= 220 && gs.shot[0].active; t++) {
-            tgt_at[0] = tgt_at[1] = 0;
-            tgt_at[2] = 2000 + 8.8f * t;
-            hit += combat_shots_tick(&gs, &gw);
-            if (t % 10 == 0) hit += combat_shots_frame(&gs, &gw, 10);
+        for (size_t k = 0; k < sizeof frame_sizes / sizeof frame_sizes[0]; k++) {
+            int frame = frame_sizes[k];
+            memset(&gs, 0, sizeof gs);
+            gs.beams_by_frame = 1;
+            gs.shot[0] = (combat_shot){.active = 1, .type = 27, .power = 750, .vz = 50, .life = 400, .target = 1};
+            hunter(&guided_victim);
+            guided_victim.strike_zone = 2;
+            combat_world gw = {NULL, none, flat, gvic, NULL, NULL, tpos, NULL};
+            int hit = 0;
+            for (int t = 1; t <= 220 && gs.shot[0].active; t++) {
+                tgt_at[0] = tgt_at[1] = 0;
+                tgt_at[2] = 2000 + 8.8f * t;
+                hit += combat_shots_tick(&gs, &gw);
+                if (t % frame == 0) hit += combat_beams_frame(&gs, &gw, frame);
+            }
+            CHECK(hit == 1 && guided_victim.dead, "an ATM catches and destroys the moving target at %d ticks per frame", frame);
         }
-        CHECK(hit == 1 && guided_victim.dead, "an ATM catches and destroys the moving target");
     }
 
     /* A single-round burst still produces a start event. Loss of lock after the pull leaves its target intact. */

@@ -2,6 +2,17 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.4 (2026-12-03)
+
+- Brighten Direct3D vehicle materials with the mission's ambient light and project shadows onto the terrain.
+- Match ground contact and shadow placement to the shifted terrain in generated Tour of Duty and LAN missions.
+- Skip meshes outside the camera and reuse Vulkan buffers to reduce rendering spikes.
+- Advance particle trails, smoke, guided missiles, and the wreck camera with elapsed simulation time.
+- Preserve the resolved scene, brightness, and cockpit inset in mission captures.
+- Keep a LAN round running when its window loses focus while releasing local controls.
+- Preserve the previous generated mission if writing its replacement fails.
+- Reuse cutscene filter workers and keep the picture playing if audio allocation fails.
+
 ## v1.4.3 (2026-12-03)
 
 - Fix uneven darkening where parts of a nearby vehicle overlap in its Direct3D shadow.

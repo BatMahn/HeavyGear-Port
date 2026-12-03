@@ -830,8 +830,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   type 0x200 vehicle / 0x400 object). Each tick (when its age passes +0x82) the acceleration (+0x24..) becomes the unit
   vector to the target less the velocity's unit vector (vertical only without +0x7e bit 0x20). Within 3000 the
   velocity is multiplied by 0.95 once per simulation frame, after movement (0x1001ab58). Within 100 the shot is
-  flagged 0x8000 and strikes on its next step. A destroyed target leaves it unguided. The port's earlier
-  per-tick reduction prevented the mission-one infantry's ATM from catching the moving Orca.
+  flagged 0x8000 and strikes on its next step. A destroyed target leaves it unguided. The port spreads the
+  reduction over ten 5 ms ticks so high refresh rates do not keep the infantry's ATM from catching the Orca.
 - Beams fill a pool of 20 (0x107b7ce0): each tick of their life the ray from the mount along the aim (0x100bcf44) is
   tested; a hit within the weapon's +0x50 counts; kinds 4 and 6 last one tick.
 
@@ -1728,8 +1728,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - Vehicle shadows are registered at 0x10096fca and follow the ground height plus 10 (0x10096db1).
   The polygon callback at 0x100987ad projects model polygons straight down. Infantry and distant gears use
   the square path at 0x100983f6. Software draws black and Direct3D uses black with alpha 128 for model shadows.
-  The port depth-tests them against the rendered scene. All faces in one projected plane use the same inverse
-  depth at each sample so overlapping coplanar triangles shade it once.
+  The port depth-tests them against the rendered scene and clips translucent shadows to the terrain triangles
+  they fall on. All faces on a receiving triangle share the same inverse depth, so overlapping faces shade it once.
 - The Auto Target Missile ability marks the last visible enemy projectile of kind 0x3e or 0x3f with the HMISLTGT
   shape. The native HUD reproduced the mark in the same viewport and cleared it for friendly projectiles or an
   untrained pilot. Intercepting projectiles is a separate simulation path.

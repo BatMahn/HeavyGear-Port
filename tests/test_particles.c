@@ -14,6 +14,14 @@ static int fails;
 static int effects;
 static void eff(void *ctx, int type, const float at[3]) { (void)ctx; (void)at; if (type == 0x49) effects++; }
 
+static void rail_endpoint(void *ctx, int type, const float at[3])
+{
+    if (type != 0x49) return;
+    int *counts = ctx;
+    if (at[0] == 0) counts[0]++;
+    if (at[0] == 300) counts[1]++;
+}
+
 static void view(particles *p, int software)
 {
     part_view v;
@@ -40,12 +48,18 @@ static const raster_texture *no_texture(void *ctx, const char *name)
     return NULL;
 }
 
-static void check_spray_drawing(const float at[3], const float velocity[3])
+static void spawn_spray(particles *p, int clock, const float at[3], const float velocity[3])
+{
+    particles_spray(p, clock, at, velocity, 0x10);
+}
+
+static void check_motion(void (*spawn)(particles *, int, const float *, const float *),
+                         const char *kind, const float at[3], const float velocity[3], int ticks)
 {
     particles *frequent = particles_new(NULL, NULL), *batched = particles_new(NULL, NULL);
     raster_target a = {0}, b = {0};
     if (!frequent || !batched || raster_init(&a, 320, 240) || raster_init(&b, 320, 240)) {
-        CHECK(0, "allocate spray test scene");
+        CHECK(0, "allocate %s test scene", kind);
         goto done;
     }
     view(frequent, 0);
@@ -54,23 +68,27 @@ static void check_spray_drawing(const float at[3], const float velocity[3])
     camera cam = {.fov = 90};
 
     srand(1);
-    particles_spray(frequent, 0, at, velocity, 0x10);
+    int expected_random = rand();
+    srand(1);
+    spawn(frequent, 0, at, velocity);
+    particles_frame(frequent, 0, NULL, NULL);
     raster_clear(&a, 0);
     particles_draw(frequent, &a, &cam, NULL, no_texture, NULL);
     raster_clear(&b, 0);
     particles_draw(frequent, &b, &cam, NULL, no_texture, NULL);
-    CHECK(!memcmp(a.color, b.color, bytes), "redrawing at the same tick leaves the spray unchanged");
-    alive_after(frequent, 36, 1);
+    CHECK(!memcmp(a.color, b.color, bytes), "redrawing at the same tick leaves %s unchanged", kind);
+    alive_after(frequent, ticks, 1);
     raster_clear(&a, 0);
     particles_draw(frequent, &a, &cam, NULL, no_texture, NULL);
-    CHECK(memcmp(a.color, b.color, bytes), "spray moves when simulation time advances");
+    CHECK(memcmp(a.color, b.color, bytes), "%s moves when simulation time advances", kind);
 
-    srand(1);
-    particles_spray(batched, 0, at, velocity, 0x10);
-    alive_after(batched, 36, 36);
+    spawn(batched, 0, at, velocity);
+    particles_frame(batched, 0, NULL, NULL);
+    alive_after(batched, ticks, ticks);
     raster_clear(&b, 0);
     particles_draw(batched, &b, &cam, NULL, no_texture, NULL);
-    CHECK(!memcmp(a.color, b.color, bytes), "spray at tick 36 matches for frequent and batched updates");
+    CHECK(!memcmp(a.color, b.color, bytes), "%s at tick %d matches for frequent and batched updates", kind, ticks);
+    CHECK(rand() == expected_random, "%s leaves the game's random sequence unchanged", kind);
 done:
     raster_free(&a);
     raster_free(&b);
@@ -128,6 +146,14 @@ int main(void)
     effects = 0;
     alive_after(p, 400, 1);
     CHECK(effects == 8 && particles_count(p) == 0, "rail gun effects %d left %d", effects, particles_count(p));
+    int rail_ends[2] = {0};
+    particles_beam(p, 0, 0, 4, 0, (const float (*)[3])pts);
+    for (int k = 0; k < 16; k++) pts[k][0] = 300;
+    particles_beam(p, 10, 0, 4, 0, (const float (*)[3])pts);
+    particles_frame(p, 14, rail_endpoint, rail_ends);
+    particles_frame(p, 400, rail_endpoint, rail_ends);
+    CHECK(rail_ends[0] == 8 && rail_ends[1] == 8,
+          "recycled beam slot keeps both sets of rail effects (%d and %d)", rail_ends[0], rail_ends[1]);
     particles_beam(p, 0, 1, 2, 181, (const float (*)[3])pts);
     CHECK(particles_count(p) == 15, "laser segments %d", particles_count(p));
     particles_frame(p, 181, eff, NULL);
@@ -138,7 +164,11 @@ int main(void)
     particles_frame(p, 1, eff, NULL);
     CHECK(particles_count(p) == 14, "accelerator: segment 0 gone at once (%d)", particles_count(p));
     particles_free(p);
-    check_spray_drawing(at, d);
+    check_motion(spawn_spray, "ground spray", at, d, 36);
+    const float sideways[3] = {70, 0, 100};
+    check_motion(particles_tracer, "tracer glow", at, sideways, 20);
+    check_motion(particles_missile, "missile trail", at, d, 36);
+    check_motion(particles_smoke, "projectile smoke", at, d, 36);
     if (fails) { printf("test_particles: %d failures\n", fails); return 1; }
     printf("test_particles: ok\n");
     return 0;

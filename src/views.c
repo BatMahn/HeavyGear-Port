@@ -112,21 +112,21 @@ int views_zoom(views *v, float zoom_factor)
 
 void views_rise(views *v, int now, int t, const float eye[3], float heading, camera *cam)
 {
-    if (v->was != 4) {
+    if (v->was != VIEW_RISE) {
         /* 0x10037c73 entering: the speed 0, straight down, its start now; the zoom (0x100371d9) */
         v->rise_v = 0;
         v->rise_start = now;
         cam->pitch = -90.0f;
         cam->roll = 0;
-        cam->yaw = heading;
+        v->rise_heading = heading;
     }
     float f = (float)t * 0.2368f;   /* 0x1011041c */
     cam->y += (f * 0.5f + v->rise_v) * (float)t;
     v->rise_v += f;
     cam->x = eye[0];
     cam->z = eye[2];
-    cam->yaw += (float)(now - v->rise_start) * 0.007f;   /* 0x100eb774 */
-    v->was = 4;
+    cam->yaw = v->rise_heading + (float)(now - v->rise_start) * 0.007f;   /* 0x100eb774 */
+    v->was = VIEW_RISE;
 }
 
 void views_track(views *v, int now, const float eye[3], float heading, float stand, float root_depth, int crouched,

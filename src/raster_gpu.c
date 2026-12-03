@@ -38,6 +38,7 @@ struct raster_gpu {
     uint8_t gamma_data[256];
     bool gamma_loaded;
     gpu_texture *textures;
+    gpu_texture last_texture;
     gpu_vertex *vertices;
     gpu_draw *draws;
     size_t textures_count, textures_capacity, vertices_count, vertices_capacity, draws_count, draws_capacity;
@@ -222,14 +223,22 @@ void raster_gpu_destroy(raster_gpu *gpu)
     free(gpu);
 }
 
+static bool texture_matches(const gpu_texture *cached, const void *pixels, const raster_texture *tex, bool indexed)
+{
+    return cached->pixels == pixels && cached->indexed == indexed && cached->width == tex->w && cached->height == tex->h;
+}
+
 static SDL_GPUTexture *cached_texture(raster_gpu *gpu, const raster_texture *tex, bool indexed)
 {
     const void *pixels = indexed ? (const void *)tex->idx : tex->texels;
     if (!pixels || tex->w <= 0 || tex->h <= 0) return NULL;
+    if (texture_matches(&gpu->last_texture, pixels, tex, indexed)) return gpu->last_texture.texture;
     for (size_t i = 0; i < gpu->textures_count; i++) {
         gpu_texture *cached = &gpu->textures[i];
-        if (cached->pixels == pixels && cached->indexed == indexed && cached->width == tex->w && cached->height == tex->h)
+        if (texture_matches(cached, pixels, tex, indexed)) {
+            gpu->last_texture = *cached;
             return cached->texture;
+        }
     }
     gpu_texture *textures = reserve(gpu->textures, &gpu->textures_capacity, gpu->textures_count + 1, sizeof *textures);
     if (!textures) return NULL;
@@ -241,7 +250,8 @@ static SDL_GPUTexture *cached_texture(raster_gpu *gpu, const raster_texture *tex
         SDL_ReleaseGPUTexture(gpu->device, texture);
         return NULL;
     }
-    gpu->textures[gpu->textures_count++] = (gpu_texture){pixels, tex->w, tex->h, indexed, texture};
+    gpu->last_texture = (gpu_texture){pixels, tex->w, tex->h, indexed, texture};
+    gpu->textures[gpu->textures_count++] = gpu->last_texture;
     return texture;
 }
 
@@ -365,7 +375,9 @@ static bool prepare_vertices(raster_gpu *gpu, Uint32 bytes)
 {
     if (!bytes) return true;
     if (bytes > gpu->buffer_size) {
-        Uint32 size = SDL_max(bytes, 65536u);
+        /* The CPU vertex array grows geometrically. Reuse its headroom on the GPU to avoid
+         * creating new buffers on every frame that adds a little more visible geometry. */
+        Uint32 size = SDL_max((Uint32)(gpu->vertices_capacity * sizeof *gpu->vertices), 65536u);
         SDL_GPUBufferCreateInfo bi = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = size};
         SDL_GPUTransferBufferCreateInfo ti = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = size};
         SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(gpu->device, &bi);
@@ -503,10 +515,10 @@ SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int 
     return SDL_SubmitGPUCommandBuffer(cmd) ? view->tone : NULL;
 }
 
-SDL_Surface *raster_gpu_read(SDL_Renderer *renderer, const raster_gpu_view *view)
+SDL_Surface *raster_gpu_read(SDL_Renderer *renderer, SDL_Texture *texture)
 {
     SDL_Texture *previous = SDL_GetRenderTarget(renderer);
-    if (!SDL_SetRenderTarget(renderer, view->texture)) return NULL;
+    if (!SDL_SetRenderTarget(renderer, texture)) return NULL;
     SDL_Surface *result = SDL_RenderReadPixels(renderer, NULL);
     SDL_SetRenderTarget(renderer, previous);
     return result;

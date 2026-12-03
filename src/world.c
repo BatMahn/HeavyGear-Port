@@ -78,6 +78,7 @@ typedef struct {
     uint8_t map_colour;  /* 0x10089416: palette index of the object's satellite outlines */
     uint8_t vision_colour;   /* 0x10026788: palette index of its low-light outline */
     uint8_t damage_light;    /* the damage nibble of a detached mesh (0x10026610) */
+    int   vehicle;
     int   has_m;       /* a full turn (debris): m, rows of model -> world, instead of the yaw */
     float m[9];
     int   close;       /* drawn with the near plane at 8 (the player's own arm in the cockpit, 0x10090d53) */
@@ -311,36 +312,96 @@ static int load_anim(world *w, const mlt_entry *me)
     return w->nanims++;
 }
 
-/* height of the ground at (x, z): the highest ground polygon over the point */
-float world_ground_height_n(const world *w, float x, float z, int *found, float n[3])
+static void rotate_ground_vector(const instance *in, float x, float y, float z, float out[3])
+{
+    if (in->has_m) {
+        for (int k = 0; k < 3; k++)
+            out[k] = in->m[3 * k] * x + in->m[3 * k + 1] * y + in->m[3 * k + 2] * z;
+    } else {
+        out[0] = in->rc * x + in->rs * z;
+        out[1] = y;
+        out[2] = in->rc * z - in->rs * x;
+    }
+}
+
+static void ground_vertex(const instance *in, const wtb_vertex *v, float out[3])
+{
+    rotate_ground_vector(in, v->x, v->y, v->z, out);
+    out[0] += in->x;
+    out[1] += in->y;
+    out[2] += in->z;
+}
+
+static void ground_bounds(const instance *in, const mesh *ms, float lo[3], float hi[3])
+{
+    const float offset[3] = {in->x, in->y, in->z};
+    if (!in->has_m && in->rs == 0 && in->rc == 1) {
+        for (int k = 0; k < 3; k++) { lo[k] = ms->min[k] + offset[k]; hi[k] = ms->max[k] + offset[k]; }
+    } else {
+        float centre[3];
+        rotate_ground_vector(in, ms->centre[0], ms->centre[1], ms->centre[2], centre);
+        for (int k = 0; k < 3; k++) {
+            lo[k] = centre[k] + offset[k] - ms->radius;
+            hi[k] = centre[k] + offset[k] + ms->radius;
+        }
+    }
+}
+
+/* The highest terrain triangle under the point, in the same coordinates used to draw it. */
+static float ground_at(const world *w, float x, float z, int *found, float normal[3], int geometric_normal)
 {
     float best = -1e30f;
-    if (n) { n[0] = 0; n[1] = 1; n[2] = 0; }
+    if (normal) { normal[0] = 0; normal[1] = 1; normal[2] = 0; }
     for (int i = 0; i < w->nground; i++) {
         const instance *in = &w->inst[i];
         const mesh *ms = &w->meshes[in->mesh];
-        if (x < ms->min[0] || x > ms->max[0] || z < ms->min[2] || z > ms->max[2]) continue;
+        float qx = x, qz = z, height_offset = 0;
+        if (in->has_m) {
+            float lo[3], hi[3];
+            ground_bounds(in, ms, lo, hi);
+            if (x < lo[0] || x > hi[0] || z < lo[2] || z > hi[2]) continue;
+        } else {
+            /* A yaw or translation preserves vertical rays. Query the vertices in mesh coordinates. */
+            qx = x - in->x;
+            qz = z - in->z;
+            if (in->rs != 0 || in->rc != 1) {
+                float dx = qx;
+                qx = in->rc * dx - in->rs * qz;
+                qz = in->rs * dx + in->rc * qz;
+            }
+            height_offset = in->y;
+            if (qx < ms->min[0] || qx > ms->max[0] || qz < ms->min[2] || qz > ms->max[2]) continue;
+        }
         for (int j = 0; j < ms->npolys; j++) {
             const mesh_poly *q = &ms->p[j];
+            const wtb_vertex *v = &ms->v[q->idx[0]];
+            float a[3] = {v->x, v->y, v->z};
+            if (in->has_m) ground_vertex(in, v, a);
             for (int k = 1; k + 1 < q->n; k++) {
-                const wtb_vertex *a = &ms->v[q->idx[0]], *b = &ms->v[q->idx[k]], *c = &ms->v[q->idx[k + 1]];
-                float d = (b->x - a->x) * (c->z - a->z) - (c->x - a->x) * (b->z - a->z);
-                if (fabsf(d) < 1e-6f) continue;
-                float s = ((x - a->x) * (c->z - a->z) - (c->x - a->x) * (z - a->z)) / d;
-                float t = ((b->x - a->x) * (z - a->z) - (x - a->x) * (b->z - a->z)) / d;
-                if (s < 0 || t < 0 || s + t > 1) continue;
-                float h = a->y + s * (b->y - a->y) + t * (c->y - a->y);
-                if (h > best) {
-                    best = h;
-                    if (n) {   /* the polygon's normal, facing up (0x10022591 keeps the struck polygon's) */
-                        float ux = b->x - a->x, uy = b->y - a->y, uz = b->z - a->z;
-                        float vx = c->x - a->x, vy = c->y - a->y, vz = c->z - a->z;
-                        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-                        float l = sqrtf(nx * nx + ny * ny + nz * nz);
-                        if (ny < 0) l = -l;
-                        if (l != 0) { n[0] = nx / l; n[1] = ny / l; n[2] = nz / l; }
-                    }
+                const wtb_vertex *v1 = &ms->v[q->idx[k]], *v2 = &ms->v[q->idx[k + 1]];
+                float b[3] = {v1->x, v1->y, v1->z}, c[3] = {v2->x, v2->y, v2->z};
+                if (in->has_m) {
+                    ground_vertex(in, v1, b);
+                    ground_vertex(in, v2, c);
                 }
+                float bx = b[0] - a[0], bz = b[2] - a[2], cx = c[0] - a[0], cz = c[2] - a[2];
+                float d = bx * cz - cx * bz;
+                if (fabsf(d) < 1e-6f) continue;
+                float u = ((qx - a[0]) * cz - cx * (qz - a[2])) / d;
+                float vfrac = (bx * (qz - a[2]) - (qx - a[0]) * bz) / d;
+                if (u < 0 || vfrac < 0 || u + vfrac > 1) continue;
+                float by = b[1] - a[1], cy = c[1] - a[1], h = a[1] + u * by + vfrac * cy + height_offset;
+                if (!(h > best)) continue;
+                best = h;
+                if (!normal) continue;
+                if (geometric_normal) {
+                    float nx = by * cz - bz * cy, ny = -d, nz = bx * cy - by * cx;
+                    float length = sqrtf(nx * nx + ny * ny + nz * nz);
+                    if (ny < 0) length = -length;
+                    if (in->has_m) {
+                        normal[0] = nx / length; normal[1] = ny / length; normal[2] = nz / length;
+                    } else rotate_ground_vector(in, nx / length, ny / length, nz / length, normal);
+                } else rotate_ground_vector(in, q->nx, q->ny, q->nz, normal);
             }
         }
     }
@@ -348,36 +409,14 @@ float world_ground_height_n(const world *w, float x, float z, int *found, float 
     return best > -1e29f ? best : 0.0f;
 }
 
-/* the ground's height at (x, z) and the normal of the polygon it lies on (0x10022591 keeps it in 0x10130818..20) */
-static float ground_at(const world *w, float x, float z, int *found, float nrm[3])
+float world_ground_height_n(const world *w, float x, float z, int *found, float n[3])
 {
-    float best = -1e30f;
-    if (nrm) { nrm[0] = 0; nrm[1] = 1; nrm[2] = 0; }
-    for (int i = 0; i < w->nground; i++) {
-        const instance *in = &w->inst[i];
-        const mesh *ms = &w->meshes[in->mesh];
-        if (x < ms->min[0] || x > ms->max[0] || z < ms->min[2] || z > ms->max[2]) continue;
-        for (int j = 0; j < ms->npolys; j++) {
-            const mesh_poly *q = &ms->p[j];
-            for (int k = 1; k + 1 < q->n; k++) {
-                const wtb_vertex *a = &ms->v[q->idx[0]], *b = &ms->v[q->idx[k]], *c = &ms->v[q->idx[k + 1]];
-                float d = (b->x - a->x) * (c->z - a->z) - (c->x - a->x) * (b->z - a->z);
-                if (fabsf(d) < 1e-6f) continue;
-                float s = ((x - a->x) * (c->z - a->z) - (c->x - a->x) * (z - a->z)) / d;
-                float t = ((b->x - a->x) * (z - a->z) - (x - a->x) * (b->z - a->z)) / d;
-                if (s < 0 || t < 0 || s + t > 1) continue;
-                float h = a->y + s * (b->y - a->y) + t * (c->y - a->y);
-                if (h > best) { best = h; if (nrm) { nrm[0] = q->nx; nrm[1] = q->ny; nrm[2] = q->nz; } }
-            }
-        }
-    }
-    if (found) *found = best > -1e29f;
-    return best > -1e29f ? best : 0.0f;
+    return ground_at(w, x, z, found, n, 1);
 }
 
 float world_ground_height(const world *w, float x, float z, int *found)
 {
-    return ground_at(w, x, z, found, NULL);
+    return ground_at(w, x, z, found, NULL, 0);
 }
 
 /* 0x1006f4ee: the angle (degrees) of (b, a) from b's axis toward a's: atan2(a, b) */
@@ -475,7 +514,7 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
                  * (0x10022591) */
                 int f;
                 float n[3];
-                float h = ground_at(w, o->x, o->z, &f, n);
+                float h = ground_at(w, o->x, o->z, &f, n, 0);
                 if (f) o->y = h;
                 /* a boulder (its name holds "BOLD", strstr after 0x100a2bc9 upper-cases it) is turned to the
                  * ground's slope: 0x10051fb0 order 2 with x = 90 - atan2(ny, nz), y its own yaw (OBJ rot y),
@@ -525,10 +564,11 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
             }
             if (o->ground) {
                 w->nground++;
-                mesh *ms = &w->meshes[mi];
+                float lo[3], hi[3];
+                ground_bounds(in, &w->meshes[mi], lo, hi);
                 for (int k = 0; k < 3; k++) {
-                    if (ms->min[k] < w->gmin[k]) w->gmin[k] = ms->min[k];
-                    if (ms->max[k] > w->gmax[k]) w->gmax[k] = ms->max[k];
+                    if (lo[k] < w->gmin[k]) w->gmin[k] = lo[k];
+                    if (hi[k] > w->gmax[k]) w->gmax[k] = hi[k];
                 }
             }
         }
@@ -774,6 +814,8 @@ static int d3d_intensity(const world *w, const instance *in, const wtb_vertex *v
     const skygnd *s = &w->sky;
     const mission *m = &w->m;
     int L = s->found ? s->hardwareambient : m->has_lite ? m->lite_ambient : 0;
+    /* Bring the mission's palette-lighting ambient into the doubled 3D scale as a vehicle fill light. */
+    if (in->vehicle && m->has_lite && m->lite_ambient / 2 > L) L = m->lite_ambient / 2;
     if (m->has_lite && !(m->lite_dir[0] == 999999 && m->lite_dir[1] == 999999 && m->lite_dir[2] == 999999)) {
         float lx = (float)m->lite_dir[0], ly = (float)m->lite_dir[1], lz = (float)m->lite_dir[2];
         float len = sqrtf(lx * lx + ly * ly + lz * lz);
@@ -1218,6 +1260,11 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float f = world_focal(cam, t->h);
+    float roll = cam->roll * PI_F / 180, cr = cosf(roll), sr = sinf(roll);
+    float side_x = (t->w * 0.5f + t->sample_scale) / f;
+    float side_y = (t->h * 0.5f + t->sample_scale) / f;
+    float side_x_length = sqrtf(1.0f + side_x * side_x);
+    float side_y_length = sqrtf(1.0f + side_y * side_y);
     /* the far distance: the VIEW chunk's distance * 2.5 (0x100c1152 -> eyepoint +0x40, e.g. 125000 in mission 1) */
     float far2 = map ? map_range - fminf((float)w->m.map_bottom, 0.0f) : world_far(w);
     t->pal = w->software ? (const uint8_t (*)[3])w->pal : NULL;
@@ -1275,14 +1322,6 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
             continue;
         }
         if (!ms->nverts) continue;
-        if (ms->nverts > w->draw_capacity) {
-            vview *grown = realloc(w->draw_vertices, (size_t)ms->nverts * (sizeof *grown + 3 * sizeof(float)));
-            if (!grown) continue;
-            w->draw_vertices = grown;
-            w->draw_capacity = ms->nverts;
-        }
-        vview *vv = w->draw_vertices;
-        float (*wpos)[3] = (float (*)[3])(vv + w->draw_capacity);
         /* effects: the models are flat quads (x, y) facing +z. Every frame the sim turns each visible effect (and
          * the other objects of render types 0x10 / 0x60) about y towards the eye (0x10037fcc: yaw =
          * atan2(eye x - x, eye z - z), 0x1006f4ee; pitch 0), so the quad's face points at the camera's position. (In
@@ -1292,6 +1331,29 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
             float ex = cam->x - in->x, ez = cam->z - in->z, r = sqrtf(ex * ex + ez * ez);
             if (r > 0.0f) { irs = ex / r; irc = ez / r; } else { irs = 0.0f; irc = 1.0f; }
         }
+        /* Reject the entire rotated sphere against the view planes before transforming or lighting its vertices. */
+        const float *centre = ms->centre;
+        float bound[3] = {centre[0] * irc + centre[2] * irs, centre[1], centre[2] * irc - centre[0] * irs};
+        if (in->has_m)
+            for (int k = 0; k < 3; k++)
+                bound[k] = in->m[k * 3] * centre[0] + in->m[k * 3 + 1] * centre[1] + in->m[k * 3 + 2] * centre[2];
+        float bx = bound[0] + dx, by = bound[1] + in->y - cam->y, bz = bound[2] + dz;
+        float forward = bx * sy + bz * cy;
+        float x = bx * cy - bz * sy, y = by * cp - forward * sp, z = by * sp + forward * cp;
+        /* Allow for rounding when model vertices and the bound take slightly different transform paths. */
+        float radius = ms->radius * 1.001f + 1.0f;
+        if (z + radius < g_near ||
+            fabsf(cr * x + sr * y) - side_x * z > side_x_length * radius ||
+            fabsf(cr * y - sr * x) - side_y * z > side_y_length * radius) continue;
+
+        if (ms->nverts > w->draw_capacity) {
+            vview *grown = realloc(w->draw_vertices, (size_t)ms->nverts * (sizeof *grown + 3 * sizeof(float)));
+            if (!grown) continue;
+            w->draw_vertices = grown;
+            w->draw_capacity = ms->nverts;
+        }
+        vview *vv = w->draw_vertices;
+        float (*wpos)[3] = (float (*)[3])(vv + w->draw_capacity);
         for (int j = 0; j < ms->nverts; j++) {
             const wtb_vertex *v = &ms->v[j];
             /* model -> world: yaw about y (or the full turn), then translate */
@@ -1402,7 +1464,11 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                     int row = scalar ? damage_light(w, in, light_row(vertex->intensity, 255)) : 0;
                     if (grey) {
                         int intensity = row << 3 | 7;
-                        pin[k].lr = pin[k].lg = pin[k].lb = (float)(255 * intensity >> 8) / 255.0f;
+                        float light = (float)(255 * intensity >> 8) / 255.0f;
+                        /* Apply vehicle lighting in a linear range. Gamma-encoded TEX colours
+                         * can take the square root of the light as an approximation to sRGB. */
+                        if (in->vehicle) light = sqrtf(light);
+                        pin[k].lr = pin[k].lg = pin[k].lb = light;
                     }
                     pin[k].lum = sw_look ? software_luma(row) : 0.0f;
                 }
@@ -1499,73 +1565,206 @@ static void shadow_polygon(raster_target *t, const camera *cam, float focal, con
     for (int k = 1; k + 1 < n; k++) raster_shadow_triangle(t, &screen[0], &screen[k], &screen[k + 1], plane, opaque);
 }
 
+typedef struct { float x, z; } shadow_point;
+typedef struct {
+    raster_target *target;
+    const camera *cam;
+    float cy, sy, cp, sp, focal;
+} shadow_view;
+typedef struct {
+    float origin_y, slope_x, slope_z;
+    const shadow_point *edges;   /* a counterclockwise terrain triangle in camera-relative XZ */
+    raster_depth_plane plane;
+} shadow_surface;
+
+static void shadow_depth(const shadow_view *v, shadow_surface *s)
+{
+    /* Convert the receiver equation y - slope_x * x - slope_z * z = origin_y
+     * from camera-relative world coordinates to the rolled view. */
+    float nx = s->slope_z * v->sy - s->slope_x * v->cy;
+    float slope = s->slope_x * v->sy + s->slope_z * v->cy;
+    float ny = v->cp + slope * v->sp, nz = v->sp - slope * v->cp;
+    world_view_roll(v->cam, &nx, &ny);
+    float scale = 1.0f / (v->focal * s->origin_y);
+    s->plane.dx = nx * scale;
+    s->plane.dy = -ny * scale;
+    s->plane.origin = nz / s->origin_y - s->plane.dx * (v->target->w * 0.5f) -
+                      s->plane.dy * (v->target->h * 0.5f);
+}
+
+static float shadow_edge(shadow_point a, shadow_point b, shadow_point p)
+{
+    return (b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x);
+}
+
+static void shadow_project(const shadow_view *v, const shadow_surface *s, const shadow_point *xz, int n)
+{
+    vview points[WTB_MAX_POLY];
+    for (int i = 0; i < n; i++) {
+        float y = s->origin_y + s->slope_x * xz[i].x + s->slope_z * xz[i].z;
+        float ahead = xz[i].x * v->sy + xz[i].z * v->cy;
+        points[i] = (vview){.x = xz[i].x * v->cy - xz[i].z * v->sy,
+                            .y = y * v->cp - ahead * v->sp, .z = y * v->sp + ahead * v->cp};
+    }
+    shadow_polygon(v->target, v->cam, v->focal, points, n, &s->plane, !s->edges);
+}
+
+static void shadow_stamp(const shadow_view *v, const shadow_surface *s, const shadow_point *xz, int n)
+{
+    if (!s->edges) { shadow_project(v, s, xz, n); return; }
+    /* The source may be concave. Clip each triangle from its render fan to the three receiver edges. */
+    for (int k = 1; k + 1 < n; k++) {
+        shadow_point work[2][6] = {{xz[0], xz[k], xz[k + 1]}};
+        int count = 3, src = 0;
+        for (int e = 0; e < 3 && count >= 3; e++) {
+            shadow_point a = s->edges[e], b = s->edges[(e + 1) % 3];
+            shadow_point *in = work[src], *out = work[1 - src];
+            int used = 0;
+            shadow_point prev = in[count - 1];
+            float dp = shadow_edge(a, b, prev);
+            for (int i = 0; i < count; i++) {
+                shadow_point p = in[i];
+                float d = shadow_edge(a, b, p);
+                if ((dp < 0 && d > 0) || (dp > 0 && d < 0)) {
+                    float fraction = dp / (dp - d);
+                    out[used++] = (shadow_point){prev.x + (p.x - prev.x) * fraction, prev.z + (p.z - prev.z) * fraction};
+                }
+                if (d >= 0) out[used++] = p;
+                dp = d;
+                prev = p;
+            }
+            count = used;
+            src = 1 - src;
+        }
+        if (count >= 3) shadow_project(v, s, work[src], count);
+    }
+}
+
+static int shadow_part(const world *w, int id)
+{
+    return id >= 0 && id < w->ninst && !w->inst[id].hidden && w->inst[id].mesh >= 0;
+}
+
+static void vehicle_silhouette(const world *w, const shadow_view *v, const shadow_surface *s,
+                               float x, float z, float square, const int *parts, int count)
+{
+    if (square > 0) {
+        shadow_point corners[] = {{x - square, z - square}, {x + square, z - square},
+                                  {x + square, z + square}, {x - square, z + square}};
+        shadow_stamp(v, s, corners, 4);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        if (!shadow_part(w, parts[i])) continue;
+        const instance *in = &w->inst[parts[i]];
+        const mesh *ms = &w->meshes[in->mesh];
+        float dx = in->x - v->cam->x, dz = in->z - v->cam->z;
+        for (int j = 0; j < ms->npolys; j++) {
+            const mesh_poly *p = &ms->p[j];
+            if (p->seq) continue;
+            shadow_point xz[WTB_MAX_POLY];
+            for (int k = 0; k < p->n; k++) {
+                const wtb_vertex *vertex = &ms->v[p->idx[k]];
+                xz[k] = in->has_m ?
+                    (shadow_point){dx + (in->m[0] * vertex->x + in->m[1] * vertex->y + in->m[2] * vertex->z),
+                                   dz + (in->m[6] * vertex->x + in->m[7] * vertex->y + in->m[8] * vertex->z)} :
+                    (shadow_point){dx + (in->rc * vertex->x + in->rs * vertex->z),
+                                   dz + (in->rc * vertex->z - in->rs * vertex->x)};
+            }
+            shadow_stamp(v, s, xz, p->n);
+        }
+    }
+}
+
+static void terrain_shadow(const world *w, const shadow_view *v, float x, float z, float square, const int *parts, int count)
+{
+    float left = x - square, right = x + square, near = z - square, far = z + square;
+    if (square == 0) {
+        for (int k = 0; k < count; k++) {
+            if (!shadow_part(w, parts[k])) continue;
+            const instance *in = &w->inst[parts[k]];
+            const mesh *ms = &w->meshes[in->mesh];
+            float dx = in->x - v->cam->x, dz = in->z - v->cam->z, extent = sqrtf(ms->ray_extent2);
+            left = fminf(left, dx - extent); right = fmaxf(right, dx + extent);
+            near = fminf(near, dz - extent); far = fmaxf(far, dz + extent);
+        }
+    }
+    for (int i = 0; i < w->nground; i++) {
+        const instance *in = &w->inst[i];
+        if (in->hidden) continue;
+        const mesh *ms = &w->meshes[in->mesh];
+        float dx = v->cam->x, dy = v->cam->y, dz = v->cam->z;
+        float lo[3], hi[3];
+        ground_bounds(in, ms, lo, hi);
+        if (hi[0] - dx < left || lo[0] - dx > right || hi[2] - dz < near || lo[2] - dz > far) continue;
+        for (int j = 0; j < ms->npolys; j++) {
+            const mesh_poly *p = &ms->p[j];
+            float a[3];
+            ground_vertex(in, &ms->v[p->idx[0]], a);
+            for (int k = 1; k + 1 < p->n; k++) {
+                float b[3], c[3];
+                ground_vertex(in, &ms->v[p->idx[k]], b);
+                ground_vertex(in, &ms->v[p->idx[k + 1]], c);
+                shadow_point edges[] = {{a[0] - dx, a[2] - dz}, {b[0] - dx, b[2] - dz}, {c[0] - dx, c[2] - dz}};
+                if ((edges[0].x < left && edges[1].x < left && edges[2].x < left) ||
+                    (edges[0].x > right && edges[1].x > right && edges[2].x > right) ||
+                    (edges[0].z < near && edges[1].z < near && edges[2].z < near) ||
+                    (edges[0].z > far && edges[1].z > far && edges[2].z > far)) continue;
+                float area = shadow_edge(edges[0], edges[1], edges[2]);
+                if (fabsf(area) < 1e-6f) continue;
+                float bx = b[0] - a[0], bz = b[2] - a[2], by = b[1] - a[1];
+                float cx = c[0] - a[0], cz = c[2] - a[2], cy = c[1] - a[1];
+                shadow_surface s = {.slope_x = (by * cz - cy * bz) / area,
+                                    .slope_z = (cy * bx - by * cx) / area, .edges = edges};
+                /* A small lift keeps the shadow above the actual receiving surface without covering the vehicle. */
+                s.origin_y = a[1] - dy + 1.0f - s.slope_x * edges[0].x - s.slope_z * edges[0].z;
+                if (s.origin_y >= -1e-6f) continue;
+                if (area < 0) { shadow_point tmp = edges[1]; edges[1] = edges[2]; edges[2] = tmp; }
+                shadow_depth(v, &s);
+                vehicle_silhouette(w, v, &s, x, z, square, parts, count);
+            }
+        }
+    }
+}
+
 void world_draw_vehicle_shadow(const world *w, raster_target *t, const camera *cam,
                                float x, float z, int vclass, const int *parts, int count)
 {
     float dx = x - cam->x, dz = z - cam->z, far = world_far(w);
-    if (dx * dx + dz * dz > far * far) return;
-    float cy = cosf(cam->yaw * PI_F / 180.0f), sy = sinf(cam->yaw * PI_F / 180.0f);
-    float cp = cosf(cam->pitch * PI_F / 180.0f), sp = sinf(cam->pitch * PI_F / 180.0f);
-    float forward = dx * sy + dz * cy;
+    float distance2 = dx * dx + dz * dz;
+    if (distance2 > far * far) return;
+    shadow_view v = {.target = t, .cam = cam, .focal = world_focal(cam, t->h),
+                     .cy = cosf(cam->yaw * PI_F / 180.0f), .sy = sinf(cam->yaw * PI_F / 180.0f),
+                     .cp = cosf(cam->pitch * PI_F / 180.0f), .sp = sinf(cam->pitch * PI_F / 180.0f)};
+    float forward = dx * v.sy + dz * v.cy;
     if (forward < -5000.0f && fabsf(cam->pitch) < 45.0f) return;
-    int found;
-    const float floor = world_ground_height(w, x, z, &found);
-    if (!found || cam->y <= floor) return;
-    const float focal = world_focal(cam, t->h);
+    int visible = 0;
+    for (int k = 0; k < count; k++)
+        if (shadow_part(w, parts[k])) { visible = 1; break; }
+    if (!visible) return;
     g_near = w->near_z > 0.0f ? w->near_z : NEAR_640;
 
-    /* 0x10098800: distant gears and infantry use a square. Other vehicle shadows project the visible
-     * polygons vertically onto the cached ground height +10, with a further 5 for the model path. */
-    int square = vclass == 9 || (vclass == 1 && forward > 3500.0f);
-    float py = floor + (square ? 10.0f : 15.0f) - cam->y;
-    if (fabsf(py) < 1e-6f) return;
-    /* The inverse view transform of a pixel ray gives cp * view_y + sp * view_z = py. All faces on
-     * this plane share the same inverse depth, including faces clipped at the near plane. */
-    float roll = cam->roll * PI_F / 180.0f, scale = cp / (focal * py);
-    raster_depth_plane plane = {.dx = sinf(roll) * scale, .dy = -cosf(roll) * scale};
-    plane.origin = sp / py - plane.dx * (t->w * 0.5f) - plane.dy * (t->h * 0.5f);
-    if (square) {
-        int drawn = 0;
-        for (int k = 0; k < count; k++)
-            if (parts[k] >= 0 && parts[k] < w->ninst && !w->inst[parts[k]].hidden) { drawn = 1; break; }
-        if (!drawn) return;
-        float radius = world_object_radius(w, parts[0], NULL);
-        if (radius <= 0.0f) return;
-        vview points[4];
-        for (int k = 0; k < 4; k++) {
-            float px = dx + (k == 0 || k == 3 ? -radius : radius);
-            float pz = dz + (k < 2 ? -radius : radius);
-            float ahead = px * sy + pz * cy;
-            points[k] = (vview){.x = px * cy - pz * sy, .y = py * cp - ahead * sp, .z = py * sp + ahead * cp};
-        }
-        shadow_polygon(t, cam, focal, points, 4, &plane, w->software);
+    /* 0x10098800 uses a square for infantry and distant gears. In 3D, select by range so looking
+     * sideways can never change a nearby shadow's detail. */
+    int distant = w->software ? forward > 3500.0f : distance2 > 3500.0f * 3500.0f;
+    float square = 0;
+    if (vclass == 9 || (vclass == 1 && distant)) {
+        square = world_object_radius(w, parts[0], NULL);
+        if (square <= 0) return;
+    }
+    if (!w->software) {
+        terrain_shadow(w, &v, dx, dz, square, parts, count);
         return;
     }
-    for (int i = 0; i < count; i++) {
-        if (parts[i] < 0 || parts[i] >= w->ninst) continue;
-        const instance *in = &w->inst[parts[i]];
-        if (in->hidden || in->mesh < 0) continue;
-        const mesh *ms = &w->meshes[in->mesh];
-        for (int j = 0; j < ms->npolys; j++) {
-            const mesh_poly *p = &ms->p[j];
-            if (p->seq) continue;
-            vview points[WTB_MAX_POLY];
-            for (int k = 0; k < p->n; k++) {
-                const wtb_vertex *v = &ms->v[p->idx[k]];
-                float px = in->x - cam->x, pz = in->z - cam->z;
-                if (in->has_m) {
-                    px += in->m[0] * v->x + in->m[1] * v->y + in->m[2] * v->z;
-                    pz += in->m[6] * v->x + in->m[7] * v->y + in->m[8] * v->z;
-                } else {
-                    px += in->rc * v->x + in->rs * v->z;
-                    pz += in->rc * v->z - in->rs * v->x;
-                }
-                float ahead = px * sy + pz * cy;
-                points[k] = (vview){.x = px * cy - pz * sy, .y = py * cp - ahead * sp, .z = py * sp + ahead * cp};
-            }
-            shadow_polygon(t, cam, focal, points, p->n, &plane, w->software);
-        }
-    }
+
+    /* Keep the Software look's flat black shadow on its original horizontal plane. */
+    int found;
+    float floor = world_ground_height(w, x, z, &found);
+    if (!found || cam->y <= floor) return;
+    shadow_surface s = {.origin_y = floor + (square > 0 ? 10.0f : 15.0f) - cam->y};
+    if (fabsf(s.origin_y) < 1e-6f) return;
+    shadow_depth(&v, &s);
+    vehicle_silhouette(w, &v, &s, dx, dz, square, parts, count);
 }
 
 void world_draw_low_light(world *w, raster_target *t, const camera *cam)
@@ -1622,6 +1821,7 @@ void world_map_side(world *w, int id, int side, int structure)
     if (id >= 0 && id < w->ninst) {
         w->inst[id].map_colour = colour[structure != 0][side >= 0 && side < 3 ? side : 2];
         w->inst[id].vision_colour = 23;  /* 0x1002683c: a vehicle's unmarked parts and structures are blue. */
+        w->inst[id].vehicle = !structure;
     }
 }
 

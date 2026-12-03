@@ -91,6 +91,7 @@ typedef struct {
     const float *player_aim;
     const combat_shots *shots;
     int missile_warning_until;
+    int particle_clock;
 } battle;
 
 static int snd_cockpit = 1, snd_player = -1;
@@ -502,9 +503,8 @@ static void snd_fire(void *ctx, int owner, int type, const float at[3])
     else sfx_at(st->sound, at[0], at[1], at[2], snd_cockpit, st->flags & 2 ? 0x432 : 0x32);
 }
 
-/* the particle engine (src/particles.c) and its clock (the sim's ticks) */
+/* the particle engine (src/particles.c) */
 static particles *parts;
-static long part_clock;
 
 /* the shells' pools (0x100bb425 / 0x100bd1e7) and what a bouncing shell struck (its object's +2: a structure is a GT
  * object, 0x200; another object its OBJ's +0x34) */
@@ -519,8 +519,61 @@ static unsigned pool_obj_flags(void *ctx, int id)
 /* a bouncing shell's spray off the ground (0x1008514d, by its weapon type) */
 static void snd_spray(void *ctx, int owner, int type, const float at[3], const float v[3])
 {
-    (void)ctx; (void)owner;
-    if (parts) particles_spray(parts, (int)part_clock, at, v, type);
+    const battle *b = ctx;
+    (void)owner;
+    if (parts) particles_spray(parts, b->particle_clock, at, v, type);
+}
+
+typedef struct { unsigned serial; float at[3]; } particle_trail;
+
+/* Shell trails span the distance travelled between successive particle samples (0x10019f1d / 0x100191d7). */
+static void sample_particle_trails(const battle *b, particle_trail previous[COMBAT_MAX_SHOTS], int elapsed)
+{
+    for (int i = 0; i < b->us->n; i++) {
+        unit *u = &b->us->u[i];
+        if (u->cb.leg_smoke <= 0) continue;
+        u->cb.leg_smoke = SDL_max(0, u->cb.leg_smoke - elapsed);
+        if (!u->placed) continue;
+        float at[3];
+        bool down = (u->s.body & ANIM_DOWN) && units_sole(u, 'l', at);
+        const float rise[3] = {0, down ? 400.0f : 5.0f, 0};
+        at[0] = u->s.x;
+        if (!down) at[1] = u->s.y + 150;
+        at[2] = u->s.z;
+        particles_damage_smoke(parts, b->particle_clock, i, at, rise);
+    }
+    for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
+        const combat_shot *p = &b->shots->shot[i];
+        if (p->beam || !p->active) { previous[i].serial = 0; continue; }
+        float at[3] = {p->x, p->y, p->z};
+        if (previous[i].serial != p->serial) {
+            previous[i].serial = p->serial;
+            memcpy(previous[i].at, at, sizeof at);
+            continue;
+        }
+        float d[3] = {at[0] - previous[i].at[0], at[1] - previous[i].at[1], at[2] - previous[i].at[2]};
+        const float *o = previous[i].at;
+        int kind = gear_weapon_stat[p->type].kind, smoke40 = (gear_weapon_stat[p->type].sflags & 0x40) != 0;
+        int bouncing = p->motion == 3;
+        switch (kind) {
+        case 0x38: case 0x39: particles_tracer(parts, b->particle_clock, o, d); break;
+        case 0x3d: case 0x3e: case 0x42: case 0x43: case 0x44:
+            if (smoke40) particles_smoke(parts, b->particle_clock, o, d);
+            else particles_missile(parts, b->particle_clock, o, d);
+            break;
+        case 0x45:
+            if (bouncing && smoke40) particles_smoke(parts, b->particle_clock, o, d);
+            else particles_missile(parts, b->particle_clock, o, d);
+            break;
+        case 0x3f:
+            particles_missile(parts, b->particle_clock, o, d);
+            particles_smoke(parts, b->particle_clock, o, d);
+            break;
+        case 0x40: case 0x41: particles_smoke(parts, b->particle_clock, o, d); break;
+        case 0x46: case 0x47: case 0x48: if (!bouncing) particles_smoke(parts, b->particle_clock, o, d); break;
+        }
+        memcpy(previous[i].at, at, sizeof at);
+    }
 }
 
 /* a rail gun's point ending (0x10079f7d: effect 0x49 there) */
@@ -987,18 +1040,25 @@ failed:
     return -1;
 }
 
-static void sim_frame_shot(SDL_Renderer *ren, const sim_frame *frame, uint32_t *scene, bool hud_visible,
-                           const sim_mfd *inset, SDL_FRect mfd_rect, const char *path)
+static void sim_frame_shot(SDL_Renderer *ren, const sim_frame *frame, SDL_Texture *scene_texture, uint32_t *scene,
+                           bool hud_visible, SDL_Texture *inset_texture, const sim_mfd *inset,
+                           SDL_FRect mfd_rect, const char *path)
 {
     SDL_Surface *out = SDL_CreateSurface(frame->width, frame->height, SDL_PIXELFORMAT_ARGB8888);
-    SDL_Surface *view = frame->gpu ? raster_gpu_read(ren, &frame->gpu_view) :
+    SDL_Surface *view = frame->gpu ? raster_gpu_read(ren, scene_texture) :
                         SDL_CreateSurfaceFrom(frame->scene_w, frame->scene_h, SDL_PIXELFORMAT_ARGB8888,
                                               scene, frame->scene_w * 4);
     if (out && view) {
         SDL_SetSurfaceBlendMode(view, SDL_BLENDMODE_NONE);
-        SDL_BlitSurfaceScaled(view, NULL, out, NULL, SDL_SCALEMODE_LINEAR);
+        SDL_ScaleMode scale = SDL_SCALEMODE_LINEAR;
+        SDL_GetTextureScaleMode(scene_texture, &scale);
+        if (frame->gpu) {
+            Uint8 r, g, b;
+            if (SDL_GetTextureColorMod(scene_texture, &r, &g, &b)) SDL_SetSurfaceColorMod(view, r, g, b);
+        }
+        SDL_BlitSurfaceScaled(view, NULL, out, NULL, scale);
         if (mfd_rect.w > 0) {
-            SDL_Surface *camera = frame->gpu ? raster_gpu_read(ren, &inset->view) :
+            SDL_Surface *camera = frame->gpu ? raster_gpu_read(ren, inset_texture) :
                 SDL_CreateSurfaceFrom(inset->width, inset->height, SDL_PIXELFORMAT_ARGB8888,
                                       inset->resolved ? inset->resolved : inset->scene.color, inset->width * 4);
             if (camera) {
@@ -1277,7 +1337,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     unsigned char gamma[2][256];
     int gamma_level = -1;
     shots.ev.ctx = &bt;
-    shots.flight_by_frame = 1;
+    shots.beams_by_frame = 1;
     shots.ev.fire = snd_fire;
     shots.ev.impact = snd_impact;
     shots.ev.killed = on_killed;
@@ -1302,7 +1362,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
     }
     if (parts) particles_set_sound(parts, laser_sound, NULL);
-    part_clock = 0;
     memset(&stat, 0, sizeof stat);
     memset(&stat_result, 0, sizeof stat_result);
     stat_mates_lost = 0;
@@ -1458,12 +1517,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     long end_at = 0, self_destruct_at = 0;
     bool self_destructed = false;
     /* Shot serials restart with the combat state at each launch. */
-    unsigned trail_serial[COMBAT_MAX_SHOTS] = {0}, beam_serial[COMBAT_MAX_SHOTS] = {0};
-    float trail_at[COMBAT_MAX_SHOTS][3] = {{0}};
+    particle_trail trails[COMBAT_MAX_SHOTS] = {{0}};
+    unsigned beam_serial[COMBAT_MAX_SHOTS] = {0};
+    int particle_phase = 0, particle_sample = 0;
     unsigned shot_model_serial[COMBAT_MAX_SHOTS] = {0};
     float shot_m[COMBAT_MAX_SHOTS][9];
     controller_open(&controller);
-    bool controller_focus = true;
+    bool input_focused = true;
     bool can_capture_mouse = true, mouse_fire = false;
     unsigned feedback_until = 0;
     float last_stick_tilt = 0, last_stick_pan = 0;
@@ -1479,7 +1539,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             /* WM_ACTIVATEAPP in the original (0x1007144e) uses the same single-player pause timer. */
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MINIMIZED) {
                 background = !mpg;
-                controller_focus = false;
+                input_focused = false;
                 fire_pressed = false;
                 mouse_fire = false;
                 group_pressed = 0;
@@ -1487,13 +1547,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (keys.rumble) controller_rumble(&controller, 0, 0, 0);
             } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 background = false;
-                controller_focus = true;
+                input_focused = true;
             }
             if (e.type == SDL_EVENT_KEY_UP && e.key.scancode == resume_key) resume_key = SDL_SCANCODE_UNKNOWN;
             bool key_down = e.type == SDL_EVENT_KEY_DOWN;
             SDL_Keycode kc = key_down ? e.key.key : controller_event(&controller, &e, menu != 0);
             if (chat_to >= -1) {
-                if (!controller_focus) continue;
+                if (!input_focused) continue;
                 if (e.type == SDL_EVENT_TEXT_INPUT) {
                     const unsigned char *p = (const unsigned char *)e.text.text;
                     for (; *p && chat_length < MP_CHAT_INPUT; p++)
@@ -1514,14 +1574,14 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (keys.mouse_classic && e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)
                 mouse_fire = false;
             if (keys.mouse_classic && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                !menu && !paused && !background && controller_focus && !free_cam && started == 2 && !pcp->dead) {
+                !menu && !paused && !background && input_focused && !free_cam && started == 2 && !pcp->dead) {
                 if (e.button.button == SDL_BUTTON_LEFT) {
                     kc = SDLK_SPACE;
                     mouse_fire = true;
                 } else if (e.button.button == SDL_BUTTON_RIGHT) kc = SDLK_RETURN;
             }
             if (key_down || kc != SDLK_UNKNOWN) {
-                if (background || (!key_down && !controller_focus)) continue;
+                if (!input_focused) continue;
                 SDL_Keymod mod = key_down ? e.key.mod : 0;
                 SDL_Scancode scancode = key_down ? e.key.scancode : SDL_SCANCODE_UNKNOWN;
                 bool repeat = key_down && e.key.repeat;
@@ -1824,7 +1884,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (action == KEY_THROTTLE_UP) throttle = SDL_min(1.0f, throttle + 1.0f / 9.0f);
                 if (action == KEY_THROTTLE_DOWN) throttle = SDL_max(0.0f, throttle - 1.0f / 9.0f);
             }
-            if (!paused && !background && !menu && controller_focus && e.type == SDL_EVENT_MOUSE_MOTION &&
+            if (!paused && !background && !menu && input_focused && e.type == SDL_EVENT_MOUSE_MOTION &&
                 ((keys.mouse_classic && !free_cam) || (e.motion.state & SDL_BUTTON_LMASK))) {
                 if (free_cam) {
                     cam.yaw += e.motion.xrel * 0.25f;
@@ -1841,7 +1901,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
         if (!run) break;
         bool typing = chat_to >= -1;
-        bool capture = keys.mouse_classic && !paused && !background && controller_focus && !menu && !free_cam && !typing;
+        bool capture = keys.mouse_classic && !paused && !background && input_focused && !menu && !free_cam && !typing;
         if (can_capture_mouse && capture != relative_mouse) {
             if (SDL_SetWindowRelativeMouseMode(win, capture)) relative_mouse = capture;
             else {
@@ -1849,7 +1909,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 can_capture_mouse = false;
             }
         }
-        bool hide_cursor = !paused && !background && !menu && !typing && (SDL_GetWindowFlags(win) & SDL_WINDOW_MOUSE_FOCUS);
+        bool hide_cursor = !paused && input_focused && !menu && !typing && (SDL_GetWindowFlags(win) & SDL_WINDOW_MOUSE_FOCUS);
         if (hide_cursor != cursor_hidden) {
             if (hide_cursor ? SDL_HideCursor() : SDL_ShowCursor()) cursor_hidden = hide_cursor;
         }
@@ -1866,7 +1926,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             audio_paused = pause_audio;
         }
         const bool sim_paused = pause_audio || (!mpg && menu < 0);
-        if (sim_paused || menu || free_cam || started != 2 || self_destruct_at || typing) {
+        if (!input_focused || sim_paused || menu || free_cam || started != 2 || self_destruct_at || typing) {
             fire_pressed = false;
             mouse_fire = false;
             group_pressed = 0;
@@ -1881,7 +1941,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         float dt = elapsed_ms / 1000.0f;
         last = now;
         static const bool no_keys[SDL_SCANCODE_COUNT];
-        const bool *k = menu || sim_paused || typing ? no_keys : SDL_GetKeyboardState(NULL);
+        const bool *k = !input_focused || menu || sim_paused || typing ? no_keys : SDL_GetKeyboardState(NULL);
         bool resume_keys[SDL_SCANCODE_COUNT];
         if (!menu && !sim_paused && resume_key != SDL_SCANCODE_UNKNOWN) {
             memcpy(resume_keys, k, sizeof resume_keys);
@@ -1893,7 +1953,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             last_stick_tilt = last_stick_pan = 0;
         }
         hg_controller_input device = controller_read(&controller, &stick_layout,
-            !menu && !sim_paused && controller_focus && !free_cam && started == 2 && !typing);
+            !menu && !sim_paused && input_focused && !free_cam && started == 2 && !typing);
         if (!sim_paused && free_cam) {
             float sp = 3000.0f * dt, fx = SDL_sinf(cam.yaw * rad), fz = SDL_cosf(cam.yaw * rad);
             if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_UP]) { cam.x += fx * sp; cam.z += fz * sp; }
@@ -2066,6 +2126,20 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 units_goals(goals, has_mtbl ? &obj : NULL, &us, w);
                 units_frame(&us);
             }
+            if (frame_ticks && parts) {
+                part_view pv;
+                memset(&pv, 0, sizeof pv);
+                pv.cam = cam;
+                pv.w = video.hud_width; pv.h = SIM_HEIGHT;
+                pv.far = world_far(w);
+                pv.camdist = stand * 5.0f * 4.0f;   /* 0x101316dc = the gear's +0x53c x 5 (0x100eb74c) x 4 */
+                pv.outside = free_cam || vw.view == VIEW_TRACK;
+                pv.zoom = vw.zoom;
+                pv.software = sw;
+                pv.ctx = &bt;
+                pv.blocked = part_blocked;
+                particles_set_view(parts, &pv);
+            }
             for (; tick_ms >= SIM_TICK_MS; tick_ms -= SIM_TICK_MS) {
                 /* the gear moves once its engine runs (0x10060491 zeroes the speeds below state 2) */
                 unit *pu = &us.u[pi];
@@ -2138,6 +2212,16 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 combat_shots_tick(&shots, &cw);
                 effects_tick(&fx, 1);
                 sim_ticks++;
+                if (parts) {
+                    /* Local elapsed simulation ticks are monotonic even when a LAN guest resyncs its mission clock. */
+                    bt.particle_clock++;
+                    particle_phase += SIM_TICK_MS * PART_UPDATE_HZ;
+                    if (particle_phase >= 1000) {
+                        particle_phase -= 1000;
+                        sample_particle_trails(&bt, trails, bt.particle_clock - particle_sample);
+                        particle_sample = bt.particle_clock;
+                    }
+                }
                 if (!pcp->dead && self_destruct_at && sim_ticks > self_destruct_at) {
                     pcp->dead = 1;
                     self_destructed = true;
@@ -2194,90 +2278,31 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (subj >= 0) computer_say(&rd, player_faction, subj, -1);
                 }
             }
-            if (frame_ticks) combat_shots_frame(&shots, &cw, frame_ticks);
+            if (frame_ticks) combat_beams_frame(&shots, &cw, frame_ticks);
             if (frame_ticks && parts) {
-                /* the particle engine, once a frame: the shells' trails over the frame's motion (0x10019f1d /
-                 * 0x100191d7 after moving: kinds 0x38 / 0x39 the tracer glow; 0x3d, 0x3e, 0x42..0x44 (and 0x45 for
-                 * bouncing shells) the smoke trail when the weapon's +0x86 has 0x40, else the missile's; 0x3f both;
-                 * 0x40, 0x41 (and 0x46..0x48 for the others) the smoke; 0x45 the missile's), the beams' points
-                 * (0x100baf31 / 0x10018a9c), then the update (0x10079dfa) */
-                part_clock = sim_ticks;
-                part_view pv;
-                memset(&pv, 0, sizeof pv);
-                pv.cam = cam;
-                pv.w = video.hud_width; pv.h = SIM_HEIGHT;
-                pv.far = world_far(w);
-                pv.camdist = stand * 5.0f * 4.0f;   /* 0x101316dc = the gear's +0x53c x 5 (0x100eb74c) x 4 */
-                pv.outside = free_cam || vw.view == VIEW_TRACK;
-                pv.zoom = vw.zoom;
-                pv.software = sw;
-                pv.ctx = &bt;
-                pv.blocked = part_blocked;
-                particles_set_view(parts, &pv);
+                /* Footstep events and beam rays are supplied by the animation and combat frame. */
                 for (int i = 0; i < us.n; i++) {
                     unit *u = &us.u[i];
                     float at[3];
                     if (u->footstep && units_sole(u, 0, at)) {
                         const float velocity[3] = {u->s.vx, u->s.vy, u->s.vz};
-                        particles_footstep(parts, (int)sim_ticks, i, at, velocity);
-                    }
-                    if (u->cb.leg_smoke > 0) {
-                        u->cb.leg_smoke = u->cb.leg_smoke > frame_ticks ? u->cb.leg_smoke - frame_ticks : 0;
-                        if (!u->placed) continue;
-                        int down = (u->s.body & ANIM_DOWN) && units_sole(u, 'l', at);
-                        const float rise[3] = {0, down ? 400.0f : 5.0f, 0};
-                        at[0] = u->s.x;
-                        if (!down) at[1] = u->s.y + 150;
-                        at[2] = u->s.z;
-                        particles_damage_smoke(parts, (int)sim_ticks, i, at, rise);
+                        particles_footstep(parts, bt.particle_clock, i, at, velocity);
                     }
                 }
                 for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
                     const combat_shot *p = &shots.shot[i];
-                    if (p->beam) {
-                        if (!p->serial) continue;
-                        float pts[16][3];
-                        const float from[3] = {p->x, p->y, p->z};
-                        for (int k = 0; k < 16; k++)
-                            for (int c = 0; c < 3; c++) pts[k][c] = from[c] + (p->end[c] - from[c]) * (float)k / 15.0f;
-                        if (beam_serial[i] != p->serial) {
-                            beam_serial[i] = p->serial;
-                            particles_beam(parts, (int)sim_ticks, i, gear_weapon_stat[p->type].kind,
-                                           gear_weapon_stat[p->type].life, (const float (*)[3])pts);
-                        } else if (p->active) particles_beam_points(parts, i, (const float (*)[3])pts);
-                        continue;
-                    }
-                    if (!p->active) { trail_serial[i] = 0; continue; }
-                    float at[3] = {p->x, p->y, p->z};
-                    if (trail_serial[i] != p->serial) {
-                        trail_serial[i] = p->serial;
-                        memcpy(trail_at[i], at, sizeof at);
-                        continue;
-                    }
-                    float d[3] = {at[0] - trail_at[i][0], at[1] - trail_at[i][1], at[2] - trail_at[i][2]};
-                    const float *o = trail_at[i];
-                    int kind = gear_weapon_stat[p->type].kind, smoke40 = (gear_weapon_stat[p->type].sflags & 0x40) != 0;
-                    int bouncing = p->motion == 3;
-                    switch (kind) {
-                    case 0x38: case 0x39: particles_tracer(parts, (int)sim_ticks, o, d); break;
-                    case 0x3d: case 0x3e: case 0x42: case 0x43: case 0x44:
-                        if (smoke40) particles_smoke(parts, (int)sim_ticks, o, d);
-                        else particles_missile(parts, (int)sim_ticks, o, d);
-                        break;
-                    case 0x45:
-                        if (bouncing && smoke40) particles_smoke(parts, (int)sim_ticks, o, d);
-                        else particles_missile(parts, (int)sim_ticks, o, d);
-                        break;
-                    case 0x3f:
-                        particles_missile(parts, (int)sim_ticks, o, d);
-                        particles_smoke(parts, (int)sim_ticks, o, d);
-                        break;
-                    case 0x40: case 0x41: particles_smoke(parts, (int)sim_ticks, o, d); break;
-                    case 0x46: case 0x47: case 0x48: if (!bouncing) particles_smoke(parts, (int)sim_ticks, o, d); break;
-                    }
-                    memcpy(trail_at[i], at, sizeof at);
+                    if (!p->beam || !p->serial) continue;
+                    float pts[16][3];
+                    const float from[3] = {p->x, p->y, p->z};
+                    for (int k = 0; k < 16; k++)
+                        for (int c = 0; c < 3; c++) pts[k][c] = from[c] + (p->end[c] - from[c]) * (float)k / 15.0f;
+                    if (beam_serial[i] != p->serial) {
+                        beam_serial[i] = p->serial;
+                        particles_beam(parts, bt.particle_clock, i, gear_weapon_stat[p->type].kind,
+                                       gear_weapon_stat[p->type].life, (const float (*)[3])pts);
+                    } else if (p->active) particles_beam_points(parts, i, (const float (*)[3])pts);
                 }
-                particles_frame(parts, (int)sim_ticks, part_effect, NULL);
+                particles_frame(parts, bt.particle_clock, part_effect, NULL);
             }
             /* the mission's end (0x1003ad72): once the player's group is decided (0x10131968) or its gear is gone,
              * "Exiting Mission Area..." shows and the sim ends 0x16a ticks later (a port choice beyond that: the
@@ -2727,12 +2752,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         const char *shot = getenv("HG_SHOT");
         const char *separator = shot ? strrchr(shot, ':') : NULL;
         bool taking_shot = separator && frame == atoi(separator + 1);
-        if (taking_shot) {
-            char path[512];
-            snprintf(path, sizeof path, "%.*s", (int)(separator - shot), shot);
-            sim_frame_shot(ren, &video, pixels, hud_visible, &inset, mfd_rect, path);
-        }
-        if (keys.rumble && controller_focus) {
+        if (keys.rumble && input_focused) {
             if (!was_paused && sim_paused) {
                 controller_rumble(&controller, 0, 0, 0);
                 feedback_until = 0;
@@ -2796,6 +2816,11 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             fprintf(stderr, "Could not draw the mission HUD: %s\n", SDL_GetError());
             mission_error = 1;
             break;
+        }
+        if (taking_shot) {
+            char path[512];
+            snprintf(path, sizeof path, "%.*s", (int)(separator - shot), shot);
+            sim_frame_shot(ren, &video, scene_texture, pixels, hud_visible, mfd_texture, &inset, mfd_rect, path);
         }
         Uint64 render_end = SDL_GetTicksNS();
         SDL_RenderPresent(ren);

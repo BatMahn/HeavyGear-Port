@@ -120,7 +120,7 @@ typedef struct {
 typedef struct {
     combat_shot shot[COMBAT_MAX_SHOTS];
     combat_events ev;
-    int flight_by_frame;            /* combat_shots_frame handles beam rays and missile guidance */
+    int beams_by_frame;             /* caller updates beam rays separately from projectile flight */
     unsigned serial;                /* counts the shots fired */
     /* the shells' objects (0x100bb425: a shell needs a free object of its kind's pool, else it isn't fired, its
      * round spent all the same; 0x100bd1e7 sets it twice its model's radius ahead of the mount): any may be NULL
@@ -171,8 +171,6 @@ enum { COMBAT_FIRE_SINGLE = 1, COMBAT_FIRE_GROUP = 2 };
 
 /* flies every shot one tick; returns how many hit something */
 int  combat_shots_tick(combat_shots *s, const combat_world *w);
-/* Correct missile flight and test beam rays at the original simulation-frame cadence. */
-int  combat_shots_frame(combat_shots *s, const combat_world *w, int ticks);
 /* The beams' step (0x10018a9c, run by the frame's update over the beam pool): each beam's life drops by the frame's
  * ticks (it ends below 1); then its ray, from the vehicle's mount along its aim as they are now, is tested; a
  * vehicle struck within the weapon's reach (+0x50) takes the beam's damage on the struck part's zone, every frame

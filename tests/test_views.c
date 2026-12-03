@@ -229,6 +229,20 @@ int main(void)
     views_zoom(&v, 3.0f);
     CHECK(v.zoom == 1.0f, "the track view keeps its own zoom (%g)", v.zoom);
 
+    views rise_frequent, rise_batched;
+    views_init(&rise_frequent, 0);
+    views_init(&rise_batched, 0);
+    camera fine = {.y = 300}, coarse = fine;
+    const float rise_eye[] = {100, 300, 200};
+    views_rise(&rise_frequent, 0, 0, rise_eye, 90, &fine);
+    views_rise(&rise_batched, 0, 0, rise_eye, 90, &coarse);
+    for (int tick = 1; tick <= 200; tick++) views_rise(&rise_frequent, tick, 1, rise_eye, 100, &fine);
+    views_rise(&rise_batched, 200, 200, rise_eye, 100, &coarse);
+    CHECK(fabsf(fine.yaw - 91.4f) < 0.001f && fabsf(fine.yaw - coarse.yaw) < 0.001f,
+          "wreck camera rotation follows elapsed time at either update rate (%g vs %g)", fine.yaw, coarse.yaw);
+    CHECK(fabsf(fine.y - coarse.y) < 0.02f && fine.pitch == -90,
+          "wreck camera still rises straight above the scene");
+
     static combat_shots shots;
     const int missile_type = 27;   /* ATM */
     shots.shot[3] = (combat_shot){.active = 1, .owner = 0, .type = missile_type, .serial = 1};

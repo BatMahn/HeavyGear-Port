@@ -33,6 +33,7 @@
 #define PART_TYPES 22
 #define PART_MAX   1000
 #define PART_BEAMS 0x200
+#define PART_UPDATE_HZ 60
 
 typedef struct {
     uint8_t r, g, b, a, intensity, size;
@@ -48,10 +49,11 @@ typedef struct {
     float pos[3], drift[3];
     struct { float o[3], v[3]; int frame; unsigned visual; } n[8];
     int   seq;             /* +0x3fa: the system's frame, -1 random */
-    int   lock, ended;     /* +0x10 bits 4 (a Lock type's nodes keep their frames after the first draw) / 2 */
+    int   lock, ended;      /* Lock freezes the nodes' first frames. Ended marks a finished sequence. */
     float persp;           /* +0x3fe: (0x101316dc / its distance) / 4 */
     int   colour, colour2; /* +0x346 / +0x34a */
-    int   spray_step;      /* ground-spray motion and appearance at 60 steps per simulation second */
+    int   visual_step;     /* motion and appearance at 60 steps per simulation second */
+    uint32_t random;
     int   beam, seg;
 } part_sys;
 
@@ -82,7 +84,7 @@ void       particles_set_view(particles *p, const part_view *v);
 int        particles_count(const particles *p);
 const part_spec *particles_spec(const particles *p, int type);
 
-/* spawns: at (x, y, z), d the shell's motion this frame (the spray: its velocity, wtype the weapon type) */
+/* spawns: at (x, y, z), d the shell's motion between samples (the spray: its velocity, wtype the weapon type) */
 void particles_tracer(particles *p, int clock, const float at[3], const float d[3]);
 void particles_missile(particles *p, int clock, const float at[3], const float d[3]);
 void particles_smoke(particles *p, int clock, const float at[3], const float d[3]);
@@ -103,7 +105,7 @@ void particles_frame(particles *p, int clock, void (*effect)(void *ctx, int type
 
 /* draws every system over the scene (depth-tested); tex: the 3D look's texture by name (NULL in SOFTWARE),
  * pal: the mission palette */
-void particles_draw(particles *p, raster_target *t, const camera *cam, const uint8_t (*pal)[3],
+void particles_draw(const particles *p, raster_target *t, const camera *cam, const uint8_t (*pal)[3],
                     const raster_texture *(*tex)(void *ctx, const char *name), void *tctx);
 
 #endif

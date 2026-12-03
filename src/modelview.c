@@ -559,7 +559,7 @@ void modelview_draw(modelview *v, uint32_t *out, const uint8_t (*pal)[3], int x0
     SDL_Surface *snapshot = NULL;
     if (v->gpu) {
         if (!raster_gpu_end(v->gpu, &v->view, &v->rt)) return;
-        SDL_Surface *picture = raster_gpu_read(v->renderer, &v->view);
+        SDL_Surface *picture = raster_gpu_read(v->renderer, v->view.texture);
         if (!picture) return;
         snapshot = SDL_ConvertSurface(picture, SDL_PIXELFORMAT_ARGB8888);
         SDL_DestroySurface(picture);

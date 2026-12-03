@@ -471,7 +471,8 @@ static int bounce_tick(combat_shots *s, const combat_world *w, combat_shot *p, c
     return 0;
 }
 
-/* 0x1001aec9 updates guidance after the flight step. The near-target speed reduction is once per frame. */
+/* 0x1001aec9 steers the missile. Spread the original near-target 0.95 damping over 10 ticks,
+ * the frame cadence of the moving-target reference, so the display rate cannot strand it. */
 static void guide(combat_shot *p, const combat_world *w)
 {
     if (p->target < 0 || !w->target_pos) return;
@@ -502,7 +503,10 @@ static void guide(combat_shot *p, const combat_world *w)
     p->ax = dx / d - p->vx / sp;
     if (!(gear_weapon_stat[p->type].sflags & 0x20)) p->ay = dy / d - p->vy / sp;
     p->az = dz / d - p->vz / sp;
-    if (d < 3000.0f) { p->vx *= 0.95f; p->vy *= 0.95f; p->vz *= 0.95f; }
+    if (d < 3000.0f) {
+        const float damping = 0.9948838f;   /* 0.95 raised to 1/10 */
+        p->vx *= damping; p->vy *= damping; p->vz *= damping;
+    }
 }
 
 int combat_shots_tick(combat_shots *s, const combat_world *w)
@@ -512,7 +516,7 @@ int combat_shots_tick(combat_shots *s, const combat_world *w)
         combat_shot *p = &s->shot[i];
         if (!p->active || p->beam) continue;
         p->age++;
-        if (!s->flight_by_frame || p->arm < 0) guide(p, w);
+        guide(p, w);
         int strike = p->flags & 0x8000;
         float p0[3] = {p->x, p->y, p->z};
         float p1[3] = {p->x + p->vx + p->ax * 0.5f, p->y + p->vy + p->ay * 0.5f, p->z + p->vz + p->az * 0.5f};
@@ -560,17 +564,8 @@ int combat_shots_tick(combat_shots *s, const combat_world *w)
             if (s->ev.impact) { float at[3] = {p->x, p->y, p->z}; s->ev.impact(s->ev.ctx, p->owner, p->type, -1, -1, at); }
         } else if (--p->life <= 0) p->active = 0;
     }
-    if (!s->flight_by_frame) hits += combat_beams_frame(s, w, 1);
+    if (!s->beams_by_frame) hits += combat_beams_frame(s, w, 1);
     return hits;
-}
-
-int combat_shots_frame(combat_shots *s, const combat_world *w, int ticks)
-{
-    for (int i = 0; i < COMBAT_MAX_SHOTS; i++) {
-        combat_shot *p = &s->shot[i];
-        if (p->active && !p->beam) guide(p, w);
-    }
-    return combat_beams_frame(s, w, ticks);
 }
 
 int combat_beams_frame(combat_shots *s, const combat_world *w, int ticks)

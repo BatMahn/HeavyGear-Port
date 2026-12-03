@@ -12,12 +12,23 @@ struct Varying {
     float4 position [[position]];
     float4 sampleInfo;
     float4 lighting;
-    float4 color;
+    float4 color [[flat]];
     int material [[flat]];
 };
 
 vertex Varying mission_vertex(Vertex v [[stage_in]]) {
     return {float4(v.position.xyz, 1.0), v.texcoord, v.light, v.color, int(v.position.w)};
+}
+
+struct Shadow {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment Shadow shadow_fragment(Varying v [[stage_in]]) {
+    float4 plane = v.color;
+    float depth = clamp(plane.z + plane.y * v.position.y + plane.x * v.position.x, 0.0f, 1.0f);
+    return {float4(0.0f, 0.0f, 0.0f, plane.w), depth};
 }
 
 fragment float4 mission_fragment(Varying v [[stage_in]],

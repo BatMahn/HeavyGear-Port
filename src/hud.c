@@ -760,7 +760,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     }
     screen_window(h, 0);
 
-    /* the nav marker (0x100545f7): the selected nav's point, if in view, as HWAYPNT0..6 in turn (one frame a draw),
+    /* the nav marker (0x100545f7): the selected nav's point, if in view, as HWAYPNT0..6 in turn,
      * remap 5 (as drawn), 7 once visited; its label "Way Point:<name>" (colour 0x1c) and "Range:<m>m" or "<km>k"
      * (0x0f) in a box of colour 0x0c beside it (0x10054ae9): the text at ((int)(x + 20), (int)(y - 45)) (0x101011fc /
      * 0x10101200), the second line a font height down; the box from 2 left / up of it, as wide as the longer line + 2
@@ -878,9 +878,9 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     if (st->inset_camera) {
         /* The secondary camera viewport is at (517,229) in the retail 640 x 480 view. */
         screen_panel(h, right, right_x, 0);
-        if (st->layout.mfd[MFD_SPEED] == MFD_COCKPIT && st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) {
+        if (st->inset_ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) {
             window(h, 517, 229, 517 + HUD_MFD_W - 1, 229 + HUD_MFD_H - 1);
-            blit(h, &h->s[st->ret_shape], 517 + HUD_MFD_W / 2, 229 + HUD_MFD_H / 2);
+            blit(h, &h->s[st->ret_shape], 517 + (int)st->inset_ret_x, 229 + (int)st->inset_ret_y);
         }
     }
 

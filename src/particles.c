@@ -1,6 +1,7 @@
 /* particles.c - the sim's particle engine (HGSIM 0x10079c54 and its kinds; see particles.h) */
 #include "particles.h"
 #include "fsutil.h"
+#include "sim.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -301,6 +302,21 @@ void particles_footstep(particles *p, int clock, int emitter, const float at[3],
     }
 }
 
+static int pick_frame(part_sys *s, const part_spec *sp, int n, int locked);
+
+static void spray_appearance(part_sys *s, const part_spec *sp)
+{
+    for (int n = 0; n < 8; n++) {
+        s->n[n].visual = (unsigned)rand();
+        if (sp->nframes) {
+            int frame = pick_frame(s, sp, n, s->lock);
+            if (frame < 0) return;
+            s->n[n].frame = frame;
+        }
+    }
+    if (sp->lock) s->lock = 1;
+}
+
 /* 0x1008514d (the 3D renderers only): the type by the weapon type - 0xf..0x1b "missilepuff", 0x25 / 0x2d
  * "pweaponpuff", 0x21..0x23 / 0x28 "laserpuff", else "projpuff"; the system drifts by -vx / 5, -10, -vz / 5, its
  * nodes start within 5 of it, each with its own motion rand(40) - 20 off the system's */
@@ -314,6 +330,8 @@ void particles_spray(particles *p, int clock, const float at[3], const float v[3
     part_sys *s = alloc_sys(p, PF_SPRAY, type, clock);
     if (!s) return;
     s->persp = p->view.camdist / dist / 4.0f;
+    s->colour = 0x27;
+    s->colour2 = 3;
     for (int k = 0; k < 3; k++) s->pos[k] = at[k];
     s->drift[0] = -v[0] / 5.0f;
     s->drift[1] = -10.0f;
@@ -323,6 +341,7 @@ void particles_spray(particles *p, int clock, const float at[3], const float v[3
             s->n[n].o[k] = (float)prand(10) - 5.0f;
             s->n[n].v[k] = (float)prand(40) + s->drift[k] - 20.0f;
         }
+    spray_appearance(s, &p->spec[type]);
 }
 
 void particles_beam_points(particles *p, int id, const float pts[16][3])
@@ -397,9 +416,15 @@ void particles_frame(particles *p, int clock, void (*effect)(void *ctx, int type
         }
         case PF_SPRAY: {  /* 0x10084a87: 0x5a ticks; 0x1018f010 / 0x1018f000 by age / 90 x 3 */
             if (age > 0x5a || s->ended) { free_sys(p, s); continue; }
-            s->pos[0] += s->drift[0];
-            s->pos[1] += (float)prand(10) + s->drift[1];
-            s->pos[2] += s->drift[2];
+            int steps = age * SIM_TICK_MS * 60 / 1000;
+            for (; s->spray_step < steps && !s->ended; s->spray_step++) {
+                s->pos[0] += s->drift[0];
+                s->pos[1] += (float)prand(10) + s->drift[1];
+                s->pos[2] += s->drift[2];
+                for (int n = 0; n < 8; n++)
+                    for (int k = 0; k < 3; k++) s->n[n].o[k] += s->n[n].v[k];
+                spray_appearance(s, &p->spec[s->type]);
+            }
             int ix = (int)((float)age / 90.0f * 3.0f);
             s->colour = 0x27 - ix;
             s->colour2 = (15 - ix) / 4;
@@ -466,7 +491,7 @@ static int pick_frame(part_sys *s, const part_spec *sp, int n, int locked)
     return f;
 }
 
-typedef struct { float x, y, z; int size, frame; const part_sys *s; } quad;
+typedef struct { float x, y, z; int size, frame; unsigned visual; const part_sys *s; } quad;
 
 static uint32_t pal_rgb(const uint8_t (*pal)[3], int c)
 {
@@ -499,13 +524,12 @@ static void plot(raster_target *t, int x, int y, float iw, uint32_t c)
 
 /* a node's square (0x10078c29): half its size each way, four corners' texture coordinates from a random start; the
  * texels blend by their alpha (DX5DRAW's SRCALPHA / INVSRCALPHA), depth-tested */
-static void draw_square(raster_target *t, const quad *q, float half, const raster_texture *tx, uint32_t flat)
+static void draw_square(raster_target *t, const quad *q, float half, const raster_texture *tx, uint32_t flat, int r)
 {
     int x0 = (int)floorf(q->x - half), x1 = (int)ceilf(q->x + half), y0 = (int)floorf(q->y - half), y1 = (int)ceilf(q->y + half);
     if (x1 <= x0) x1 = x0 + 1;
     if (y1 <= y0) y1 = y0 + 1;
     float iw = 1.0f / q->z;
-    int r = prand(4);
     if (t->ops) {
         gpu_square(t, (float)x0, (float)y0, (float)x1, (float)y1, iw, r, tx, flat);
         return;
@@ -547,9 +571,9 @@ static int cmp_far(const void *a, const void *b)
 
 /* the size the 3D renderers give a node (0x10083e8a ..): base x the type's size x 0x1011e9d0[rand(24)], at least 1;
  * outside, x +0x3fe (when set), else x the zoom; truncated; below 1 the type's size / 2 */
-static int node_size(const particles *p, const part_sys *s, const part_spec *sp, int base)
+static int node_size(const particles *p, const part_sys *s, const part_spec *sp, int base, unsigned variant)
 {
-    float z = (float)base * (float)sp->size * size_jitter[prand(24)];
+    float z = (float)base * (float)sp->size * size_jitter[variant % 24];
     if (z < 1.0f) z = 1.0f;
     if (p->view.outside && s->persp != 0) z *= s->persp;
     else z *= p->view.zoom > 0 ? p->view.zoom : 1.0f;
@@ -604,7 +628,7 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
     float scale = (float)t->h / 480.0f;   /* the original's sizes are pixels of its 640 x 480 screen */
     for (int i = 0; i < PART_MAX; i++) {
         part_sys *s = &p->s[i];
-        if (!s->used || s->ended) continue;
+        if (!s->used || s->ended || (sw && s->fn == PF_SPRAY)) continue;
         const part_spec *sp = &p->spec[s->type];
         if (s->fn == PF_RAIL) continue;   /* 0x1007a092 draws nothing */
         if (s->fn == PF_LASER || s->fn == PF_ACCEL) {
@@ -624,23 +648,20 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
         int locked = s->lock, first = nq;
         for (int n = 0; n < 8; n++) {
             float w[3];
-            if (s->fn == PF_SPRAY)
-                for (int k = 0; k < 3; k++) s->n[n].o[k] += s->n[n].v[k];   /* 0x10084b83 moves each node */
             for (int k = 0; k < 3; k++) w[k] = s->pos[k] + s->n[n].o[k];
             float sx, sy, z;
             if (!project(cam, t->w, t->h, w, &sx, &sy, &z)) continue;
             int frame = 0;
             if (sp->nframes && !sw) {
-                frame = pick_frame(s, sp, n, locked);
+                frame = s->fn == PF_SPRAY ? s->n[n].frame : pick_frame(s, sp, n, locked);
                 if (frame < 0) { nq = first; break; }   /* the animation ran out: nothing drawn (returns 0) */
             }
             int base = 1;
             if (s->fn == PF_SPRAY || s->fn == PF_FOOT) base = (int)((float)(s->colour2 * 2000) / z);
             int size = 1;
-            if (!sw) size = node_size(p, s, sp, base);
-            else if (s->fn == PF_SPRAY) continue;
+            if (!sw) size = node_size(p, s, sp, base, s->fn == PF_SPRAY ? s->n[n].visual : (unsigned)prand(24));
             if (size <= 0) continue;
-            q[nq].x = sx; q[nq].y = sy; q[nq].z = z; q[nq].size = size; q[nq].frame = frame; q[nq].s = s;
+            q[nq] = (quad){.x = sx, .y = sy, .z = z, .size = size, .frame = frame, .visual = s->n[n].visual, .s = s};
             nq++;
         }
         if (sp->lock) s->lock = 1;   /* 0x10079eee: after its first draw a locked type's nodes keep their frames */
@@ -667,7 +688,8 @@ void particles_draw(particles *p, raster_target *t, const camera *cam, const uin
         const raster_texture *tx = NULL;
         if (sp->nframes) tx = tex(tctx, sp->frame[q[i].frame]);
         if (tx && !tx->texels) tx = NULL;
-        draw_square(t, &q[i], (float)q[i].size * scale / 2.0f, tx, flat);
+        int corner = s->fn == PF_SPRAY ? (int)(q[i].visual / 24 % 4) : prand(4);
+        draw_square(t, &q[i], (float)q[i].size * scale / 2.0f, tx, flat, corner);
     }
 }
 

@@ -6,7 +6,9 @@
 #include <string.h>
 
 enum { DRAW, CLEAR, DEPTH_CLEAR };
+enum { PIPE_SOLID, PIPE_NO_WRITE, PIPE_NO_DEPTH, PIPE_TONE, PIPE_SHADOW, PIPE_COUNT };
 static const SDL_GPUTextureFormat color_format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+static const float depth_scale = 4.0f;
 
 typedef struct {
     float position[4], uv[4], light[4], color[4];
@@ -28,7 +30,7 @@ typedef struct {
 struct raster_gpu {
     SDL_GPUDevice *device;
     SDL_Renderer *renderer;
-    SDL_GPUGraphicsPipeline *pipeline[4];
+    SDL_GPUGraphicsPipeline *pipeline[PIPE_COUNT];
     SDL_GPUSampler *sampler[2];
     SDL_GPUTextureFormat depth_format;
     SDL_GPUTexture *white, *palette, *gamma;
@@ -75,19 +77,23 @@ SDL_Renderer *raster_gpu_renderer(SDL_Window *window)
     return renderer;
 }
 
-static SDL_GPUShader *make_shader(SDL_GPUDevice *device, bool vertex)
+static SDL_GPUShader *make_shader(SDL_GPUDevice *device, bool vertex, bool shadow)
 {
     bool metal = SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_MSL;
     SDL_GPUShaderCreateInfo info = {
         .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
         .stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT,
-        .num_samplers = vertex ? 0 : 2,
-        .num_uniform_buffers = vertex ? 0 : 1
+        .num_samplers = vertex || shadow ? 0 : 2,
+        .num_uniform_buffers = vertex || shadow ? 0 : 1
     };
     if (metal) {
         info.code = (const uint8_t *)mission_msl;
         info.code_size = sizeof mission_msl - 1;
-        info.entrypoint = vertex ? "mission_vertex" : "mission_fragment";
+        info.entrypoint = vertex ? "mission_vertex" : shadow ? "shadow_fragment" : "mission_fragment";
+    } else if (shadow) {
+        info.code = (const uint8_t *)mission_shadow_spirv;
+        info.code_size = sizeof mission_shadow_spirv;
+        info.entrypoint = "main";
     } else {
         info.code = (const uint8_t *)(vertex ? mission_vert_spirv : mission_frag_spirv);
         info.code_size = vertex ? sizeof mission_vert_spirv : sizeof mission_frag_spirv;
@@ -142,8 +148,9 @@ raster_gpu *raster_gpu_create(SDL_Renderer *renderer)
     if (!SDL_GPUTextureSupportsFormat(device, gpu->depth_format, SDL_GPU_TEXTURETYPE_2D,
                                      SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
         gpu->depth_format = SDL_GPU_TEXTUREFORMAT_D24_UNORM;
-    SDL_GPUShader *vs = make_shader(device, true), *fs = make_shader(device, false);
-    if (vs && fs) {
+    SDL_GPUShader *vs = make_shader(device, true, false), *fs = make_shader(device, false, false);
+    SDL_GPUShader *shadow = make_shader(device, false, true);
+    if (vs && fs && shadow) {
         SDL_GPUVertexBufferDescription buffer = {.slot = 0, .pitch = sizeof(gpu_vertex)};
         SDL_GPUVertexAttribute attributes[4];
         for (Uint32 i = 0; i < SDL_arraysize(attributes); i++)
@@ -161,13 +168,14 @@ raster_gpu *raster_gpu_create(SDL_Renderer *renderer)
         };
         for (unsigned i = 0; i < SDL_arraysize(gpu->pipeline); i++) {
             SDL_GPUGraphicsPipelineCreateInfo info = {
-                .vertex_shader = vs, .fragment_shader = fs,
+                .vertex_shader = vs, .fragment_shader = i == PIPE_SHADOW ? shadow : fs,
                 .vertex_input_state = {&buffer, 1, attributes, SDL_arraysize(attributes)},
                 .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
                 .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .enable_depth_clip = true},
                 .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_GREATER,
-                                         .enable_depth_test = i < 2, .enable_depth_write = i == 0},
-                .target_info = {&color, 1, gpu->depth_format, i != 3}
+                                         .enable_depth_test = i == PIPE_SOLID || i == PIPE_NO_WRITE || i == PIPE_SHADOW,
+                                         .enable_depth_write = i == PIPE_SOLID || i == PIPE_SHADOW},
+                .target_info = {&color, 1, gpu->depth_format, i != PIPE_TONE}
             };
             gpu->pipeline[i] = SDL_CreateGPUGraphicsPipeline(device, &info);
             if (!gpu->pipeline[i]) break;
@@ -175,7 +183,8 @@ raster_gpu *raster_gpu_create(SDL_Renderer *renderer)
     }
     if (vs) SDL_ReleaseGPUShader(device, vs);
     if (fs) SDL_ReleaseGPUShader(device, fs);
-    if (!gpu->pipeline[3]) goto failed;
+    if (shadow) SDL_ReleaseGPUShader(device, shadow);
+    if (!gpu->pipeline[PIPE_SHADOW]) goto failed;
     for (unsigned i = 0; i < SDL_arraysize(gpu->sampler); i++) {
         SDL_GPUFilter filter = i ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
         SDL_GPUSamplerCreateInfo info = {.min_filter = filter, .mag_filter = filter,
@@ -248,8 +257,9 @@ static gpu_draw *append_draw(raster_gpu *gpu)
     return &gpu->draws[gpu->draws_count++];
 }
 
-static void gpu_triangle(raster_target *target, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
-                         const raster_texture *tex, uint32_t color, unsigned flags)
+static void gpu_submit_triangle(raster_target *target, const raster_vertex *a, const raster_vertex *b,
+                                const raster_vertex *c, const raster_texture *tex, SDL_FColor tint, unsigned flags,
+                                unsigned pipeline)
 {
     raster_gpu *gpu = target->backend;
     if (gpu->failed) return;
@@ -259,7 +269,6 @@ static void gpu_triangle(raster_target *target, const raster_vertex *a, const ra
     SDL_GPUTexture *texture = tex ? cached_texture(gpu, tex, indexed) : gpu->white;
     if (!texture) { gpu->failed = true; return; }
     unsigned filter = tex && target->bilinear && !indexed && !(flags & RASTER_NEAREST);
-    unsigned pipeline = flags & RASTER_NO_DEPTH ? 2 : flags & RASTER_NO_WRITE ? 1 : 0;
     gpu_draw *draw = gpu->draws_count ? &gpu->draws[gpu->draws_count - 1] : NULL;
     if (!draw || draw->type != DRAW || draw->texture != texture || draw->filter != filter || draw->pipeline != pipeline) {
         draw = append_draw(gpu);
@@ -273,20 +282,35 @@ static void gpu_triangle(raster_target *target, const raster_vertex *a, const ra
     }
     gpu->vertices = vertices;
     float material = indexed ? 2 : tex ? 1 : 0;
-    SDL_FColor tint = rgba(color);
     const raster_vertex *verts[] = {a, b, c};
     for (int i = 0; i < 3; i++) {
         const raster_vertex *v = verts[i];
         float iw = target->orthographic || (flags & RASTER_NO_DEPTH) ? 1.0f : SDL_max(v->iw, 1e-12f);
         gpu->vertices[gpu->vertices_count++] = (gpu_vertex){
             .position = {2.0f * v->x / target->w - 1.0f, 1.0f - 2.0f * v->y / target->h,
-                         SDL_clamp(v->iw * 4.0f, 0.0f, 1.0f), material},
+                         SDL_clamp(v->iw * depth_scale, 0.0f, 1.0f), material},
             .uv = {v->u * iw, v->v * iw, iw, v->lum},
             .light = {v->r, v->g, v->b, v->fog},
             .color = {tint.r, tint.g, tint.b, tint.a}
         };
     }
     draw->count += 3;
+}
+
+static void gpu_triangle(raster_target *target, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                         const raster_texture *tex, uint32_t color, unsigned flags)
+{
+    unsigned pipeline = flags & RASTER_NO_DEPTH ? PIPE_NO_DEPTH : flags & RASTER_NO_WRITE ? PIPE_NO_WRITE : PIPE_SOLID;
+    gpu_submit_triangle(target, a, b, c, tex, rgba(color), flags, pipeline);
+}
+
+static void gpu_shadow(raster_target *target, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                       const raster_depth_plane *plane, int opaque)
+{
+    /* The fragment shader evaluates the same plane for every overlapping face at this pixel. */
+    SDL_FColor data = {plane->dx * depth_scale, plane->dy * depth_scale, plane->origin * depth_scale,
+                       opaque ? 1.0f : 128.0f / 255.0f};
+    gpu_submit_triangle(target, a, b, c, NULL, data, 0, PIPE_SHADOW);
 }
 
 static void gpu_clear(raster_target *target, uint32_t color, int depth_only)
@@ -304,7 +328,7 @@ bool raster_gpu_make_view(raster_gpu *gpu, raster_gpu_view *view, raster_target 
     SDL_SetTextureBlendMode(view->texture, SDL_BLENDMODE_NONE);
     view->depth = make_texture(gpu, w, h, gpu->depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
     if (!view->depth) { raster_gpu_free_view(gpu, view); return false; }
-    static const raster_ops ops = {gpu_triangle, gpu_clear};
+    static const raster_ops ops = {.triangle = gpu_triangle, .clear = gpu_clear, .shadow = gpu_shadow};
     *target = (raster_target){.w = w, .h = h, .sample_scale = 1, .ops = &ops, .backend = gpu};
     return true;
 }
@@ -394,7 +418,7 @@ bool raster_gpu_end(raster_gpu *gpu, const raster_gpu_view *view, const raster_t
     SDL_GPUDepthStencilTargetInfo depth = {.texture = view->depth, .load_op = SDL_GPU_LOADOP_CLEAR,
                                           .store_op = SDL_GPU_STOREOP_DONT_CARE, .clear_depth = 0};
     SDL_GPURenderPass *pass = NULL;
-    unsigned pipeline = 3;
+    unsigned pipeline = PIPE_COUNT;
     for (size_t i = 0; i < gpu->draws_count; i++) {
         const gpu_draw *draw = &gpu->draws[i];
         if (draw->type != DRAW) {
@@ -413,16 +437,18 @@ bool raster_gpu_end(raster_gpu *gpu, const raster_gpu_view *view, const raster_t
             pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
             SDL_GPUBufferBinding vertex = {.buffer = gpu->buffer};
             SDL_BindGPUVertexBuffers(pass, 0, &vertex, 1);
-            pipeline = 3;
+            pipeline = PIPE_COUNT;
         }
         if (pipeline != draw->pipeline) {
             SDL_BindGPUGraphicsPipeline(pass, gpu->pipeline[draw->pipeline]);
             pipeline = draw->pipeline;
         }
-        SDL_GPUTextureSamplerBinding bindings[] = {
-            {draw->texture, gpu->sampler[draw->filter]}, {gpu->palette, gpu->sampler[0]}
-        };
-        SDL_BindGPUFragmentSamplers(pass, 0, bindings, SDL_arraysize(bindings));
+        if (pipeline != PIPE_SHADOW) {
+            SDL_GPUTextureSamplerBinding bindings[] = {
+                {draw->texture, gpu->sampler[draw->filter]}, {gpu->palette, gpu->sampler[0]}
+            };
+            SDL_BindGPUFragmentSamplers(pass, 0, bindings, SDL_arraysize(bindings));
+        }
         SDL_DrawGPUPrimitives(pass, draw->count, 1, draw->first, 0);
     }
     if (!pass) pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
@@ -467,7 +493,7 @@ SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int 
     SDL_PushGPUFragmentUniformData(cmd, 0, &mod, sizeof mod);
     SDL_GPUColorTargetInfo color = {.texture = dest, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(pass, gpu->pipeline[3]);
+    SDL_BindGPUGraphicsPipeline(pass, gpu->pipeline[PIPE_TONE]);
     SDL_GPUTextureSamplerBinding bindings[] = {{source, gpu->sampler[1]}, {gpu->gamma, gpu->sampler[0]}};
     SDL_BindGPUFragmentSamplers(pass, 0, bindings, SDL_arraysize(bindings));
     SDL_GPUBufferBinding vertex = {.buffer = gpu->buffer};

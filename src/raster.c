@@ -98,12 +98,7 @@ void raster_shadow_triangle(raster_target *t, const raster_vertex *a, const rast
                             const raster_depth_plane *plane, int opaque)
 {
     if (t->ops) {
-        raster_vertex v[3] = {*a, *b, *c};
-        for (int i = 0; i < 3; i++) {
-            v[i].iw = plane->origin + plane->dx * v[i].x + plane->dy * v[i].y;
-            v[i].fog = 1.0f;
-        }
-        t->ops->triangle(t, &v[0], &v[1], &v[2], NULL, opaque ? 0xff000000u : 0x80000000u, 0);
+        t->ops->shadow(t, a, b, c, plane, opaque);
         return;
     }
     float area = edge(a, b, c->x, c->y);

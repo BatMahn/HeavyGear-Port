@@ -73,6 +73,8 @@ typedef struct {
     hg_hud_layout layout;
     int   inset_radar;          /* the stock mission's radar zoom / display permission (hgdif.cfg +9) */
     int   inset_camera;         /* the game presents the secondary camera beneath the HUD */
+    int   inset_ret_on;
+    float inset_ret_x, inset_ret_y;  /* aim point relative to the secondary camera's viewport */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
     int paused;                 /* draw the manual pause overlay even with the instruments hidden */
     int   frame;                /* animation counter (the nav marker's frames) */

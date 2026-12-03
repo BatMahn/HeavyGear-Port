@@ -906,6 +906,7 @@ typedef struct {
     SDL_Texture *texture;
     uint32_t *resolved;
     int width, height;
+    camera cam;
 } sim_mfd;
 
 static void sim_frame_free(sim_frame *frame)
@@ -955,8 +956,7 @@ static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned displa
     if (!next.gpu)
         next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, scene_w, scene_h);
     if (!next.texture || !SDL_SetTextureBlendMode(next.texture, SDL_BLENDMODE_NONE) ||
-        !SDL_SetTextureScaleMode(next.texture, scene_h == height && (!next.gpu || scale == 1) ?
-                                                 SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR))
+        !SDL_SetTextureScaleMode(next.texture, scene_h == height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR))
         goto failed;
     bool output_changed = width != frame->width || height != frame->height;
     if (output_changed) {
@@ -1114,7 +1114,7 @@ static bool sim_mfd_update(sim_mfd *mfd, SDL_Renderer *ren, raster_gpu *gpu, int
         if (!next.texture || (scale > 1 && !next.resolved)) goto failed;
     }
     if (!SDL_SetTextureBlendMode(next.texture, SDL_BLENDMODE_NONE) ||
-        !SDL_SetTextureScaleMode(next.texture, gpu && scale > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST)) goto failed;
+        !SDL_SetTextureScaleMode(next.texture, SDL_SCALEMODE_NEAREST)) goto failed;
     next.scene.sample_scale = scale;
     sim_mfd_free(mfd, gpu);
     *mfd = next;
@@ -1125,10 +1125,22 @@ failed:
     return false;
 }
 
+static void draw_vehicle_shadows(world *w, raster_target *target, const camera *cam, const units *vehicles,
+                                 bool hide_player)
+{
+    for (int i = 0; i < vehicles->n; i++) {
+        const unit *u = &vehicles->u[i];
+        if (!u->placed || (u->player && hide_player)) continue;
+        world_draw_vehicle_shadow(w, target, cam, u->s.x, u->s.z, u->gm.vclass, u->obj, u->gm.nparts);
+    }
+}
+
 static bool draw_mfd_camera(sim_mfd *mfd, SDL_Renderer *ren, raster_gpu *gpu, SDL_FRect rect, int scale, world *w,
-                            const unit *player, const sim_gear *gear, const float eye[3], int mode,
+                            const units *vehicles, int player_index, const sim_gear *gear, bool shadows,
+                            const float eye[3], int mode,
                             const combat_shot *missile, int cockpit, float near_z)
 {
+    const unit *player = &vehicles->u[player_index];
     camera cam = {.x = eye[0], .y = eye[1], .z = eye[2], .yaw = sim_gear_view_yaw(gear), .fov = 90.0f};
     switch (mode) {
     case MFD_REAR: cam.yaw = gear->heading + 180.0f; break;
@@ -1142,10 +1154,12 @@ static bool draw_mfd_camera(sim_mfd *mfd, SDL_Renderer *ren, raster_gpu *gpu, SD
     default: return false;
     }
     if (!sim_mfd_update(mfd, ren, gpu, (int)rect.w, (int)rect.h, scale)) return false;
+    mfd->cam = cam;
     views_player_parts(w, player, mode == MFD_COCKPIT, 1);
     world_set_near(w, 8.0f);
     if (gpu) raster_gpu_begin(gpu);
     world_draw(w, &mfd->scene, &cam);
+    if (shadows) draw_vehicle_shadows(w, &mfd->scene, &cam, vehicles, true);
     world_set_near(w, near_z);
     views_player_parts(w, player, 1, cockpit);
     if (gpu) return raster_gpu_end(gpu, &mfd->view, &mfd->scene);
@@ -1441,7 +1455,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     bool fire_pressed = false;
     bool pickup_done = false, pickup_crouch = false;
     int group_pressed = 0;   /* 1 current group, 2..4 numbered groups */
-    int hud_frame = 0;
     long end_at = 0, self_destruct_at = 0;
     bool self_destructed = false;
     /* Shot serials restart with the combat state at each launch. */
@@ -1514,6 +1527,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 bool repeat = key_down && e.key.repeat;
                 bool ctrl = (mod & SDL_KMOD_CTRL) != 0;
                 hg_action action = key_down ? keymap_pressed(&keys, scancode, mod) : keymap_gamepad(kc);
+                bool hud_hotkey = scancode == SDL_SCANCODE_H && action == KEY_NONE &&
+                                  !(mod & (SDL_KMOD_CTRL | SDL_KMOD_SHIFT | SDL_KMOD_ALT | SDL_KMOD_GUI));
                 if (paused) {
                     if (!repeat && !(kc >= SDLK_LCTRL && kc <= SDLK_RGUI) && kc != SDLK_MODE) {
                         paused = false;
@@ -1549,7 +1564,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         continue;
                     default: break;
                     }
-                    if (kc == SDLK_ESCAPE || kc == SDLK_H || kc == SDLK_GRAVE || (kc == SDLK_F12 && ctrl)) continue;
+                    if (kc == SDLK_ESCAPE || hud_hotkey || kc == SDLK_GRAVE || (kc == SDLK_F12 && ctrl)) continue;
                 }
                 /* the radio menus (GAMEKEY.MAP: F1 MISSION_CHANNEL_MENU, F2..F7 SQUADMATE1..6_CHANNEL_MENU): a key opens
                  * its menu (AFXHDMSB) or closes it; F2.. with no such squad mate beeps (AFXHDWPS). While a menu is open
@@ -1699,7 +1714,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         player_report(&rd, infrared ? 0 : 1, 1);
                     }
                 }
-                if (kc == SDLK_H) show_hud = !show_hud;
+                if (hud_hotkey) show_hud = !show_hud;
                 if (kc == SDLK_GRAVE && ctrl) free_cam = !free_cam;   /* the port's free camera */
                 if (!menu && !free_cam && action == KEY_FIRE && !repeat) fire_pressed = true;
                 if (!menu && !free_cam && !repeat && started == 2 && !pcp->dead && !self_destruct_at) {
@@ -2367,12 +2382,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (vision == VISION_LOW_LIGHT && !free_cam) world_draw_low_light(w, rt, &cam);
                 else {
                     world_draw(w, rt, &cam);
-                    if (evc.shadows)
-                        for (int i = 0; i < us.n; i++) {
-                            const unit *u = &us.u[i];
-                            if (!u->placed || (u->player && snd_cockpit)) continue;
-                            world_draw_vehicle_shadow(w, rt, &cam, u->s.x, u->s.z, u->gm.vclass, u->obj, u->gm.nparts);
-                        }
+                    if (evc.shadows) draw_vehicle_shadows(w, rt, &cam, &us, snd_cockpit);
                 }
                 units_set_view(&us, &cam, video.hud_width, SIM_HEIGHT, world_far(w));
                 if (parts) particles_draw(parts, rt, &cam, world_palette(w), sw ? NULL : part_texture, w);
@@ -2423,7 +2433,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hs.kph = (float)abs(sim_gear_kph(&pg));
             hs.backward = pg.speed < 0;
             hs.throttle = throttle;
-            hs.frame = hud_frame;
+            /* Advance the waypoint marker at 30 fps on the mission clock. */
+            hs.frame = (int)((int64_t)sim_ticks * SIM_TICK_MS * 30 / 1000);
             hs.hud_original = (*display & DISPLAY_ORIGINAL_HUD) != 0;
             hs.layout = rdr.layout;
             hs.inset_radar = opts.dif[9] != 0;
@@ -2438,10 +2449,19 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 SDL_FRect rect = {SDL_roundf(bounds[0] * video.width), SDL_roundf(bounds[1] * video.height),
                                   SDL_max(1.0f, SDL_roundf(bounds[2] * video.width)),
                                   SDL_max(1.0f, SDL_roundf(bounds[3] * video.height))};
-                hs.inset_camera = draw_mfd_camera(&inset, ren, video.gpu, rect, rt->sample_scale, w, &us.u[pi], &pg, eye,
-                                                  mfd_mode, views_last_missile(&vw, &shots),
+                hs.inset_camera = draw_mfd_camera(&inset, ren, video.gpu, rect, rt->sample_scale, w, &us, pi, &pg, evc.shadows,
+                                                  eye, mfd_mode, views_last_missile(&vw, &shots),
                                                   vw.view == VIEW_COCKPIT, vw.view == VIEW_TRACK ? 8.0f : 0.0f);
-                if (hs.inset_camera) mfd_rect = rect;
+                if (hs.inset_camera) {
+                    mfd_rect = rect;
+                    if (mfd_mode == MFD_COCKPIT) {
+                        float x, y;
+                        hs.inset_ret_on = world_project(&inset.cam, inset.width, inset.height,
+                                                        aim_pt[0], aim_pt[1], aim_pt[2], &x, &y);
+                        hs.inset_ret_x = x * HUD_MFD_W / inset.width;
+                        hs.inset_ret_y = y * HUD_MFD_H / inset.height;
+                    }
+                }
             }
             hs.armor = pcp->armor; hs.internal = pcp->internal; hs.ztotal = pcp->ztotal;
             hs.selected = pcp->sel;
@@ -2730,7 +2750,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             }
         }
         frame++;
-        if (!sim_paused) hud_frame++;
         int level = escmenu_level(ev.bright);
         if (gamma_level != level) {
             escmenu_gamma(level, 0, gamma[0]);
@@ -2739,37 +2758,41 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
         SDL_Texture *scene_texture = video.texture;
         SDL_Texture *mfd_texture = inset.texture;
-        const uint8_t *hud_gamma = NULL;
+        const uint8_t *lut = sw || level != 8 ? gamma[!!sw] : NULL;
         uint32_t *mfd_pixels = mfd_rect.w > 0 && !video.gpu ?
                                (inset.resolved ? inset.resolved : inset.scene.color) : NULL;
-        if (sw || level != 8) {
-            const unsigned char *lut = gamma[!!sw];
-            if (pixels) sim_gamma(pixels, (size_t)video.scene_w * video.scene_h, lut);
-            else {
-                scene_texture = raster_gpu_tone(video.gpu, &video.gpu_view, video.scene_w, video.scene_h, lut, ir_tint);
+        if (video.gpu) {
+            /* Resolve supersampling at the scene size before scaling it to the display. */
+            const uint8_t *gpu_lut = lut ? lut : gamma[0];
+            if (lut || rt->sample_scale > 1) {
+                scene_texture = raster_gpu_tone(video.gpu, &video.gpu_view, video.scene_w, video.scene_h, gpu_lut, ir_tint);
                 if (!scene_texture) {
-                    fprintf(stderr, "Could not apply GPU brightness: %s\n", SDL_GetError());
+                    fprintf(stderr, "Could not resolve the GPU scene: %s\n", SDL_GetError());
                     mission_error = 1;
                     break;
                 }
                 SDL_SetTextureScaleMode(scene_texture, video.scene_h == video.height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-                if (mfd_rect.w > 0) {
-                    SDL_Texture *toned = raster_gpu_tone(video.gpu, &inset.view, inset.width, inset.height, lut, false);
-                    if (toned) mfd_texture = toned;
+            } else SDL_SetTextureColorMod(scene_texture, ir_tint ? 75 : 255, 255, ir_tint ? 75 : 255);
+            if (mfd_rect.w > 0 && (lut || inset.scene.sample_scale > 1)) {
+                mfd_texture = raster_gpu_tone(video.gpu, &inset.view, inset.width, inset.height, gpu_lut, false);
+                if (!mfd_texture) {
+                    fprintf(stderr, "Could not resolve the GPU cockpit display: %s\n", SDL_GetError());
+                    mission_error = 1;
+                    break;
                 }
             }
-            hud_gamma = lut;
+        } else if (lut) {
+            sim_gamma(pixels, (size_t)video.scene_w * video.scene_h, lut);
             if (mfd_pixels) sim_gamma(mfd_pixels, (size_t)inset.width * inset.height, lut);
         }
         if (pixels) SDL_UpdateTexture(video.texture, NULL, pixels, video.scene_w * 4);
-        else SDL_SetTextureColorMod(video.texture, ir_tint ? 75 : 255, 255, ir_tint ? 75 : 255);
         SDL_RenderClear(ren);
         SDL_RenderTexture(ren, scene_texture, NULL, NULL);
         if (mfd_rect.w > 0) {
             if (mfd_pixels) SDL_UpdateTexture(mfd_texture, NULL, mfd_pixels, inset.width * 4);
             SDL_RenderTexture(ren, mfd_texture, NULL, &mfd_rect);
         }
-        if (hud_visible && !sim_hud_draw(ren, &video, hud_gamma)) {
+        if (hud_visible && !sim_hud_draw(ren, &video, lut)) {
             fprintf(stderr, "Could not draw the mission HUD: %s\n", SDL_GetError());
             mission_error = 1;
             break;

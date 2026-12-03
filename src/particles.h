@@ -46,11 +46,12 @@ typedef struct {
     int   used, fn, type;
     int   start, life;     /* the clock at the spawn (+0x33e); beams' life (+0x342) */
     float pos[3], drift[3];
-    struct { float o[3], v[3]; int frame, size; } n[8];
+    struct { float o[3], v[3]; int frame; unsigned visual; } n[8];
     int   seq;             /* +0x3fa: the system's frame, -1 random */
     int   lock, ended;     /* +0x10 bits 4 (a Lock type's nodes keep their frames after the first draw) / 2 */
     float persp;           /* +0x3fe: (0x101316dc / its distance) / 4 */
     int   colour, colour2; /* +0x346 / +0x34a */
+    int   spray_step;      /* ground-spray motion and appearance at 60 steps per simulation second */
     int   beam, seg;
 } part_sys;
 

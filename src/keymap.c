@@ -161,7 +161,7 @@ bool keymap_allowed(hg_chord chord)
     if (chord.scan == SDL_SCANCODE_UNKNOWN) return true;
     if (chord.scan <= 0 || chord.scan >= SDL_SCANCODE_COUNT || (chord.mod & ~chord.mask)
         || (chord.mask & ~ALL_MODS) || !*SDL_GetScancodeName(chord.scan)) return false;
-    if (chord.scan == SDL_SCANCODE_ESCAPE || chord.scan == SDL_SCANCODE_H ||
+    if (chord.scan == SDL_SCANCODE_ESCAPE ||
         (chord.scan >= SDL_SCANCODE_LCTRL && chord.scan <= SDL_SCANCODE_RGUI)
         || chord.scan == SDL_SCANCODE_MODE) return false;
     if ((~chord.mask & A || chord.mod & A) &&

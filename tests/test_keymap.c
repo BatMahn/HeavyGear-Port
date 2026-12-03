@@ -31,6 +31,7 @@ int main(void)
 
     map.key[KEY_FIRE][0] = keymap_capture(SDL_SCANCODE_B, SDL_KMOD_CTRL);
     map.key[KEY_FIRE][1] = keymap_capture(SDL_SCANCODE_F14, SDL_KMOD_NONE);
+    map.key[KEY_CYCLE_WEAPON][1] = keymap_capture(SDL_SCANCODE_H, SDL_KMOD_NONE);
     map.key[KEY_JUMP][0] = (hg_chord){0};
     map.autocenter = 1;
     map.rumble = true;
@@ -52,6 +53,7 @@ int main(void)
     assert(keymap_pressed(&loaded, SDL_SCANCODE_J, SDL_KMOD_NONE) == KEY_NONE);
     assert(keymap_pressed(&loaded, SDL_SCANCODE_SPACE, SDL_KMOD_NONE) == KEY_NONE);
     assert(keymap_pressed(&loaded, SDL_SCANCODE_F14, SDL_KMOD_NONE) == KEY_FIRE);
+    assert(keymap_pressed(&loaded, SDL_SCANCODE_H, SDL_KMOD_NONE) == KEY_CYCLE_WEAPON);
     assert(keymap_pressed(&loaded, SDL_SCANCODE_B, SDL_KMOD_CTRL | SDL_KMOD_NUM) == KEY_FIRE);
     assert(keymap_pressed(&loaded, SDL_SCANCODE_B, SDL_KMOD_CTRL | SDL_KMOD_SHIFT) == KEY_NONE);
     bool held[SDL_SCANCODE_COUNT] = {[SDL_SCANCODE_B] = true};

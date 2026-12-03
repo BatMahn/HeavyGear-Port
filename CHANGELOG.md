@@ -2,6 +2,15 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.3 (2026-12-03)
+
+- Fix uneven darkening where parts of a nearby vehicle overlap in its Direct3D shadow.
+- Average all four antialiasing samples before scaling the mission view and cockpit inset for display.
+- Apply the Shadows setting to secondary cockpit cameras and project the inset reticle through its own camera.
+- Advance the waypoint marker and ground spray on the mission clock. Ground spray freezes with the mission.
+- Keep the CPU fallback's clouds consistent when switching views.
+- Allow H to be remapped in Cockpit Controls. An unassigned H still toggles the HUD.
+
 ## v1.4.2 (2026-12-03)
 
 - Draw the mission HUD at the selected output resolution and render the secondary camera at its displayed size.

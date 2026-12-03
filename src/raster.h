@@ -46,6 +46,8 @@ typedef struct raster_ops {
     void (*triangle)(raster_target *, const raster_vertex *, const raster_vertex *, const raster_vertex *,
                      const raster_texture *, uint32_t color, unsigned flags);
     void (*clear)(raster_target *, uint32_t color, int depth_only);
+    void (*shadow)(raster_target *, const raster_vertex *, const raster_vertex *, const raster_vertex *,
+                   const raster_depth_plane *, int opaque);
 } raster_ops;
 
 int  raster_init(raster_target *t, int w, int h);

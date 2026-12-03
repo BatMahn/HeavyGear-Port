@@ -908,6 +908,8 @@ static void draw_clouds(const world *w, raster_target *t, const camera *cam, flo
         uv[k][0] = rel[k][0] / period + scroll;
         uv[k][1] = rel[k][2] / period + scroll;
     }
+    /* The CPU horizon fills color directly, leaving depth from the previous view. */
+    if (!t->ops) raster_clear_depth(t);
     draw_world_poly(w, t, cam, f, (const float (*)[3])pos, (const float (*)[2])uv, 4, texture);
 }
 

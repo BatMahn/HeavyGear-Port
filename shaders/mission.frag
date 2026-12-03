@@ -1,7 +1,7 @@
 #version 450
 layout (location = 0) in vec4 sampleInfo;
 layout (location = 1) in vec4 lighting;
-layout (location = 2) in vec4 color;
+layout (location = 2) flat in vec4 color;
 layout (location = 3) flat in int material;
 layout (location = 0) out vec4 result;
 layout (set = 2, binding = 0) uniform sampler2D picture;

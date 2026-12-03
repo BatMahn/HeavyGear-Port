@@ -5,6 +5,7 @@
 #include "../src/particles.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails;
@@ -30,6 +31,51 @@ static int alive_after(particles *p, int ticks, int step)
 {
     for (int c = step; c <= ticks; c += step) particles_frame(p, c, eff, NULL);
     return particles_count(p);
+}
+
+static const raster_texture *no_texture(void *ctx, const char *name)
+{
+    (void)ctx;
+    (void)name;
+    return NULL;
+}
+
+static void check_spray_drawing(const float at[3], const float velocity[3])
+{
+    particles *frequent = particles_new(NULL, NULL), *batched = particles_new(NULL, NULL);
+    raster_target a = {0}, b = {0};
+    if (!frequent || !batched || raster_init(&a, 320, 240) || raster_init(&b, 320, 240)) {
+        CHECK(0, "allocate spray test scene");
+        goto done;
+    }
+    view(frequent, 0);
+    view(batched, 0);
+    const size_t bytes = (size_t)a.w * a.h * sizeof *a.color;
+    camera cam = {.fov = 90};
+
+    srand(1);
+    particles_spray(frequent, 0, at, velocity, 0x10);
+    raster_clear(&a, 0);
+    particles_draw(frequent, &a, &cam, NULL, no_texture, NULL);
+    raster_clear(&b, 0);
+    particles_draw(frequent, &b, &cam, NULL, no_texture, NULL);
+    CHECK(!memcmp(a.color, b.color, bytes), "redrawing at the same tick leaves the spray unchanged");
+    alive_after(frequent, 36, 1);
+    raster_clear(&a, 0);
+    particles_draw(frequent, &a, &cam, NULL, no_texture, NULL);
+    CHECK(memcmp(a.color, b.color, bytes), "spray moves when simulation time advances");
+
+    srand(1);
+    particles_spray(batched, 0, at, velocity, 0x10);
+    alive_after(batched, 36, 36);
+    raster_clear(&b, 0);
+    particles_draw(batched, &b, &cam, NULL, no_texture, NULL);
+    CHECK(!memcmp(a.color, b.color, bytes), "spray at tick 36 matches for frequent and batched updates");
+done:
+    raster_free(&a);
+    raster_free(&b);
+    particles_free(frequent);
+    particles_free(batched);
 }
 
 int main(void)
@@ -92,6 +138,7 @@ int main(void)
     particles_frame(p, 1, eff, NULL);
     CHECK(particles_count(p) == 14, "accelerator: segment 0 gone at once (%d)", particles_count(p));
     particles_free(p);
+    check_spray_drawing(at, d);
     if (fails) { printf("test_particles: %d failures\n", fails); return 1; }
     printf("test_particles: ok\n");
     return 0;

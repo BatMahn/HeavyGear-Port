@@ -2,6 +2,14 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.6 (2026-12-03)
+
+- Windows players can choose **Auto**, **Vulkan**, or **DirectX 12** under **GPU (Restart)** in **Esc → Combat Variables**
+  or the in-mission Display menu. Accept the setting and restart Heavy Gear to apply it. Auto tries Vulkan first.
+- Both graphics styles support DirectX 12. If the selected GPU backend fails to start, the game tries the other GPU
+  backend before falling back to CPU rendering.
+- The Orca dropship in the first Story mission climbs from the landing pad during startup and then departs.
+
 ## v1.4.5 (2026-12-03)
 
 - Draw solid shaded surfaces in low-light mode and prevent the reticle from selecting contacts through terrain.

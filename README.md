@@ -285,11 +285,13 @@ joystick indices. The default throttle direction is full at the negative end and
 - `--aa=4` draws the scene at twice the width and height, then composites the HUD at its normal resolution.
   Supersampling is off by default (`--aa=0`).
 - `--vsync=1` synchronizes presentation with the display when the SDL renderer supports it. The default is `--vsync=0`.
-- Open **Esc → 6 Display → Render Resolution** during a mission to pick 480p, 720p, 960p, 1080p, 1440p, 2160p or
-  Native. The default is 1080p, and saved selections carry forward. Native uses the drawable pixel size, including
-  Retina scaling, within the renderer's limits. The shell keeps its original 640×480 artwork. Higher resolutions
-  and 4× antialiasing cost more CPU time. Use `--resolution=480|720|960|1080|1440|2160|native` for a one-session override.
-- **FMV Filter** in the same menu sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses
+- Open **Esc → Combat Variables** from the title screen or **Esc → 6 Display** during a mission. The resolution choices are 480p,
+  720p, 960p, 1080p, 1440p, 2160p and Native. The default is 1080p. Native uses the drawable pixel size, including
+  Retina scaling, within the renderer's limits. Use `--resolution=480|720|960|1080|1440|2160|native` for one session.
+- **3D Render Scale** defaults to **Auto**, which adjusts the scene's internal resolution at 1080p and above based on
+  render time. **100%** renders every selected pixel, and **75%** and **50%** set fixed scales. The cockpit panels are
+  20% smaller at 1080p and above. Use `--render-scale=auto|100|75|50` for one session.
+- **FMV Filter** sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses
   Mitchell–Netravali scaling, **Scanlines** adds the gaps between picture lines, **CRT** adds bloom and an aperture
   grille, and **Curved CRT** adds screen curvature. Choose a mode for one launch with
   `--videos=original|smooth|scanlines|crt|crt_curved`.

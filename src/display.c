@@ -16,19 +16,20 @@ typedef struct {
     const char *value[7], *choice[7];
 } display_setting;
 
-enum { HEIGHT_OPTION = 4, VIDEO_OPTION = 5, DEFAULT_DISPLAY = 3u << 4,
-       MAX_NATIVE_HEIGHT = 2880, MAX_RENDER_PIXELS = 16000000 };
+enum { DEFAULT_DISPLAY = 3u << 4, MAX_NATIVE_HEIGHT = 2880, MAX_RENDER_PIXELS = 16000000 };
 static const display_setting options[DISPLAY_OPTION_COUNT] = {
     {"aspect", "Mission Aspect", DISPLAY_4_3, 2, {"auto", "4:3"}, {"Auto", "4:3"}},
     {"hud", "HUD Layout", DISPLAY_ORIGINAL_HUD, 2, {"wide", "original"}, {"Wide", "Original"}},
     {"aa", "Antialiasing", DISPLAY_AA4, 2, {"0", "4"}, {"Off", "4x"}},
     {"vsync", "VSync", DISPLAY_VSYNC, 2, {"0", "1"}, {"Off", "On"}},
-    [HEIGHT_OPTION] = {"resolution", "Render Resolution", DISPLAY_HEIGHT_MASK, 7,
+    [DISPLAY_RESOLUTION_OPTION] = {"resolution", "Render Resolution", DISPLAY_HEIGHT_MASK, 7,
                        {"480", "720", "960", "1080", "1440", "2160", "native"},
                        {"480p", "720p", "960p", "1080p", "1440p", "2160p", "Native"}},
-    [VIDEO_OPTION] = {"videos", "FMV Filter", DISPLAY_VIDEO_MASK, VIDFX_COUNT,
+    [DISPLAY_FMV_OPTION] = {"videos", "FMV Filter", DISPLAY_VIDEO_MASK, VIDFX_COUNT,
                        {"original", "smooth", "scanlines", "crt", "crt_curved"},
-                       {"Original", "Smooth", "Scanlines", "CRT", "Curved CRT"}}
+                       {"Original", "Smooth", "Scanlines", "CRT", "Curved CRT"}},
+    [DISPLAY_SCALE_OPTION] = {"render-scale", "3D Render Scale", DISPLAY_SCALE_MASK, 4,
+                             {"auto", "100", "75", "50"}, {"Auto", "100%", "75%", "50%"}}
 };
 
 static unsigned step(const display_setting *setting)
@@ -45,12 +46,18 @@ static unsigned choice_index(unsigned settings, const display_setting *setting)
 int display_height(unsigned settings)
 {
     static const int heights[] = {480, 720, 960, 1080, 1440, 2160, 0};
-    return heights[choice_index(settings, &options[HEIGHT_OPTION])];
+    return heights[choice_index(settings, &options[DISPLAY_RESOLUTION_OPTION])];
 }
 
 int display_video_filter(unsigned settings)
 {
-    return (int)choice_index(settings, &options[VIDEO_OPTION]);
+    return (int)choice_index(settings, &options[DISPLAY_FMV_OPTION]);
+}
+
+int display_scene_scale(unsigned settings)
+{
+    static const int percents[] = {0, 100, 75, 50};
+    return percents[choice_index(settings, &options[DISPLAY_SCALE_OPTION])];
 }
 
 void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,

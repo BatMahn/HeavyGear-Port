@@ -73,6 +73,7 @@ struct hud {
     uint32_t *color;
     const uint8_t (*pal)[3];
     int      width, height, canvas_w, offset;
+    int      compact, panel, anchor_x, anchor_y;
 };
 
 static void load_shape(hg_archive *a, const char *name, hg_shape *s)
@@ -214,14 +215,26 @@ static void put_rgb(hud *h, int x, int y, uint32_t rgb)
     if (x < h->cx0 || y < h->cy0 || x > h->cx1 || y > h->cy1) return;
     x += h->offset;
     if (x < 0 || x >= h->canvas_w || y < 0 || y >= 480) return;
-    if (h->height == 480) {
+    rgb |= 0xff000000u;
+    if (!h->panel && h->width == h->canvas_w && h->height == 480) {
         h->color[(size_t)y * h->width + x] = rgb;
         return;
     }
-    int x0 = (x * h->width + h->canvas_w - 1) / h->canvas_w;
-    int x1 = ((x + 1) * h->width + h->canvas_w - 1) / h->canvas_w;
-    int y0 = (y * h->height + 479) / 480;
-    int y1 = ((y + 1) * h->height + 479) / 480;
+    int x0, x1, y0, y1;
+    if (h->panel) {
+        /* Reduce fixed panels to 80% around their original screen anchor. */
+        int dx = h->canvas_w * 5, dy = 480 * 5;
+        int at_x = x * 4 + h->anchor_x, at_y = y * 4 + h->anchor_y;
+        x0 = (at_x * h->width + dx - 1) / dx;
+        x1 = ((at_x + 4) * h->width + dx - 1) / dx;
+        y0 = (at_y * h->height + dy - 1) / dy;
+        y1 = ((at_y + 4) * h->height + dy - 1) / dy;
+    } else {
+        x0 = (x * h->width + h->canvas_w - 1) / h->canvas_w;
+        x1 = ((x + 1) * h->width + h->canvas_w - 1) / h->canvas_w;
+        y0 = (y * h->height + 479) / 480;
+        y1 = ((y + 1) * h->height + 479) / 480;
+    }
     for (int row = y0; row < y1; row++)
         for (int col = x0; col < x1; col++)
             h->color[(size_t)row * h->width + col] = rgb;
@@ -238,7 +251,16 @@ static void window(hud *h, int x0, int y0, int x1, int y1) { h->cx0 = x0; h->cy0
 static void screen_window(hud *h, int offset)
 {
     h->offset = offset;
+    h->panel = 0;
     window(h, -offset, 0, h->canvas_w - 1 - offset, 479);
+}
+
+static void screen_panel(hud *h, int offset, int anchor_x, int anchor_y)
+{
+    screen_window(h, offset);
+    h->panel = h->compact;
+    h->anchor_x = anchor_x;
+    h->anchor_y = anchor_y;
 }
 
 /* a shape with its hot spot at (x, y) (0x100cb3b0: the shape's own x0 / y0 place it) */
@@ -539,19 +561,26 @@ static void radar_panel(hud *h, const hud_state *st, const int r[4], bool inset)
     window(h, 0, 0, 639, 479);
 }
 
-void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const uint8_t (*pal)[3], const hud_state *st)
+void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int compact,
+              const uint8_t (*pal)[3], const hud_state *st)
 {
     h->color = color;
     h->pal = pal;
     h->width = w;
     h->height = height;
     h->canvas_w = canvas_w;
+    h->compact = compact;
     h->rm = NULL;
     int center = (h->canvas_w - 640) / 2;
     int left = st->hud_original ? center : 0;
     int right = st->hud_original ? center : h->canvas_w - 640;
     int flight_side = h->faction ? right : left;
     int weapon_side = h->faction ? left : right;
+    int middle_x = h->canvas_w / 2;
+    int left_x = st->hud_original ? middle_x : 0;
+    int right_x = st->hud_original ? middle_x : h->canvas_w;
+    int flight_x = h->faction ? right_x : left_x;
+    int weapon_x = h->faction ? left_x : right_x;
     screen_window(h, 0);
     /* the windows draw before the nav marker (0x10021519: the windows' +0x13c, then 0x100538b0 -> 0x10054ae9); window
      * 12's (0x100acc00) keeps the target's projection, in or out of view, whenever it has a target; without one the
@@ -591,12 +620,13 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
             blit(h, s, (int)st->contact[i].x, (int)st->contact[i].z);
         }
     } else if (!st->hud_off && (st->radar_mode == 1 || st->radar_mode == 2)) {
-        screen_window(h, st->radar_mode == 2 ? center : flight_side);
+        if (st->radar_mode == 2) screen_window(h, center);
+        else screen_panel(h, flight_side, flight_x, 0);
         radar_panel(h, st, st->radar_mode == 2 ? big : h->wr[0], false);
     }
 
     if (!st->hud_off) {
-    screen_window(h, flight_side);
+    screen_panel(h, flight_side, flight_x, 0);
     /* compass, window 24 at (26, 0), hot spot (94, 94) (0x10055924): the ring HNCOMPS1 turned clockwise by that reading
      * (so the letter of the direction faced is at the top), the frame HNCOMPS0, the selected nav's marker HCMPSWPT
      * and the target's (HCMPSTGT for an enemy, HCMPSFRN otherwise) turned to their bearings, then the heading in
@@ -613,7 +643,8 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
         text(h, x0 + frac_of(w, h->faction ? 0x11ec : 0xcccd), y0 + frac_of(ht, h->faction ? 0xa3d : 0xf5c), buf, 0x0c);
     }
 
-    screen_window(h, center);
+    if (st->box_open) screen_window(h, center);
+    else screen_panel(h, center, middle_x, 0);
     /* message box (0x100b26e6): HNMSGBX1 in window 15 at (244, 31), slid up to y -195 while closed (DAT_1014cb04; it
      * slides down to half that while a radio menu is open, 0x1014cb0c), then HNMSGBX0 at window 14's corner (244, 0);
      * the current objective at the window's text position (0x10040bd1: +0xb4 / +0xb8 = 0xa3d / 0xccd of the window's
@@ -628,7 +659,10 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
     }
     if (st->box_open) { if (st->menu_style == 1) escape_menu(h, st); else radio_menu(h, st); }
 
-    if (st->objlist) objectives_list(h, st);
+    if (st->objlist) {
+        screen_window(h, center);
+        objectives_list(h, st);
+    }
     screen_window(h, 0);
 
     /* the nav marker (0x100545f7): the selected nav's point, if in view, as HWAYPNT0..6 in turn (one frame a draw),
@@ -663,7 +697,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
             line(h, tx - 2, ty - 2 + bh, tx - 2, ty - 2, 0x0c);
             line(h, tx - 2, ty - 2 + bh, x, y - 10, 0x0c);
         } else {
-            screen_window(h, left);
+            screen_panel(h, left, left_x, 480);
             const int *r = h->wr[20];
             window(h, r[0], r[1], r[2], r[3]);
             text(h, r[0], r[1], l1, 0x0f);
@@ -704,7 +738,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
     if (st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) blit(h, &h->s[st->ret_shape], (int)st->ret_x, (int)st->ret_y);
     if (st->missile_on) blit(h, &h->s[80], (int)st->missile_x, (int)st->missile_y);
 
-    screen_window(h, weapon_side);
+    screen_panel(h, weapon_side, weapon_x, 0);
     /* damage display, window 1 at (519, 0), hot spot (29, 7) (0x1009f290): the grid, then the seven parts, each
      * through a remap by its zone's damage level, 15 - (int)((internal / 2 + armor / 2) x 3 / zone +0x38): 0 -> table
      * 5 (as drawn), 1-7 -> 7, 8-14 -> 4, 15 -> 8 (a 15 with internal points left reads 14). Parts: backpack 7, head 1,
@@ -726,7 +760,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
         h->rm = NULL;
     }
 
-    screen_window(h, flight_side);
+    screen_panel(h, flight_side, flight_x, 0);
     /* speed, window 18 at (0, 2) (0x100b336b -> 0x10041c28): HNSPED00, then the level shape for the throttle
      * setting, (int)(control +8 x 11 / (1/128)) = throttle x 22 (0..21); the speed "%3d" = |velocity| x 6 x 1.38
      * in colour 0x0c (0x14 going backward) at the window's hot spot, "Kph" below */
@@ -747,7 +781,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
         radar_panel(h, st, h->wr[18], true);
     if (st->inset) {
         /* The secondary camera viewport is at (517,229) in the retail 640 x 480 view. */
-        screen_window(h, right);
+        screen_panel(h, right, right_x, 0);
         for (int y = 0; y < HUD_MFD_H; y++)
             for (int x = 0; x < HUD_MFD_W; x++) put_rgb(h, 517 + x, 229 + y, st->inset[y * HUD_MFD_W + x]);
         if (st->layout.mfd[MFD_SPEED] == MFD_COCKPIT && st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) {
@@ -756,7 +790,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
         }
     }
 
-    screen_window(h, weapon_side);
+    screen_panel(h, weapon_side, weapon_x, 0);
     /* weapon panels, windows 3..10 at (523, 135 + 29k): one per weapon slot (0x100b9e60). HNWEPNBX at the corner, the
      * weapon's icon at the hot spot (39, 4) (high resolution only; its damaged icon once its zone is destroyed), the
      * ammunition (when above 0) at (8, 0) and the short name at (8, 10) in colour 0x0f (a slot of kind 1, subkind 0);
@@ -783,14 +817,15 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, const ui
         screen_window(h, center);
         escape_menu(h, st);
     }
-    screen_window(h, left);
+    screen_panel(h, left, left_x, 0);
     if (st->msg && st->msg[0]) message_bar(h, st->msg);
-    screen_window(h, center);
+    screen_panel(h, center, middle_x, 480);
     /* 0x10056944: the line centred (half the screen's width less half its width), three font heights above the
      * screen's bottom, colour 7 (the colour table's 0x0e) */
     if (st->warn && st->warn[0])
         text(h, 320 - (int)(text_width(h, st->warn) * 0.5), 479 - 3 * h->font.height, st->warn, 7);
     if (st->paused) {
+        screen_window(h, center);
         const hg_shape *pause = &h->s[81];
         if (pause->px) blit(h, pause, (640 - pause->w) / 2 - pause->x0, (480 - pause->h) / 2 - pause->y0);
         else text(h, (640 - text_width(h, "PAUSED")) / 2, 240, "PAUSED", 7);

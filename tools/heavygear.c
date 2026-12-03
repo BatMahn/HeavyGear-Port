@@ -889,20 +889,24 @@ enum { MISSION_ERROR = -2, MISSION_EXIT = -1 };
 
 typedef struct {
     raster_target scene;
-    SDL_Texture *texture;
-    uint32_t *resolved;
+    SDL_Texture *texture, *hud_texture;
+    uint32_t *resolved, *hud_pixels;
     int width, height;
+    int scene_w, scene_h;
     int hud_width;   /* viewport width in the HUD's 480-line coordinates */
+    int hud_w, hud_h;
 } sim_frame;
 
 static void sim_frame_free(sim_frame *frame)
 {
     if (frame->texture) SDL_DestroyTexture(frame->texture);
+    if (frame->hud_texture) SDL_DestroyTexture(frame->hud_texture);
     raster_free(&frame->scene);
     free(frame->resolved);
+    free(frame->hud_pixels);
 }
 
-static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned display)
+static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned display, int adaptive_height)
 {
     int width, height, hud_width, pw = 0, ph = 0;
     if ((!SDL_GetRenderOutputSize(ren, &pw, &ph) || pw <= 0 || ph <= 0) && frame->width) {
@@ -912,35 +916,96 @@ static int sim_frame_update(sim_frame *frame, SDL_Renderer *ren, unsigned displa
     int max_texture = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(ren),
                                                 SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 0);
     display_render_size(display, pw, ph, max_texture, &width, &height, &hud_width);
+    int percent = display_scene_scale(display);
+    int scene_h = percent ? SDL_max(1, height * percent / 100) : height;
+    if (!percent && height >= 1080) scene_h = SDL_min(height, adaptive_height);
+    int scene_w = SDL_max(1, (int)(((int64_t)width * scene_h + height / 2) / height));
+    bool separate_hud = height >= 1080 || scene_h != height;
     int scale = display & DISPLAY_AA4 ? 2 : 1;
-    if (width == frame->width && height == frame->height && scale == frame->scene.sample_scale) {
-        frame->hud_width = hud_width;
-        return 0;
-    }
+    if (width == frame->width && height == frame->height && scene_w == frame->scene_w &&
+        scene_h == frame->scene_h && hud_width == frame->hud_width && scale == frame->scene.sample_scale) return 0;
 
-    sim_frame next = {.width = width, .height = height, .hud_width = hud_width};
-    if (raster_init(&next.scene, width * scale, height * scale)) {
+    sim_frame next = {.width = width, .height = height, .hud_width = hud_width, .scene_w = scene_w, .scene_h = scene_h};
+    if (raster_init(&next.scene, scene_w * scale, scene_h * scale)) {
         SDL_OutOfMemory();
         return -1;
     }
     next.scene.sample_scale = scale;
     if (scale == 2) {
-        next.resolved = malloc((size_t)width * height * sizeof *next.resolved);
+        next.resolved = malloc((size_t)scene_w * scene_h * sizeof *next.resolved);
         if (!next.resolved) { SDL_OutOfMemory(); goto failed; }
     }
-    next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-    if (!next.texture || !SDL_SetTextureScaleMode(next.texture, SDL_SCALEMODE_NEAREST) ||
-        !SDL_SetRenderLogicalPresentation(ren, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+    next.texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, scene_w, scene_h);
+    if (!next.texture || !SDL_SetTextureBlendMode(next.texture, SDL_BLENDMODE_NONE) ||
+        !SDL_SetTextureScaleMode(next.texture, scene_h == height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR))
         goto failed;
+    if (separate_hud) {
+        next.hud_w = SDL_min(width, hud_width * 2);
+        next.hud_h = SDL_min(height, SIM_HEIGHT * 2);
+    }
+    bool reuse_hud = separate_hud && frame->hud_pixels && next.hud_w == frame->hud_w && next.hud_h == frame->hud_h;
+    if (separate_hud && !reuse_hud) {
+        next.hud_pixels = malloc((size_t)next.hud_w * next.hud_h * sizeof *next.hud_pixels);
+        if (!next.hud_pixels) { SDL_OutOfMemory(); goto failed; }
+        next.hud_texture = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                             next.hud_w, next.hud_h);
+        if (!next.hud_texture || !SDL_SetTextureBlendMode(next.hud_texture, SDL_BLENDMODE_BLEND) ||
+            !SDL_SetTextureScaleMode(next.hud_texture, SDL_SCALEMODE_NEAREST)) goto failed;
+    }
+    bool output_changed = width != frame->width || height != frame->height;
+    if (output_changed && !SDL_SetRenderLogicalPresentation(ren, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX))
+        goto failed;
+    if (reuse_hud) {
+        next.hud_pixels = frame->hud_pixels;
+        next.hud_texture = frame->hud_texture;
+        frame->hud_pixels = NULL;
+        frame->hud_texture = NULL;
+    }
 
     sim_frame_free(frame);
     *frame = next;
-    display_confine_pointer(SDL_GetRenderWindow(ren));
+    if (output_changed) display_confine_pointer(SDL_GetRenderWindow(ren));
     return 0;
 
 failed:
     sim_frame_free(&next);
     return -1;
+}
+
+static void sim_frame_shot(const sim_frame *frame, uint32_t *scene, bool hud_visible, const char *path)
+{
+    if (!frame->hud_pixels) {
+        write_ppm(path, scene, frame->width, frame->height);
+        return;
+    }
+    SDL_Surface *out = SDL_CreateSurface(frame->width, frame->height, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Surface *view = SDL_CreateSurfaceFrom(frame->scene_w, frame->scene_h, SDL_PIXELFORMAT_ARGB8888,
+                                              scene, frame->scene_w * 4);
+    if (out && view) {
+        SDL_SetSurfaceBlendMode(view, SDL_BLENDMODE_NONE);
+        SDL_BlitSurfaceScaled(view, NULL, out, NULL, SDL_SCALEMODE_LINEAR);
+        if (hud_visible) {
+            SDL_Surface *overlay = SDL_CreateSurfaceFrom(frame->hud_w, frame->hud_h, SDL_PIXELFORMAT_ARGB8888,
+                                                         frame->hud_pixels, frame->hud_w * 4);
+            if (overlay) {
+                SDL_SetSurfaceBlendMode(overlay, SDL_BLENDMODE_BLEND);
+                SDL_BlitSurfaceScaled(overlay, NULL, out, NULL, SDL_SCALEMODE_NEAREST);
+                SDL_DestroySurface(overlay);
+            }
+        }
+        write_ppm(path, out->pixels, frame->width, frame->height);
+    }
+    SDL_DestroySurface(view);
+    SDL_DestroySurface(out);
+}
+
+static void sim_gamma(uint32_t *pixels, size_t count, const unsigned char *lut)
+{
+    for (size_t i = 0; i < count; i++) {
+        uint32_t c = pixels[i];
+        pixels[i] = (c & 0xff000000u) | (uint32_t)lut[c >> 16 & 255] << 16 |
+                    (uint32_t)lut[c >> 8 & 255] << 8 | lut[c & 255];
+    }
 }
 
 static const uint32_t *draw_mfd_camera(raster_target *inset, uint32_t *resolve, int scale, world *w,
@@ -997,7 +1062,10 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         return MISSION_ERROR;
     }
     sim_frame video = {0};
-    if (sim_frame_update(&video, ren, *display)) {
+    int adaptive_height = 720;
+    double render_ms = 0;
+    Uint64 adapt_at = 0;
+    if (sim_frame_update(&video, ren, *display, adaptive_height)) {
         fprintf(stderr, "Could not create the mission framebuffer: %s\n", SDL_GetError());
         objectives_free(&obj);
         world_free(w);
@@ -1414,7 +1482,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         continue;
                     }
                     if (act == ESCMENU_COMMIT && menu == ESCMENU_DISPLAY) {
-                        if (sim_frame_update(&video, ren, ev.display)) {
+                        if (sim_frame_update(&video, ren, ev.display, adaptive_height)) {
                             fprintf(stderr, "Could not apply display settings: %s\n", SDL_GetError());
                             display_message("Could not apply display settings", last);
                             continue;
@@ -1643,7 +1711,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 can_capture_mouse = false;
             }
         }
-        if (sim_frame_update(&video, ren, *display)) {
+        if (sim_frame_update(&video, ren, *display, adaptive_height)) {
             fprintf(stderr, "Could not resize the mission framebuffer: %s\n", SDL_GetError());
             mission_error = 1;
             break;
@@ -2127,6 +2195,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (hd) hud_set_gear(hd, a, &pcp->gr, pcp->sel);
             sfx_flat("AFXHDWPS", 0, 0, 0x50);
         }
+        Uint64 render_begin = SDL_GetTicksNS();
         units_update(&us, w, &fx);
         {
             /* the near plane (camera +0x3c): the 640-wide view's 161, 8 in the track view (view mode 1) */
@@ -2204,13 +2273,14 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
         if (!sw && vision == VISION_IR && rdr.mode != 4 && !free_cam) {
             /* 0x100306a3: the Direct3D scene modulates its red and blue by 75 / 255. */
-            for (int i = 0; i < video.width * video.height; i++) {
+            for (int i = 0; i < video.scene_w * video.scene_h; i++) {
                 uint32_t c = pixels[i], r = ((c >> 16 & 255u) * 75u) / 255u, b = ((c & 255u) * 75u) / 255u;
                 pixels[i] = (c & 0xff00ff00u) | r << 16 | b;
             }
         }
         bool message_visible = hud_msg[0] && ((hud_msg_at && now - hud_msg_at < 5000) || sim_ticks < hud_msg_until);
-        if (hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible))) {
+        bool hud_visible = hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible));
+        if (hud_visible) {
             static hud_state hs;
             const mission *msn = world_mission(w);
             hud_state_simple(&hs, free_cam ? cam.yaw : pg.heading, 0);
@@ -2488,15 +2558,19 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     hs.contact[i].x = px; hs.contact[i].z = py;
                 }
             }
-            hud_draw(hd, pixels, video.width, video.height, video.hud_width, world_palette(w), &hs);
+            if (video.hud_pixels) memset(video.hud_pixels, 0, (size_t)video.hud_w * video.hud_h * sizeof *video.hud_pixels);
+            hud_draw(hd, video.hud_pixels ? video.hud_pixels : pixels,
+                     video.hud_pixels ? video.hud_w : video.width, video.hud_pixels ? video.hud_h : video.height,
+                     video.hud_width, video.height >= 1080, world_palette(w), &hs);
         }
         /* HG_SHOT=<file.ppm>:<frame> writes that frame (a test aid) */
         const char *shot = getenv("HG_SHOT");
         const char *separator = shot ? strrchr(shot, ':') : NULL;
-        if (separator && frame == atoi(separator + 1)) {
+        bool taking_shot = separator && frame == atoi(separator + 1);
+        if (taking_shot) {
             char path[512];
             snprintf(path, sizeof path, "%.*s", (int)(separator - shot), shot);
-            write_ppm(path, pixels, video.width, video.height);
+            sim_frame_shot(&video, pixels, hud_visible, path);
         }
         if (keys.rumble && controller_focus) {
             if (!was_paused && sim_paused) {
@@ -2525,16 +2599,34 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
         if (sw || level != 8) {
             const unsigned char *lut = gamma[!!sw];
-            for (int i = 0; i < video.width * video.height; i++) {
-                uint32_t c = pixels[i];
-                pixels[i] = (c & 0xff000000u) | (uint32_t)lut[c >> 16 & 255] << 16 |
-                            (uint32_t)lut[c >> 8 & 255] << 8 | lut[c & 255];
-            }
+            sim_gamma(pixels, (size_t)video.scene_w * video.scene_h, lut);
+            if (hud_visible && video.hud_pixels)
+                sim_gamma(video.hud_pixels, (size_t)video.hud_w * video.hud_h, lut);
         }
-        SDL_UpdateTexture(video.texture, NULL, pixels, video.width * 4);
+        SDL_UpdateTexture(video.texture, NULL, pixels, video.scene_w * 4);
         SDL_RenderClear(ren);
         SDL_RenderTexture(ren, video.texture, NULL, NULL);
+        if (hud_visible && video.hud_texture) {
+            SDL_UpdateTexture(video.hud_texture, NULL, video.hud_pixels, video.hud_w * 4);
+            SDL_RenderTexture(ren, video.hud_texture, NULL, NULL);
+        }
+        Uint64 render_end = SDL_GetTicksNS();
         SDL_RenderPresent(ren);
+        if (!sim_paused && !display_scene_scale(*display) && video.height >= 1080 && !taking_shot) {
+            if (!(*display & DISPLAY_VSYNC)) render_end = SDL_GetTicksNS();
+            double ms = (render_end - render_begin) / 1000000.0;
+            render_ms = render_ms ? (7.0 * render_ms + ms) / 8.0 : ms;
+            if (!adapt_at) adapt_at = now + 350;
+            if (now >= adapt_at) {
+                int current = video.scene_h;
+                adaptive_height = render_ms > 24.0 ? SDL_max(480, current * 4 / 5) :
+                                  render_ms < 12.0 ? SDL_min(video.height, current * 5 / 4) : current;
+                adapt_at = now + (adaptive_height < current ? 350 : 1500);
+            }
+        } else {
+            render_ms = 0;
+            adapt_at = 0;
+        }
         if (sim_paused) SDL_Delay(10);
     }
     /* the objectives for the debriefing (0x1006977c: the player's group's shown ones, done and order byte) */
@@ -2635,6 +2727,7 @@ int main(int argc, char **argv)
         printf("usage: heavygear [<game folder>|--choose-folder] [-w] [--aspect=auto|4:3] [--hud=wide|original]\n"
                 "                 [--aa=0|4] [--vsync=0|1] [--resolution=480|720|960|1080|1440|2160|native]\n"
                 "                 [--videos=original|smooth|scanlines|crt|crt_curved]\n"
+                "                 [--render-scale=auto|100|75|50]\n"
                 "                 [--rudder-axis=N] [--throttle-axis=N]\n");
         return 0;
     }
@@ -2696,7 +2789,7 @@ int main(int argc, char **argv)
         if (audio_open()) fprintf(stderr, "no sound: %s\n", SDL_GetError());
     }
     if (script || !mission_override) {
-        fe = front_open(a, game);
+        fe = front_open(a, game, &display);
         if (!fe) {
             fprintf(stderr, "Could not initialize the front end.\n");
             exit_code = 1;

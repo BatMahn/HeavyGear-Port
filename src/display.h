@@ -9,15 +9,18 @@ enum {
     DISPLAY_AA4          = 1u << 2,
     DISPLAY_VSYNC        = 1u << 3,
     DISPLAY_HEIGHT_MASK  = 7u << 4,
-    DISPLAY_VIDEO_MASK   = 7u << 7
+    DISPLAY_VIDEO_MASK   = 7u << 7,
+    DISPLAY_SCALE_MASK   = 3u << 10
 };
 
-enum { DISPLAY_OPTION_COUNT = 6 };
+enum { DISPLAY_RESOLUTION_OPTION = 4, DISPLAY_FMV_OPTION, DISPLAY_SCALE_OPTION, DISPLAY_OPTION_COUNT };
 
 /* Parse a key=value setting. Invalid options leave the previous value intact. */
 int display_option(unsigned *settings, const char *option);
 int display_height(unsigned settings);
 int display_video_filter(unsigned settings);
+/* 0 selects automatic scene scaling. */
+int display_scene_scale(unsigned settings);
 /* A height of zero selects the drawable's backing pixels. */
 void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,
                          int *width, int *height, int *hud_width);

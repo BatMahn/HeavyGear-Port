@@ -13,6 +13,7 @@
 #include "career.h"
 #include "controls_screen.h"
 #include "debrief.h"
+#include "display.h"
 #include "shell.h"
 #include "shell_picture.h"
 #include "shell_tables.h"
@@ -282,6 +283,9 @@ struct front {
     int         t_ok;           /* the selected Tour of Duty mission generated successfully */
     shell_barracks bar;          /* the barracks' contents (src/barracks.h) */
     options     opt;             /* hgdif.cfg / hgsnd.cfg (src/options.h) */
+    unsigned   *display;
+    unsigned    display_draft;
+    int         display_press;
     controls_screen controls;
     char        dir[1100];       /* the game folder */
     uint64_t    credits_t0;
@@ -558,6 +562,7 @@ static void last_game(front *f)
 
 static void spinners_show(front *f)
 {
+    shell_display_set(f->sh, f->display_draft);
     for (int k = 0; k < OPT_COUNT; k++) {
         const char *const *t;
         int n = options_items(k, &t);
@@ -637,6 +642,8 @@ static void enter(front *f, int state)
     if (state == 0x10) training_fill(f);
     if (state == 0x40) {
         options_load(&f->opt, f->dir, 0);
+        f->display_draft = *f->display;
+        f->display_press = -1;
         spinners_show(f);
     }
     if (state == 0x41) controls_screen_open(&f->controls, f->sh, f->dir);
@@ -924,8 +931,15 @@ static void run(front *f, const action *act)
             }
             break;
         case OP_OPTIONS:
-            if (x->a == 0) { if (options_save(&f->opt, f->dir)) fprintf(stderr, "could not write the options\n"); }
-            else if (x->a == 1) options_from_blocks(&f->opt);
+            if (x->a == 0) {
+                if (options_save(&f->opt, f->dir)) fprintf(stderr, "could not write the options\n");
+                if (display_save(f->dir, f->display_draft, f->display_draft ^ *f->display))
+                    fprintf(stderr, "could not write the display options\n");
+                *f->display = f->display_draft;
+            } else if (x->a == 1) {
+                options_from_blocks(&f->opt);
+                f->display_draft = *f->display;
+            }
             else {
                 /* FUN_100e76b6 -> 0x100e7962: the row of 0x101c5888 for the machine's speed; a fast CPU's (200 and
                  * up: the row of 198) turns every detail on, the speakers off */
@@ -997,11 +1011,12 @@ static void run(front *f, const action *act)
     }
 }
 
-front *front_open(hg_archive *a, const char *game_dir)
+front *front_open(hg_archive *a, const char *game_dir, unsigned *display)
 {
     front *f = calloc(1, sizeof *f);
     if (!f) return NULL;
     f->a = a;
+    f->display = display;
     f->sh = shell_open(a);
     if (!f->sh) { free(f); return NULL; }
     /* the save, in whatever letter case the folder has it (a folder copied from Windows may say charinfo.hg1) */
@@ -1108,6 +1123,18 @@ void front_mouse(front *f, int x, int y, int down)
         return;
     }
     const char *b = shell_mouse(f->sh, x, y, down);
+    if (f->state == 0x40) {
+        int hit = shell_display_hit(x, y);
+        if (pressed) f->display_press = hit;
+        if (released && f->display_press >= 0) {
+            if (hit == f->display_press) {
+                f->display_draft = display_cycle(f->display_draft, DISPLAY_RESOLUTION_OPTION + hit / 2, hit & 1 ? 1 : -1);
+                shell_display_set(f->sh, f->display_draft);
+            }
+            f->display_press = -1;
+            return;
+        }
+    }
     if (f->state == 0x41) {
         if (released && controls_screen_mouse(&f->controls, f->sh, f->dir, b, x, y))
             enter(f, f->var[3]);
@@ -1182,6 +1209,7 @@ void front_cancel_mouse(front *f)
 {
     shell_cancel_mouse(f->sh);
     f->mouse_down = f->mouse_ignored = f->g_mouse = 0;
+    f->display_press = -1;
     f->g_drag = -1;
     f->g_detail_press = SHELL_DETAIL_NONE;
 }

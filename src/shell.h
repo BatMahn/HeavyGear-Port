@@ -27,6 +27,9 @@ const char *shell_screen(const shell *s);
 const char *shell_mouse(shell *s, int x, int y, int down);
 void   shell_cancel_mouse(shell *s);
 int    shell_button_at(const shell *s, int x, int y);
+/* The display spinners on Combat Variables. Hit returns a button index, or -1. */
+void   shell_display_set(shell *s, unsigned settings);
+int    shell_display_hit(int x, int y);
 /* the campaign table entry (0x101ace60; 1..32 the story's missions, 35..38 training) the briefing screens show;
  * loads its BRF. 0 on success. */
 int    shell_set_mission(shell *s, int entry);

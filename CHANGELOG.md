@@ -2,6 +2,12 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.3.1 (2026-12-02)
+
+- Auto adjusts the 3D render scale at 1080p and above to keep frame times down. Fixed scales are available in Display.
+- Cockpit panels are 20% smaller at 1080p and above and keep their widescreen anchors.
+- Render Resolution, FMV Filter and 3D Render Scale are available from Game Options before launching a mission.
+
 ## v1.3.0 (2026-12-02)
 
 - Missions render at 1080p by default and add 1440p, 2160p and Native (Retina) settings. Existing resolution choices carry forward.

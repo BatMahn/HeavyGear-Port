@@ -6,6 +6,7 @@
 
 #include "barracks.h"
 #include "brf.h"
+#include "display.h"
 #include "garage.h"
 #include "pcx.h"
 #include "shell_picture.h"
@@ -104,6 +105,7 @@ struct shell {
     struct { int on, x0, y0, x1, y1, max, cursor; char text[64]; } edit;
     struct { int on, x0, y0, x1, y1; char text[512]; } box;
     struct { int layer, x0, y0, x1, y1; char text[64]; } tbox[SHELL_TBOXES];   /* more FUN_100140a7 boxes */
+    unsigned display;
     struct { int on, x0, y0, x1, y1, colour; char text[1024]; } area[SHELL_AREAS];   /* shell_area_set */
     char        hidden[16][9];   /* buttons not shown (FUN_1000fdec: the button's +0x88) */
     int         nhidden;
@@ -1741,6 +1743,46 @@ static void draw_text_boxes(shell *s, uint32_t *out, int layer)
             text_left(s, out, 9, 0xfe, s->tbox[i].x0, s->tbox[i].y0, s->tbox[i].x1, s->tbox[i].y1, s->tbox[i].text);
 }
 
+enum { DISPLAY_LEFT = 144, DISPLAY_RIGHT = 265, DISPLAY_TOP = 382, DISPLAY_ROW = 26, DISPLAY_BOX = 22 };
+
+void shell_display_set(shell *s, unsigned settings) { s->display = settings; }
+
+int shell_display_hit(int x, int y)
+{
+    int offset = y - DISPLAY_TOP;
+    if (x < DISPLAY_LEFT || x > DISPLAY_RIGHT || offset < 0 || offset % DISPLAY_ROW >= DISPLAY_BOX) return -1;
+    int row = offset / DISPLAY_ROW;
+    if (DISPLAY_RESOLUTION_OPTION + row >= DISPLAY_OPTION_COUNT) return -1;
+    return row * 2 + (x >= (DISPLAY_LEFT + DISPLAY_RIGHT) / 2);
+}
+
+static void draw_display_options(shell *s, uint32_t *out)
+{
+    int hover = shell_display_hit(s->mx, s->my);
+    for (int option = DISPLAY_RESOLUTION_OPTION; option < DISPLAY_OPTION_COUNT; option++) {
+        int row = option - DISPLAY_RESOLUTION_OPTION;
+        int y = DISPLAY_TOP + row * DISPLAY_ROW;
+        int middle = (DISPLAY_LEFT + DISPLAY_RIGHT) / 2;
+        for (int dy = 0; dy < DISPLAY_BOX; dy++)
+            for (int x = DISPLAY_LEFT; x <= DISPLAY_RIGHT; x++) {
+                bool border = x == DISPLAY_LEFT || x == DISPLAY_RIGHT || dy == 0 || dy == DISPLAY_BOX - 1;
+                int button = row * 2 + (x >= middle);
+                out[(y + dy) * 640 + x] = border ? 0xff314e6bu : button == hover ? 0xff214369u : 0xff152b47u;
+            }
+        const char *label = option == DISPLAY_RESOLUTION_OPTION ? "Resolution" : display_label(option);
+        text_left(s, out, 9, 0xfe, 26, y + 4, DISPLAY_LEFT - 3, y + DISPLAY_BOX - 1, label);
+        text_center(s, out, 9, 0xfe, DISPLAY_LEFT + 16, y + 4, DISPLAY_RIGHT - 16, y + DISPLAY_BOX - 1,
+                    display_choice(s->display, option));
+        for (int j = -5; j <= 5; j++) {
+            int len = 6 - abs(j);
+            for (int i = 0; i < len; i++) {
+                out[(y + DISPLAY_BOX / 2 + j) * 640 + DISPLAY_LEFT + 13 - i] = 0xff76d3f6u;
+                out[(y + DISPLAY_BOX / 2 + j) * 640 + DISPLAY_RIGHT - 13 + i] = 0xff76d3f6u;
+            }
+        }
+    }
+}
+
 void shell_draw(shell *s, uint32_t *out)
 {
     for (int i = 0; i < 640 * 480; i++) out[i] = 0xff000000u;
@@ -1969,6 +2011,7 @@ void shell_draw(shell *s, uint32_t *out)
         text_left(s, out, 9, 0xfe, s->edit.x0, s->edit.y0, s->edit.x1, s->edit.y1, t);
     }
     if (s->box.on) text_left(s, out, 9, 0xfe, s->box.x0, s->box.y0, s->box.x1, s->box.y1, s->box.text);
+    if (s->nlay == 1 && !strcmp(scr, "B64UNDER")) draw_display_options(s, out);
     if (s->nlay > 1) draw_text_boxes(s, out, 2);
     for (int i = 0; i < SHELL_AREAS; i++)
         if (s->area[i].on)

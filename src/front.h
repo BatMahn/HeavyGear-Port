@@ -24,7 +24,7 @@ typedef struct front front;
 enum { FRONT_RUN, FRONT_QUIT, FRONT_LAUNCH, FRONT_MOVIE };
 
 /* game_dir: where CHARINFO.HG1 lives (the game folder) */
-front *front_open(hg_archive *a, const char *game_dir);
+front *front_open(hg_archive *a, const char *game_dir, unsigned *display);
 void   front_close(front *f);
 void   front_mouse(front *f, int x, int y, int down);
 void   front_cancel_mouse(front *f);

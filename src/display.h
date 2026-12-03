@@ -10,10 +10,18 @@ enum {
     DISPLAY_VSYNC        = 1u << 3,
     DISPLAY_HEIGHT_MASK  = 7u << 4,
     DISPLAY_VIDEO_MASK   = 7u << 7,
-    DISPLAY_SCALE_MASK   = 3u << 10
+    DISPLAY_SCALE_MASK   = 3u << 10,
+    DISPLAY_GPU_MASK     = 3u << 12
 };
 
-enum { DISPLAY_RESOLUTION_OPTION = 4, DISPLAY_FMV_OPTION, DISPLAY_SCALE_OPTION, DISPLAY_OPTION_COUNT };
+enum { DISPLAY_RESOLUTION_OPTION = 4, DISPLAY_FMV_OPTION, DISPLAY_SCALE_OPTION,
+       DISPLAY_GPU_OPTION, DISPLAY_OPTION_COUNT,
+#ifdef _WIN32
+       DISPLAY_MENU_COUNT = DISPLAY_OPTION_COUNT
+#else
+       DISPLAY_MENU_COUNT = DISPLAY_GPU_OPTION
+#endif
+};
 
 /* Parse a key=value setting. Invalid options leave the previous value intact. */
 int display_option(unsigned *settings, const char *option);
@@ -21,6 +29,8 @@ int display_height(unsigned settings);
 int display_video_filter(unsigned settings);
 /* 0 selects automatic scene scaling. */
 int display_scene_scale(unsigned settings);
+/* NULL selects the platform's automatic GPU backend order. */
+const char *display_gpu_driver(unsigned settings);
 /* A height of zero selects the drawable's backing pixels. */
 void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,
                          int *width, int *height, int *hud_width);

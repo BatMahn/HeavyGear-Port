@@ -29,7 +29,9 @@ static const display_setting options[DISPLAY_OPTION_COUNT] = {
                        {"original", "smooth", "scanlines", "crt", "crt_curved"},
                        {"Original", "Smooth", "Scanlines", "CRT", "Curved CRT"}},
     [DISPLAY_SCALE_OPTION] = {"render-scale", "3D Render Scale", DISPLAY_SCALE_MASK, 4,
-                             {"auto", "100", "75", "50"}, {"Auto", "100%", "75%", "50%"}}
+                             {"auto", "100", "75", "50"}, {"Auto", "100%", "75%", "50%"}},
+    [DISPLAY_GPU_OPTION] = {"gpu", "GPU (Restart)", DISPLAY_GPU_MASK, 3,
+                            {"auto", "vulkan", "dx12"}, {"Auto", "Vulkan", "DirectX 12"}}
 };
 
 static unsigned step(const display_setting *setting)
@@ -58,6 +60,12 @@ int display_scene_scale(unsigned settings)
 {
     static const int percents[] = {0, 100, 75, 50};
     return percents[choice_index(settings, &options[DISPLAY_SCALE_OPTION])];
+}
+
+const char *display_gpu_driver(unsigned settings)
+{
+    static const char *const drivers[] = {NULL, "vulkan", "direct3d12"};
+    return drivers[choice_index(settings, &options[DISPLAY_GPU_OPTION])];
 }
 
 void display_render_size(unsigned settings, int pixels_w, int pixels_h, int max_texture,

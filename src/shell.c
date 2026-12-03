@@ -1756,7 +1756,11 @@ static void draw_text_boxes(shell *s, uint32_t *out, int layer)
             text_left(s, out, 9, 0xfe, s->tbox[i].x0, s->tbox[i].y0, s->tbox[i].x1, s->tbox[i].y1, s->tbox[i].text);
 }
 
-enum { DISPLAY_LEFT = 144, DISPLAY_RIGHT = 265, DISPLAY_TOP = 382, DISPLAY_ROW = 26, DISPLAY_BOX = 22 };
+enum {
+    DISPLAY_LEFT = 144, DISPLAY_RIGHT = 265, DISPLAY_TOP = 382,
+    DISPLAY_ROW = DISPLAY_MENU_COUNT > DISPLAY_GPU_OPTION ? 23 : 26,
+    DISPLAY_BOX = DISPLAY_ROW - 4
+};
 
 void shell_display_set(shell *s, unsigned settings) { s->display = settings; }
 
@@ -1765,14 +1769,14 @@ int shell_display_hit(int x, int y)
     int offset = y - DISPLAY_TOP;
     if (x < DISPLAY_LEFT || x > DISPLAY_RIGHT || offset < 0 || offset % DISPLAY_ROW >= DISPLAY_BOX) return -1;
     int row = offset / DISPLAY_ROW;
-    if (DISPLAY_RESOLUTION_OPTION + row >= DISPLAY_OPTION_COUNT) return -1;
+    if (DISPLAY_RESOLUTION_OPTION + row >= DISPLAY_MENU_COUNT) return -1;
     return row * 2 + (x >= (DISPLAY_LEFT + DISPLAY_RIGHT) / 2);
 }
 
 static void draw_display_options(shell *s, uint32_t *out)
 {
     int hover = shell_display_hit(s->mx, s->my);
-    for (int option = DISPLAY_RESOLUTION_OPTION; option < DISPLAY_OPTION_COUNT; option++) {
+    for (int option = DISPLAY_RESOLUTION_OPTION; option < DISPLAY_MENU_COUNT; option++) {
         int row = option - DISPLAY_RESOLUTION_OPTION;
         int y = DISPLAY_TOP + row * DISPLAY_ROW;
         int middle = (DISPLAY_LEFT + DISPLAY_RIGHT) / 2;

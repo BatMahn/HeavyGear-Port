@@ -14,7 +14,7 @@ typedef struct {
 } raster_gpu_view;
 
 /* The window's renderer and the mission targets use the same SDL GPU device. */
-SDL_Renderer *raster_gpu_renderer(SDL_Window *window);
+SDL_Renderer *raster_gpu_renderer(SDL_Window *window, const char *driver);
 raster_gpu *raster_gpu_create(SDL_Renderer *renderer);
 void raster_gpu_destroy(raster_gpu *gpu);
 bool raster_gpu_make_view(raster_gpu *gpu, raster_gpu_view *view, raster_target *target, int w, int h);

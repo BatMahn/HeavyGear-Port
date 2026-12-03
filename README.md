@@ -296,9 +296,13 @@ joystick indices. The default throttle direction is full at the negative end and
   render time. **100%** renders the scene at the selected resolution, and **75%** and **50%** set fixed scales.
   The HUD draws at the selected resolution, and the secondary camera renders at the size of its panel. The cockpit
   panels are 20% smaller at 1080p and above. Use `--render-scale=auto|100|75|50` for one session.
-- The game renders both graphics looks through SDL GPU using Vulkan on Windows and Linux, or Metal on macOS.
-  The Software look uses the original palette and lighting tables. The Direct3D look uses the original 3D textures,
-  filtering, and alpha blending. The CPU rasterizer is available as a fallback with `SDL_RENDER_DRIVER=software`.
+- On Windows, **GPU (Restart)** in **Esc → Combat Variables** or the in-mission Display menu offers **Auto**,
+  **Vulkan**, and **DirectX 12**. Accept the setting and restart Heavy Gear to apply it. Auto tries Vulkan first.
+  If the preferred backend fails to initialize, the game tries the other GPU backend before falling back to CPU
+  rendering. Use `--gpu=auto|vulkan|dx12` for one launch.
+- Both graphics looks use the selected GPU backend (Vulkan on Linux, Metal on macOS). The Software look uses the
+  original palette and lighting tables. The Direct3D look uses the original 3D textures, filtering, and alpha blending.
+  You can force CPU rendering with `SDL_RENDER_DRIVER=software`.
 - The Wide HUD layout keeps the retail compass and throttle artwork and anchors the instruments toward the screen
   edges. **Original** keeps the retail placement. The system cursor is hidden during active flight.
 - **FMV Filter** sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses

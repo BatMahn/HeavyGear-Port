@@ -34,7 +34,7 @@ int main(void)
     hud_state hud = {0};
     CHECK(escmenu_pick(ESCMENU_MAIN, 6, &vals) == ESCMENU_OPEN_DISPLAY);
     escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
-    CHECK(hud.nmenu == 8 && !strcmp(hud.menu[0].vtext, "Auto") && !strcmp(hud.menu[2].vtext, "Off"));
+    CHECK(hud.nmenu == DISPLAY_MENU_COUNT + 1 && !strcmp(hud.menu[0].vtext, "Auto") && !strcmp(hud.menu[2].vtext, "Off"));
     CHECK(escmenu_pick(ESCMENU_DISPLAY, 3, &vals) == ESCMENU_STEP);
     CHECK(vals.display == (DISPLAY_ORIGINAL_HUD | DISPLAY_AA4));
     escmenu_fill(&hud, ESCMENU_DISPLAY, &vals);
@@ -82,7 +82,23 @@ int main(void)
     CHECK(display_scene_scale(vals.display) == 0);
     CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_STEP && display_scene_scale(vals.display) == 100);
     escmenu_move(ESCMENU_DISPLAY, 1, &vals);
+#ifdef _WIN32
+    CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_STEP);
+    CHECK(!strcmp(display_gpu_driver(vals.display), "vulkan"));
+    CHECK(escmenu_adjust(ESCMENU_DISPLAY, 1, &vals) == ESCMENU_STEP);
+    CHECK(!strcmp(display_gpu_driver(vals.display), "direct3d12"));
+    escmenu_move(ESCMENU_DISPLAY, 1, &vals);
+#endif
     CHECK(escmenu_activate(ESCMENU_DISPLAY, &vals) == ESCMENU_COMMIT);
+    unsigned gpu = display_load(dir);
+    CHECK(display_gpu_driver(gpu) == NULL);
+    CHECK(!display_option(&gpu, "gpu=dx12"));
+    CHECK(display_option(&gpu, "gpu=bad") == -1);
+    CHECK(!display_save(dir, gpu, DISPLAY_GPU_MASK));
+    gpu = display_load(dir);
+    CHECK(!strcmp(display_gpu_driver(gpu), "direct3d12") && display_height(gpu) == 720);
+    CHECK(!strcmp(display_choice(gpu, DISPLAY_GPU_OPTION), "DirectX 12"));
+    CHECK(display_gpu_driver(display_cycle(gpu, DISPLAY_GPU_OPTION, 1)) == NULL);
     vals.sel = 2;
     escmenu_move(ESCMENU_AUDIO, 1, &vals);
     CHECK(vals.sel == 4 && escmenu_activate(ESCMENU_AUDIO, &vals) == ESCMENU_COMMIT);

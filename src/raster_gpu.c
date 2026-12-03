@@ -1,5 +1,8 @@
 #include "raster_gpu.h"
 #include "raster_gpu_shaders.h"
+#ifdef _WIN32
+#include "raster_gpu_dxil.h"
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -65,14 +68,18 @@ static void *reserve(void *data, size_t *capacity, size_t count, size_t size)
     return allocation;
 }
 
-SDL_Renderer *raster_gpu_renderer(SDL_Window *window)
+SDL_Renderer *raster_gpu_renderer(SDL_Window *window, const char *driver)
 {
     SDL_PropertiesID props = SDL_CreateProperties();
     if (!props) return NULL;
     SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, "gpu");
     SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    if (driver) SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
     SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true);
     SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN, true);
+#ifdef _WIN32
+    SDL_SetBooleanProperty(props, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
+#endif
     SDL_Renderer *renderer = SDL_CreateRendererWithProperties(props);
     SDL_DestroyProperties(props);
     return renderer;
@@ -80,13 +87,23 @@ SDL_Renderer *raster_gpu_renderer(SDL_Window *window)
 
 static SDL_GPUShader *make_shader(SDL_GPUDevice *device, bool vertex, bool shadow)
 {
-    bool metal = SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_MSL;
+    SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
+    bool metal = formats & SDL_GPU_SHADERFORMAT_MSL;
     SDL_GPUShaderCreateInfo info = {
         .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
         .stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT,
         .num_samplers = vertex || shadow ? 0 : 2,
         .num_uniform_buffers = vertex || shadow ? 0 : 1
     };
+#ifdef _WIN32
+    if (formats & SDL_GPU_SHADERFORMAT_DXIL) {
+        info.format = SDL_GPU_SHADERFORMAT_DXIL;
+        info.code = vertex ? mission_vert_dxil : shadow ? mission_shadow_dxil : mission_frag_dxil;
+        info.code_size = vertex ? sizeof mission_vert_dxil : shadow ? sizeof mission_shadow_dxil : sizeof mission_frag_dxil;
+        info.entrypoint = "main";
+        return SDL_CreateGPUShader(device, &info);
+    }
+#endif
     if (metal) {
         info.code = (const uint8_t *)mission_msl;
         info.code_size = sizeof mission_msl - 1;
@@ -176,7 +193,8 @@ raster_gpu *raster_gpu_create(SDL_Renderer *renderer)
                 .depth_stencil_state = {.compare_op = SDL_GPU_COMPAREOP_GREATER,
                                          .enable_depth_test = i == PIPE_SOLID || i == PIPE_NO_WRITE || i == PIPE_SHADOW,
                                          .enable_depth_write = i == PIPE_SOLID || i == PIPE_SHADOW},
-                .target_info = {&color, 1, gpu->depth_format, i != PIPE_TONE}
+                .target_info = {.color_target_descriptions = &color, .num_color_targets = 1,
+                                .depth_stencil_format = gpu->depth_format, .has_depth_stencil_target = i != PIPE_TONE}
             };
             gpu->pipeline[i] = SDL_CreateGPUGraphicsPipeline(device, &info);
             if (!gpu->pipeline[i]) break;

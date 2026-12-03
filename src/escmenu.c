@@ -47,15 +47,15 @@ void escmenu_fill(hud_state *hs, int m, const escmenu_vals *v)
         hs->menu[4].type = HUD_MENU_EXIT; hs->menu[4].text = "Accept";
     } else if (m == ESCMENU_DISPLAY) {
         hs->menu_title = "DISPLAY";
-        hs->nmenu = DISPLAY_OPTION_COUNT + 1;
-        for (int i = 0; i < DISPLAY_OPTION_COUNT; i++) {
+        hs->nmenu = DISPLAY_MENU_COUNT + 1;
+        for (int i = 0; i < DISPLAY_MENU_COUNT; i++) {
             hs->menu[i].type = HUD_MENU_ITEM;
             hs->menu[i].text = display_label(i);
             hs->menu[i].kind = HUD_MENU_CHOICE;
             hs->menu[i].vtext = display_choice(v ? v->display : 0, i);
         }
-        hs->menu[DISPLAY_OPTION_COUNT].type = HUD_MENU_EXIT;
-        hs->menu[DISPLAY_OPTION_COUNT].text = "Accept";
+        hs->menu[DISPLAY_MENU_COUNT].type = HUD_MENU_EXIT;
+        hs->menu[DISPLAY_MENU_COUNT].text = "Accept";
     } else {
         static const char *const items[4] = {"Particles", "Shadows", "Multiple Lights", "Joystick Auto Center"};
         hs->menu_title = "COMBAT VARIABLES";
@@ -92,7 +92,7 @@ static int change_value(int m, int digit, int direction, escmenu_vals *v)
         return ESCMENU_STEP;
     }
     if (m == ESCMENU_DISPLAY) {
-        if (digit < 1 || digit > DISPLAY_OPTION_COUNT) return ESCMENU_NONE;
+        if (digit < 1 || digit > DISPLAY_MENU_COUNT) return ESCMENU_NONE;
         v->sel = digit - 1;
         v->display = display_cycle(v->display, v->sel, direction);
         return ESCMENU_STEP;

@@ -188,7 +188,7 @@ static int fx_vehicle_pos(void *ctx, int u, float p[3])
  * its shots striking side-1 vehicles (+0x15, 0x100191d7) x 100 / its shots (+0x13, at least 1; held to 100), Hits
  * Taken every shot striking its vehicle (+0x1b), Squad-mate Kills the kills of side-1 vehicles of kinds 1, 2, 3, 8,
  * 10 by the squad's slots 1 and 2 (+0x8a..), Squad-mates Killed those two slots' deaths (+0x142 / +0x144) */
-static struct { int kills, shots, hits, taken, mate_kills; } stat;
+static struct { int kills, shots, hits, taken, mate_kills; } mission_stats;
 static int stat_mates_lost, stat_slot_lost[3];
 static char stat_objectives[2048];
 static debrief_in stat_result;   /* the debriefing's score input (hgmsn.cfg's objectives, HGCAR +0x48.. / +0x1e) */
@@ -282,7 +282,7 @@ static void battle_hit_vehicle(void *ctx, int id, int owner)
     if (id < 0 || id >= b->us->n || owner < 0 || owner >= b->us->n) return;
     const unit *o = &b->us->u[owner];
     b->us->u[id].hit_group = battle_group(b, owner) + 1;
-    if (o->player && b->us->u[id].side == 1) stat.hits++;
+    if (o->player && b->us->u[id].side == 1) mission_stats.hits++;
 }
 
 /* the objectives' view of the sim */
@@ -494,7 +494,7 @@ static void ob_announce(void *ctx, int group, int k, int state)
 static void snd_fire(void *ctx, int owner, int type, const float at[3])
 {
     battle *b = ctx;
-    if (owner == snd_player) stat.shots++;
+    if (owner == snd_player) mission_stats.shots++;
     const gear_weapon_stats *st = &gear_weapon_stat[type];
     if ((type == 27 || type == 41 || type == 42) && snd_player >= 0 && b->us->ticks >= b->missile_warning_until &&
         (b->us->u[snd_player].cb.gr.pilot & PILOT_BIT(PILOT_MISSILE_WARNING))) {
@@ -625,7 +625,7 @@ static void snd_impact(void *ctx, int owner, int type, int victim, int pen, cons
 {
     battle *b = ctx;
     unsigned fl = 0;
-    if (victim >= 0 && victim == snd_player) stat.taken++;
+    if (victim >= 0 && victim == snd_player) mission_stats.taken++;
     /* a vehicle's own hit sound (0x1005c1f8): pierced, the weapon's +0xc2; deflected, AFXWISTB (the player's: AFXWISTB
      * or AFXWISHR at -20 dB). The player's flat at priority 0x50, others placed at twice their offset, priority 10 */
     if (pen >= 0) {
@@ -716,10 +716,10 @@ static void on_killed(void *ctx, int victim, int owner)
     }
     if (owner < 0 || owner >= b->us->n || b->us->u[victim].side != 1) return;
     int os = squad_slot(b->us, owner);
-    if (owner == snd_player && (k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 8 || k == 10)) stat.kills++;
+    if (owner == snd_player && (k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 8 || k == 10)) mission_stats.kills++;
     /* the slots' kills count victims whose record's +0x18 has 0x1400 (0x10059e9d; the GPS's +0x1a) */
     else if ((os == 1 || os == 2) && (b->us->u[victim].vflags & 0x1400) &&
-             (k == 1 || k == 2 || k == 3 || k == 8 || k == 10)) stat.mate_kills++;
+             (k == 1 || k == 2 || k == 3 || k == 8 || k == 10)) mission_stats.mate_kills++;
 }
 
 typedef struct { const gearmodel *gm; const sim_gear *g; } mount_ctx;
@@ -1391,7 +1391,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         }
     }
     if (parts) particles_set_sound(parts, laser_sound, NULL);
-    memset(&stat, 0, sizeof stat);
+    memset(&mission_stats, 0, sizeof mission_stats);
     memset(&stat_result, 0, sizeof stat_result);
     stat_mates_lost = 0;
     memset(stat_slot_lost, 0, sizeof stat_slot_lost);
@@ -1567,7 +1567,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     SDL_JoystickID last_stick = 0;
     for (int run = 1; run;) {
         bool was_paused = paused || background || (!mpg && menu < 0);
-        int shots_before = stat.shots, taken_before = stat.taken;
+        int shots_before = mission_stats.shots, taken_before = mission_stats.taken;
         bool bumped_frame = false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -2784,13 +2784,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 controller_rumble(&controller, 0, 0, 0);
                 feedback_until = 0;
             } else if (!sim_paused && !menu) {
-                if (taken_before != stat.taken) {
+                if (taken_before != mission_stats.taken) {
                     controller_rumble(&controller, 36000, 42000, 190);
                     feedback_until = (unsigned)sim_ticks + 38;
                 } else if ((unsigned)sim_ticks >= feedback_until && bumped_frame) {
                     controller_rumble(&controller, 28000, 4000, 125);
                     feedback_until = (unsigned)sim_ticks + 25;
-                } else if ((unsigned)sim_ticks >= feedback_until && shots_before != stat.shots) {
+                } else if ((unsigned)sim_ticks >= feedback_until && shots_before != mission_stats.shots) {
                     controller_rumble(&controller, 6000, 23000, 50);
                     feedback_until = (unsigned)sim_ticks + 10;
                 }
@@ -2870,14 +2870,14 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     }
     /* the objectives for the debriefing (0x1006977c: the player's group's shown ones, done and order byte) */
     stat_result.n = 0;
-    stat_result.kills = stat.kills;
+    stat_result.kills = mission_stats.kills;
     stat_result.crit_zones = pcp->crit_zones;
     stat_result.crit_hits = pcp->crit_hits;
     stat_result.cockpit_hit = pcp->cockpit_hit;
     stat_result.design_stealth = g.stealth;
-    stat_result.shots = stat.shots;
-    stat_result.hits = stat.hits;
-    stat_result.hits_taken = stat.taken;
+    stat_result.shots = mission_stats.shots;
+    stat_result.hits = mission_stats.hits;
+    stat_result.hits_taken = mission_stats.taken;
     stat_result.fire_at_player = us.fire_at_player;
     stat_result.valid = 1;
     for (int k = 0; has_mtbl && k < world_mission(w)->mtbl[objective_group].nobj && stat_result.n < DEBRIEF_MAX; k++) {
@@ -2902,7 +2902,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     if (mpg) {   /* the scores (0x10035105) */
         mp_end(mpg);
         mp_outcome = outcome;
-        stat.kills += mp_enemy_kills(mpg, mp_slot(mpg));
+        mission_stats.kills += mp_enemy_kills(mpg, mp_slot(mpg));
         mp_results[0] = 0;
         for (int k = 0; k < mp_count(mpg); k++) {
             printf("mp score %d %s %d\n", k, mp_name(mpg, k), mp_score(mpg, k));
@@ -2962,6 +2962,30 @@ release_mission:
     return mission_error ? MISSION_ERROR : quit || fled ? MISSION_EXIT : result;
 }
 
+#ifdef _WIN32
+static SDL_Renderer *windows_gpu_renderer(SDL_Window *window, unsigned display)
+{
+    /* Keep Vulkan as the default for existing installations. */
+    const char *preferred = display_gpu_driver(display);
+    const char *first = preferred ? preferred : "vulkan";
+    const char *drivers[] = {first, !strcmp(first, "vulkan") ? "direct3d12" : "vulkan"};
+    for (size_t i = 0; i < SDL_arraysize(drivers); i++) {
+        SDL_Renderer *renderer = raster_gpu_renderer(window, drivers[i]);
+        if (renderer) {
+            /* Verify the mission pipelines before committing to the renderer. */
+            raster_gpu *probe = raster_gpu_create(renderer);
+            if (probe) {
+                raster_gpu_destroy(probe);
+                return renderer;
+            }
+        }
+        fprintf(stderr, "Could not initialize %s for 3D rendering: %s\n", drivers[i], SDL_GetError());
+        if (renderer) SDL_DestroyRenderer(renderer);
+    }
+    return NULL;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--help")) {
@@ -2969,6 +2993,9 @@ int main(int argc, char **argv)
                 "                 [--aa=0|4] [--vsync=0|1] [--resolution=480|720|960|1080|1440|2160|native]\n"
                 "                 [--videos=original|smooth|scanlines|crt|crt_curved]\n"
                 "                 [--render-scale=auto|100|75|50]\n"
+#ifdef _WIN32
+                "                 [--gpu=auto|vulkan|dx12]\n"
+#endif
                 "                 [--rudder-axis=N] [--throttle-axis=N]\n");
         return 0;
     }
@@ -3083,10 +3110,21 @@ int main(int argc, char **argv)
     win = SDL_CreateWindow("Heavy Gear", 1280, 960, flags);
     const char *driver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
     if (win && (!driver || !strcmp(driver, "gpu"))) {
-        ren = raster_gpu_renderer(win);
+#ifdef _WIN32
+        if (!SDL_GetHint(SDL_HINT_GPU_DRIVER))
+            ren = windows_gpu_renderer(win, display);
+        else
+#endif
+            ren = raster_gpu_renderer(win, NULL);
         if (!ren) fprintf(stderr, "SDL GPU renderer unavailable: %s\n", SDL_GetError());
     }
-    if (win && !ren && (!driver || strcmp(driver, "gpu"))) ren = SDL_CreateRenderer(win, driver);
+    if (win && !ren && (!driver || strcmp(driver, "gpu"))) {
+#ifdef _WIN32
+        ren = SDL_CreateRenderer(win, driver ? driver : "software");
+#else
+        ren = SDL_CreateRenderer(win, driver);
+#endif
+    }
     if (!win || !ren) {
         fprintf(stderr, "Could not create the game window: %s\n", SDL_GetError());
         exit_code = 1;
@@ -3241,18 +3279,18 @@ int main(int argc, char **argv)
             if (fn) netg = NULL;   /* the front end still owns the LAN session */
             if (res == MISSION_ERROR) { exit_code = 1; break; }
             if (res == MISSION_EXIT) { run = 0; continue; }
-            int hit_rate = stat.shots ? SDL_min(100, (int)((long long)stat.hits * 100 / stat.shots)) : 0;
+            int hit_rate = mission_stats.shots ? SDL_min(100, (int)((long long)mission_stats.hits * 100 / mission_stats.shots)) : 0;
             char st[256];
             if (fn) {
                 snprintf(st, sizeof st, "Vehicle Kills: %d\nHit Rate: %d%%\nHits Taken: %d\nDeaths: %d",
-                         stat.kills, hit_rate, stat.taken, stat_result.deaths);
+                         mission_stats.kills, hit_rate, mission_stats.taken, stat_result.deaths);
                 front_mp_over(fe, mp_outcome, mp_results, stat_objectives, st);
             } else {
                 front_squad_lost(fe, stat_slot_lost[1], stat_slot_lost[2]);
                 front_mission_result(fe, &stat_result);
                 front_mission_over(fe, res);
                 snprintf(st, sizeof st, "Vehicle Kills: %d\nHit Rate: %d%%\nHits Taken: %d\nSquad-mate Kills: %d\nSquad-mates Killed: %d",
-                         stat.kills, hit_rate, stat.taken, stat.mate_kills, stat_mates_lost);
+                         mission_stats.kills, hit_rate, mission_stats.taken, mission_stats.mate_kills, stat_mates_lost);
                 front_mission_stats(fe, st);
                 front_mission_objectives(fe, stat_objectives);
             }

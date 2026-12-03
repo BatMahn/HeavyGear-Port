@@ -25,6 +25,8 @@ enum { HUD_RADAR_FRIEND, HUD_RADAR_ENEMY, HUD_RADAR_NEUTRAL, HUD_RADAR_NAV, HUD_
 enum { HUD_MENU_ITEM = 5, HUD_MENU_SPACER = 3, HUD_MENU_EXIT = 6 };
 enum { HUD_MENU_SLIDER = 1, HUD_MENU_CHOICE = 2 };
 enum { HUD_MFD_W = 103, HUD_MFD_H = 81 };
+enum { HUD_TILE_SHIFT = 7, HUD_TILE_SIZE = 1 << HUD_TILE_SHIFT, HUD_TILE_COUNT = 64 };
+typedef struct { uint64_t rows[HUD_TILE_COUNT]; } hud_tiles;
 
 typedef struct {
     float heading;              /* the engine's degrees */
@@ -70,8 +72,7 @@ typedef struct {
     int   hud_off;              /* 0x10118e90 == 0 (F11, or the map): no window draws, the message bar and warn do */
     hg_hud_layout layout;
     int   inset_radar;          /* the stock mission's radar zoom / display permission (hgdif.cfg +9) */
-    const uint32_t *inset;      /* a 103 x 81 secondary camera image at the retail placement */
-    int   inset_texture;        /* the game presents the GPU camera beneath the HUD */
+    int   inset_camera;         /* the game presents the secondary camera beneath the HUD */
     const char *warn;           /* 0x10056944's line (e.g. "SATELLITE UPLINK NOT FUNCTIONING"), NULL none */
     int paused;                 /* draw the manual pause overlay even with the instruments hidden */
     int   frame;                /* animation counter (the nav marker's frames) */
@@ -104,7 +105,7 @@ void hud_set_gear(hud *h, hg_archive *a, const gear *g, int selected);
 void hud_free(hud *h);
 /* draw over color (w x h, 0xAARRGGBB) with the mission palette */
 void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact, int overlay,
-              const uint8_t (*pal)[3], const hud_state *st);
+              const uint8_t (*pal)[3], const hud_state *st, hud_tiles *tiles);
 void hud_inset_rect(int canvas_w, int original, int compact, float rect[4]);
 /* a state with nothing but the heading and the speed (the viewer) */
 void hud_state_simple(hud_state *st, float heading, float kph);

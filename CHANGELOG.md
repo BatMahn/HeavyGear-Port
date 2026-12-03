@@ -2,6 +2,12 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.2 (2026-12-03)
+
+- Draw the mission HUD at the selected output resolution and render the secondary camera at its displayed size.
+- Restore the retail compass and throttle artwork in the Wide HUD layout.
+- Hide the system cursor during active flight and restore it for menus and when leaving the mission.
+
 ## v1.4.1 (2026-12-03)
 
 - Install the XTEST development headers required to build SDL on the Linux release runner.

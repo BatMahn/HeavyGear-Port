@@ -71,6 +71,7 @@ struct hud {
     const uint8_t *rm;        /* the current remap table, or NULL */
     int      tpx, tpy;        /* 0x1014cab0 / 4: the target's projection as window 12's draw last left it (0, 0 at first) */
     uint32_t *color;
+    hud_tiles *tiles;
     const uint8_t (*pal)[3];
     int      width, height, canvas_w, offset;
     int      compact, overlay, panel, anchor_x, anchor_y;
@@ -224,6 +225,16 @@ static int pixel_y(const hud *h, int y)
     return (y * h->height + unit - 1) / unit;
 }
 
+/* Track the occupied part of the native overlay so the presenter can upload it in small regions. */
+static void mark_tiles(hud *h, int left, int top, int right, int bottom)
+{
+    if (!h->tiles || left >= right || top >= bottom) return;
+    uint64_t bits = (UINT64_MAX << (left >> HUD_TILE_SHIFT)) &
+                    (UINT64_MAX >> (HUD_TILE_COUNT - 1 - ((right - 1) >> HUD_TILE_SHIFT)));
+    for (int row = top >> HUD_TILE_SHIFT; row <= (bottom - 1) >> HUD_TILE_SHIFT; row++)
+        h->tiles->rows[row] |= bits;
+}
+
 static void put_rgb(hud *h, int x, int y, uint32_t rgb)
 {
     if (x < h->cx0 || y < h->cy0 || x > h->cx1 || y > h->cy1) return;
@@ -231,11 +242,13 @@ static void put_rgb(hud *h, int x, int y, uint32_t rgb)
     if (x < 0 || x >= h->canvas_w || y < 0 || y >= 480) return;
     rgb |= 0xff000000u;
     if (!h->panel && h->width == h->canvas_w && h->height == 480) {
+        mark_tiles(h, x, y, x + 1, y + 1);
         h->color[(size_t)y * h->width + x] = rgb;
         return;
     }
     int x0 = pixel_x(h, x), x1 = pixel_x(h, x + 1);
     int y0 = pixel_y(h, y), y1 = pixel_y(h, y + 1);
+    mark_tiles(h, x0, y0, x1, y1);
     for (int row = y0; row < y1; row++)
         for (int col = x0; col < x1; col++)
             h->color[(size_t)row * h->width + col] = rgb;
@@ -252,6 +265,7 @@ static void instrument_back(hud *h, int left, int top, int right, int bottom)
     x0 = pixel_x(h, x0);
     x1 = pixel_x(h, x1);
     int y0 = pixel_y(h, top), y1 = pixel_y(h, bottom + 1);
+    mark_tiles(h, x0, y0, x1, y1);
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++)
             h->color[(size_t)y * h->width + x] = 0xb5101924u;
@@ -296,10 +310,51 @@ static void blit(hud *h, const hg_shape *s, int x, int y)
 }
 
 /* a shape turned clockwise by deg about its hot spot, placed at (x, y) (0x1005575e; nearest texel) */
+static void blit_rot_native(hud *h, const hg_shape *s, int x, int y, float c, float sn)
+{
+    float scale = h->panel ? 0.8f : 1.0f;
+    float sx = scale * h->width / h->canvas_w, sy = scale * h->height / 480.0f;
+    float cx = (x + h->offset + 0.5f) * sx;
+    float cy = (y + 0.5f) * sy;
+    if (h->panel) {
+        cx += h->anchor_x * (float)h->width / h->canvas_w * 0.2f;
+        cy += h->anchor_y * (float)h->height / 480.0f * 0.2f;
+    }
+    float u = s->x0 + (s->w - 1) * 0.5f, v = s->y0 + (s->h - 1) * 0.5f;
+    float midx = cx + (u * c - v * sn) * sx, midy = cy + (u * sn + v * c) * sy;
+    float rx = (s->w * fabsf(c) + s->h * fabsf(sn)) * sx * 0.5f;
+    float ry = (s->w * fabsf(sn) + s->h * fabsf(c)) * sy * 0.5f;
+    int clip_x0 = h->cx0 + h->offset, clip_x1 = h->cx1 + h->offset + 1;
+    int x0 = (int)fmaxf(floorf(midx - rx), pixel_x(h, clip_x0 > 0 ? clip_x0 : 0));
+    int x1 = (int)fminf(ceilf(midx + rx), pixel_x(h, clip_x1 < h->canvas_w ? clip_x1 : h->canvas_w));
+    int y0 = (int)fmaxf(floorf(midy - ry), pixel_y(h, h->cy0 > 0 ? h->cy0 : 0));
+    int y1 = (int)fminf(ceilf(midy + ry), pixel_y(h, h->cy1 < 479 ? h->cy1 + 1 : 480));
+    mark_tiles(h, x0, y0, x1, y1);
+    float left = (x0 + 0.5f - cx) / sx, du = c / sx, dv = -sn / sx;
+    for (int py = y0; py < y1; py++) {
+        float dy = (py + 0.5f - cy) / sy;
+        float i = left * c + dy * sn + 0.5f - s->x0;
+        float j = -left * sn + dy * c + 0.5f - s->y0;
+        uint32_t *dst = h->color + (size_t)py * h->width;
+        for (int px = x0; px < x1; px++, i += du, j += dv) {
+            if (i < 0 || j < 0 || i >= s->w || j >= s->h) continue;
+            size_t sample = (size_t)(int)j * s->w + (int)i;
+            if (!s->mask[sample]) continue;
+            uint8_t index = s->px[sample];
+            const uint8_t *p = h->pal[h->rm ? h->rm[index] : index];
+            dst[px] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+        }
+    }
+}
+
 static void blit_rot(hud *h, const hg_shape *s, int x, int y, float deg)
 {
     if (!s->px) return;
     float r = deg * 3.14159265f / 180.0f, c = cosf(r), sn = sinf(r);
+    if (h->height > 480) {
+        blit_rot_native(h, s, x, y, c, sn);
+        return;
+    }
     int rad = (int)ceilf(sqrtf((float)((s->w + abs(s->x0)) * (s->w + abs(s->x0)) + (s->h + abs(s->y0)) * (s->h + abs(s->y0))))) + 2;
     for (int dy = -rad; dy <= rad; dy++)
         for (int dx = -rad; dx <= rad; dx++) {
@@ -585,28 +640,6 @@ static void radar_panel(hud *h, const hud_state *st, const int r[4], bool inset)
     window(h, 0, 0, 639, 479);
 }
 
-static void heading_strip(hud *h, const hud_state *st, float heading, const int r[4])
-{
-    static const char *const cardinal[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-    int cx = (r[0] + r[2]) / 2, y = r[1] > 20 ? r[1] - 20 : 2;
-    int degrees = (int)(heading + 0.5f) % 360;
-    char label[16];
-    snprintf(label, sizeof label, "%03d %s", degrees, cardinal[((degrees + 22) / 45) % 8]);
-    instrument_back(h, r[0], y, r[2], y + 16);
-    text(h, cx - text_width(h, label) / 2, y + 1, label, 0x0f);
-    int half = (r[2] - r[0]) / 2;
-    int marky = y + 14;
-    line(h, r[0] + 3, marky, r[2] - 3, marky, 0x1c);
-    if (st->nav) {
-        int nav = cx + (int)(st->nav_bearing * (half - 3) / 180.0f);
-        line(h, nav, marky - 4, nav, marky + 1, 0x1c);
-    }
-    if (st->tgt) {
-        int target = cx + (int)(st->tgt_bearing * (half - 3) / 180.0f);
-        line(h, target, marky - 4, target, marky + 1, 0x14);
-    }
-}
-
 void hud_inset_rect(int canvas_w, int original, int compact, float rect[4])
 {
     float offset = original ? (canvas_w - 640) * 0.5f : (float)(canvas_w - 640);
@@ -619,9 +652,10 @@ void hud_inset_rect(int canvas_w, int original, int compact, float rect[4])
 }
 
 void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int compact, int overlay,
-              const uint8_t (*pal)[3], const hud_state *st)
+              const uint8_t (*pal)[3], const hud_state *st, hud_tiles *tiles)
 {
     h->color = color;
+    h->tiles = tiles;
     h->pal = pal;
     h->width = w;
     h->height = height;
@@ -680,16 +714,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
         }
     } else if (!st->hud_off && (st->radar_mode == 1 || st->radar_mode == 2)) {
         if (st->radar_mode == 2) screen_window(h, center);
-        else {
-            screen_panel(h, flight_side, flight_x, 0);
-            if (wide_instruments) {
-                const int *r = h->wr[0];
-                instrument_back(h, r[0], r[1], r[2], r[3]);
-                int cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
-                line(h, cx, r[1], cx, r[3], 0x1c);
-                line(h, r[0], cy, r[2], cy, 0x1c);
-            }
-        }
+        else screen_panel(h, flight_side, flight_x, 0);
         radar_panel(h, st, st->radar_mode == 2 ? big : h->wr[0], false);
     }
 
@@ -699,8 +724,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
      * (so the letter of the direction faced is at the top), the frame HNCOMPS0, the selected nav's marker HCMPSWPT
      * and the target's (HCMPSTGT for an enemy, HCMPSFRN otherwise) turned to their bearings, then the heading in
      * colour 0x0c at (165, 13) */
-    if (wide_instruments && st->layout.compass) heading_strip(h, st, hd, h->wr[0]);
-    else if (st->layout.compass) {
+    if (st->layout.compass) {
         int x0 = h->wr[24][0], y0 = h->wr[24][1], hx = x0 + h->hot[24][0], hy = y0 + h->hot[24][1];
         blit_rot(h, &h->s[1], hx, hy, hd);
         blit(h, &h->s[0], x0, y0);
@@ -841,31 +865,19 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
         int kph = (int)st->kph;
         snprintf(buf, sizeof buf, "%3d", st->backward ? -kph : kph);
         uint8_t c = st->backward ? 0x14 : 0x0c;
-        if (wide_instruments) {
-            int bar = (int)(fmaxf(0, fminf(1, st->throttle)) * 32);
-            instrument_back(h, x0, y0, x0 + 40, y0 + 34);
-            text(h, x0 + 4, y0 + 2, buf, c);
-            text(h, x0 + 4, y0 + 2 + h->font.height, "KPH", 0x0f);
-            line(h, x0 + 4, y0 + 30, x0 + 36, y0 + 30, 0x1c);
-            if (bar) line(h, x0 + 4, y0 + 30, x0 + 4 + bar, y0 + 30, 0x0f);
-        } else {
-            int lvl = (int)(st->throttle * 22.0f);
-            if (lvl < 0) lvl = 0;
-            if (lvl > 21) lvl = 21;
-            blit(h, &h->s[15], x0, y0);
-            blit(h, &h->s[15 + lvl], x0, y0);
-            text(h, tx, ty, buf, c);
-            text(h, tx, ty + h->font.height, "Kph", c);
-        }
+        int lvl = (int)(st->throttle * 22.0f);
+        if (lvl < 0) lvl = 0;
+        if (lvl > 21) lvl = 21;
+        blit(h, &h->s[15], x0, y0);
+        blit(h, &h->s[15 + lvl], x0, y0);
+        text(h, tx, ty, buf, c);
+        text(h, tx, ty + h->font.height, "Kph", c);
     }
     if (st->layout.mfd[MFD_SPEED] == MFD_RADAR && st->inset_radar)
         radar_panel(h, st, h->wr[18], true);
-    if (st->inset || st->inset_texture) {
+    if (st->inset_camera) {
         /* The secondary camera viewport is at (517,229) in the retail 640 x 480 view. */
         screen_panel(h, right, right_x, 0);
-        if (st->inset)
-            for (int y = 0; y < HUD_MFD_H; y++)
-                for (int x = 0; x < HUD_MFD_W; x++) put_rgb(h, 517 + x, 229 + y, st->inset[y * HUD_MFD_W + x]);
         if (st->layout.mfd[MFD_SPEED] == MFD_COCKPIT && st->ret_on && st->ret_shape >= 51 && st->ret_shape <= 62) {
             window(h, 517, 229, 517 + HUD_MFD_W - 1, 229 + HUD_MFD_H - 1);
             blit(h, &h->s[st->ret_shape], 517 + HUD_MFD_W / 2, 229 + HUD_MFD_H / 2);

@@ -289,13 +289,14 @@ joystick indices. The default throttle direction is full at the negative end and
   720p, 960p, 1080p, 1440p, 2160p and Native. The default is 1080p. Native uses the drawable pixel size, including
   Retina scaling, within the renderer's limits. Use `--resolution=480|720|960|1080|1440|2160|native` for one session.
 - **3D Render Scale** defaults to **Auto**, which adjusts the scene's internal resolution at 1080p and above based on
-  render time. **100%** renders every selected pixel, and **75%** and **50%** set fixed scales. The cockpit panels are
-  20% smaller at 1080p and above. Use `--render-scale=auto|100|75|50` for one session.
+  render time. **100%** renders the scene at the selected resolution, and **75%** and **50%** set fixed scales.
+  The HUD draws at the selected resolution, and the secondary camera renders at the size of its panel. The cockpit
+  panels are 20% smaller at 1080p and above. Use `--render-scale=auto|100|75|50` for one session.
 - The game renders both graphics looks through SDL GPU using Vulkan on Windows and Linux, or Metal on macOS.
   The Software look uses the original palette and lighting tables. The Direct3D look uses the original 3D textures,
   filtering, and alpha blending. The CPU rasterizer is available as a fallback with `SDL_RENDER_DRIVER=software`.
-- The Wide HUD layout separates heading, radar, and speed and adds dark backing to key instruments. **Original**
-  keeps the retail instruments and placement.
+- The Wide HUD layout keeps the retail compass and throttle artwork and anchors the instruments toward the screen
+  edges. **Original** keeps the retail placement. The system cursor is hidden during active flight.
 - **FMV Filter** sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses
   Mitchell–Netravali scaling, **Scanlines** adds the gaps between picture lines, **CRT** adds bloom and an aperture
   grille, and **Curved CRT** adds screen curvature. Choose a mode for one launch with

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Heavy Gear",
+  "wikidata": "Q21463176",
+  "system": "PC (Windows)",
+  "type": "port",
+  "project": "Heavy Gear Native Port",
+  "status": "released",
+  "targets": ["Windows", "Linux", "macOS"],
+  "toolchain": "SDL3",
+  "approach": "Native C99 reimplementation based on decompilation and tracing of Activision's Heavy Gear 1.2 binaries.",
+  "original": {
+    "revision": "1.0 (two-disc retail release)"
+  },
+  "maintainers": [
+    { "name": "BatMahn", "link": "https://github.com/BatMahn" }
+  ],
+  "links": [
+    { "label": "Downloads", "url": "https://github.com/BatMahn/HeavyGear-Port/releases" },
+    { "label": "Game data setup", "url": "https://github.com/BatMahn/HeavyGear-Port/blob/main/FOLDER_SETUP.md" }
+  ],
+  "notes": "Disc 1 supplies the required game data, while disc 2 supplies optional music and cutscenes. The port ships the 1.2 patch data. Story, training, Tour of Duty and LAN multiplayer are playable."
+}

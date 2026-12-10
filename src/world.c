@@ -530,7 +530,6 @@ static int load_wreck_parts(world *w, int id, const char *model, const float sca
         name[32] = 0;
         if (!name[0]) break;
         for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
-        if (strcmp(name, model) == 0) continue;   /* Aliases in the stock SDFs repeat the primary WTB. */
         int mi = load_mesh_s(w, name, scale);
         if (mi < 0) continue;
         instance *in = append_instance(w);
@@ -825,6 +824,15 @@ static void follow_scene_path(mission_obj *obj, const mission_path *path, float 
     anim_quat_matrix(turn, obj->lm);
 }
 
+static void place_scene_child(mission_obj *obj, const mission_obj *parent)
+{
+    const float *m = parent->m, *p = obj->lpos;
+    mission_rot_mul(m, obj->m, obj->m);
+    obj->x = parent->x + m[0] * p[0] + m[1] * p[1] + m[2] * p[2];
+    obj->y = parent->y + m[3] * p[0] + m[4] * p[1] + m[5] * p[2];
+    obj->z = parent->z + m[6] * p[0] + m[7] * p[1] + m[8] * p[2];
+}
+
 static void update_scene_objects(world *w, float ticks, float elapsed)
 {
     if (!w->has_animated_objects) return;
@@ -835,11 +843,7 @@ static void update_scene_objects(world *w, float ticks, float elapsed)
         if (o->spin[0] || o->spin[1] || o->spin[2]) rotate_scene_object(o, elapsed);
         else memcpy(o->m, o->lm, sizeof o->m);
         if (o->parent >= 0) {
-            const mission_obj *p = &w->m.obj[o->parent];
-            mission_rot_mul(p->m, o->m, o->m);
-            o->x = p->x + p->m[0] * o->lpos[0] + p->m[1] * o->lpos[1] + p->m[2] * o->lpos[2];
-            o->y = p->y + p->m[3] * o->lpos[0] + p->m[4] * o->lpos[1] + p->m[5] * o->lpos[2];
-            o->z = p->z + p->m[6] * o->lpos[0] + p->m[7] * o->lpos[1] + p->m[8] * o->lpos[2];
+            place_scene_child(o, &w->m.obj[o->parent]);
         } else if (o->path && o->path_start >= 0.0f) {
             o->x = o->lpos[0]; o->y = o->lpos[1]; o->z = o->lpos[2];
         }
@@ -2395,6 +2399,54 @@ void world_show_obj(world *w, int obj, int on)
     world_show_object(w, w->obj_inst[obj], on);
     for (int i = obj + 1; i < w->m.nobj; i++)   /* children come after their parent */
         if (w->m.obj[i].parent == obj) world_show_obj(w, i, on);
+}
+
+static void reveal_wreck(world *w, int obj, world_detach_part detach, void *ctx)
+{
+    mission_obj *o = &w->m.obj[obj];
+    o->hidden = o->animated = 0;
+    int id = w->obj_inst[obj];
+    if (id >= 0) {
+        int is_fragment = 0;
+        for (int i = 0; detach && i < w->m.ntgt; i++) {
+            const mission_target *gt = &w->m.tgt[i];
+            if (gt->obj == obj && (gt->gflags & 0x8000)) { is_fragment = 1; break; }
+        }
+        int last = id + w->inst[id].wreck_parts;
+        const float position[3] = {o->x, o->y, o->z};
+        for (int i = id; i <= last; i++) {
+            instance *in = &w->inst[i];
+            in->hidden = 0;
+            set_scene_pose(in, o);
+            if (is_fragment) {
+                in->solid = 0;
+                in->motion_shape = MOTION_NONE;
+                in->hidden = !detach(ctx, i, position, o->m);
+            }
+        }
+    }
+    for (int i = obj + 1; i < w->m.nobj; i++) {
+        mission_obj *child = &w->m.obj[i];
+        if (child->parent != obj) continue;
+        memcpy(child->m, child->lm, sizeof child->m);
+        place_scene_child(child, o);
+        reveal_wreck(w, i, detach, ctx);
+    }
+}
+
+void world_destroy_obj(world *w, int obj, int wreck, world_detach_part detach, void *ctx)
+{
+    if (obj < 0 || obj >= w->m.nobj) return;
+    world_show_obj(w, obj, 0);
+    if (wreck < 0 || wreck >= w->m.nobj) return;
+    /* 0x1009d97e instantiates the replacement before copying the destroyed object's pose onto it. */
+    const mission_obj *live = &w->m.obj[obj];
+    mission_obj *remains = &w->m.obj[wreck];
+    remains->x = live->x;
+    remains->y = live->y;
+    remains->z = live->z;
+    memcpy(remains->m, live->m, sizeof remains->m);
+    reveal_wreck(w, wreck, detach, ctx);
 }
 
 int world_obj_instance(const world *w, int obj)

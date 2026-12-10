@@ -21,38 +21,42 @@ static void detonate_test_mine(void *ctx, int target, int mover)
     st->s[target].dead = 1;
 }
 
+static void set_test_wreckage(void *ctx, int id, int on, float x, float y, float z, float age, int seq)
+{
+    world_set_effect(ctx, id, on, x, y, z, age, seq);
+}
+
 static void check_structure_wreck(world *w)
 {
     const mission *m = world_mission(w);
     static structures st;
+    static effects fx;
+    effects_ops ops = {.ctx = w, .set = set_test_wreckage};
     structures_init(&st, w);
-    for (int i = 0; i < m->nobj; i++) {
-        const mission_obj *obj = &m->obj[i];
-        if (strcmp(obj->model, "oc1radio") != 0) continue;
-        for (int t = 0; t < st.n; t++) {
-            if (st.s[t].alt != obj->parent || st.s[t].hp <= 0) continue;
-            int id = world_obj_instance(w, i);
-            float x, y, z, rs, rc;
-            int hidden = world_object_pose(w, id, &x, &y, &z, &rs, &rc);
-            CHECK(hidden == 1, "the radio mast's wreckage is present but hidden at launch");
-            if (hidden != 1) return;
-            CHECK(structures_damage(&st, w, t, st.s[t].hp, 0), "the radio mast can be destroyed");
-            CHECK(world_object_pose(w, id, &x, &y, &z, &rs, &rc) == 0, "destruction reveals the wreckage");
-            raster_target view;
-            CHECK(raster_init(&view, 128, 96) == 0, "allocate a view for the wreckage");
-            if (!view.color) return;
-            uint32_t shown[128 * 96];
-            world_draw_map(w, &view, x, z, 1800);
-            memcpy(shown, view.color, sizeof shown);
-            world_show_obj(w, i, 0);
-            world_draw_map(w, &view, x, z, 1800);
-            CHECK(memcmp(shown, view.color, sizeof shown) != 0, "the radio mast's wreckage adds visible surfaces");
-            world_show_obj(w, i, 1);
-            world_draw_map(w, &view, x, z, 1800);
-            CHECK(memcmp(shown, view.color, sizeof shown) == 0, "hide and show toggle every wreckage piece");
-            raster_free(&view);
-            return;
-        }
+    effects_init(&fx, &ops, NULL, NULL);
+    st.fx = &fx;
+    for (int t = 0; t < st.n; t++) {
+        int intact = st.s[t].obj, wreck = st.s[t].alt;
+        if (intact < 0 || wreck < 0 || strcmp(m->obj[wreck].model, "oa1radio")) continue;
+        float x, y, z, rs, rc, wx, wy, wz, wrs, wrc;
+        CHECK(world_object_pose(w, st.s[t].inst, &x, &y, &z, &rs, &rc) == 0, "the mast is intact at launch");
+        CHECK(world_object_pose(w, st.s[t].wreck, &wx, &wy, &wz, &wrs, &wrc) == 1, "the wreck starts hidden");
+        CHECK(fabsf(wx - x) > 1000.0f, "stock uses an offset reference position for the wreck");
+        CHECK(structures_damage(&st, w, t, st.s[t].hp, 0), "the radio mast can be destroyed");
+        CHECK(world_object_pose(w, st.s[t].wreck, &wx, &wy, &wz, &wrs, &wrc) == 0, "destruction reveals the wreck");
+        CHECK(wx == x && wy == y && wz == z && wrs == rs && wrc == rc, "wreck inherits the intact mast's pose");
+        CHECK(fx.flying == 9, "all nine authored radio mast meshes launch, got %d", fx.flying);
+        int piece = fx.part[0].h;
+        CHECK(world_object_pose(w, piece, &wx, &wy, &wz, &wrs, &wrc) == 0, "a detached piece starts visible");
+        CHECK(wx == x && wy == y && wz == z, "the pieces start at the wreck's position");
+        effects_tick(&fx, 100);
+        CHECK(world_object_pose(w, piece, &wx, &wy, &wz, &wrs, &wrc) == 0 &&
+              (wx != x || wy != y || wz != z), "the piece moves after detachment");
+        effects_tick(&fx, 1810);
+        CHECK(world_object_pose(w, piece, &wx, &wy, &wz, &wrs, &wrc) == 1, "the detached piece expires");
+        CHECK(world_object_pose(w, st.s[t].wreck, &wx, &wy, &wz, &wrs, &wrc) == 0 && wx == x && wz == z,
+              "the base remains at the destruction site");
+        return;
     }
     CHECK(0, "mission 1 contains the destructible radio mast");
 }

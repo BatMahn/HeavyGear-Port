@@ -154,11 +154,12 @@ Parser: 0x100c5e73, called through 0x100c5e01.
     forward, the forward axis at 0x10152e98).
   - `oc` objects load the SDF's extra meshes (oC1..oC8) at 0x1009e0e0. For a child OBJ,
     0x1009e673 places each extra mesh under the same parent with the same local transform,
-    and assigns model flags 0x50. The primary mesh is placed at 0x1009e7b6. The stock
-    `oc1radio` SDF repeats its primary WTB as `oC1radio`, which the case-insensitive lookup
-    resolves to the same record.
-  - `oa` objects are the wrecks. Destroying a GT structure hides its original model and shows
-    the wreck and its child objects (0x1009d8f2 / 0x1009d97e).
+    and assigns model flags 0x50. The primary mesh is placed at 0x1009e7b6. The stock radio
+    mast uses nine instances, including two independent pieces from the same WTB.
+  - `oa` objects are the wrecks. Destroying a GT structure hides its original model and puts the
+    wreck at its previous pose (0x1009d8f2 / 0x1009d97e). When a revealed child's GT flags
+    include 0x8000, 0x1009dc4d gives the meshes to the flight pool through 0x1001ea38. The
+    detached pieces expire from the pool and leave the wreck's base visible.
   - OBJ nodes: `oa1` is a root (`+4` = 7), `oc1` is its child (parent = oa1's index), `o_1` is a separate root (`+4` = 0).
 - **TSK scene tasks** attach to the OBJ named by the local index before the first semicolon (0x100c3be3).
   - Type 0 turns the object each frame by its X, Y and Z rates times elapsed ticks divided by the period times 181

@@ -123,6 +123,9 @@ float  world_far(const world *w);
 int    world_obj_instance(const world *w, int obj);
 /* show or hide a mission OBJ (by obj slot) and its children (0x1009dc4d) */
 void   world_show_obj(world *w, int obj, int on);
+/* Swap a destroyed mission object for its wreck at the same pose. Marked fragments can detach through the callback. */
+typedef int (*world_detach_part)(void *ctx, int instance, const float position[3], const float matrix[9]);
+void   world_destroy_obj(world *w, int obj, int wreck, world_detach_part detach, void *ctx);
 /* an instance's position and yaw (sin, cos); returns 1 if hidden, 0 if shown, -1 if no such instance */
 int    world_object_pose(const world *w, int id, float *x, float *y, float *z, float *s, float *c);
 /* the first mission object (not the ground) whose polygons the segment p0 -> p1 passes through: its instance, *t

@@ -17,7 +17,8 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
   Get to Cover checks for a free position before accepting.
 - Target brackets use the visible model’s centre and camera depth. The weapon reticle and missile seeker use the
   original aiming angles.
-- Destroyed structures reveal their authored wreckage, including the radio mast and tents in the first story mission.
+- Destroyed structures leave wrecks at the impact site and throw their authored fragments, including the first mission’s
+  radio mast and tents.
 - Restore the story wind turbines, mission 18’s landing ship, mission 21’s cable sequence, and mission 30’s rotating
   laser scanners.
 - Release crouch when the player lets go of the crouch or weapon pickup control.

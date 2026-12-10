@@ -25,7 +25,7 @@ void effects_splash(effects *fx, int dt)
         int life = gear_effect[s->type].life;
         float r = s->type == 0x16 ? (float)(life - s->left) * 4.0f
                 : s->type == 0x2c ? (float)(life - s->left) * 16.0f
-                : fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h) : 0.0f;
+                : fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h, NULL) : 0.0f;
         fx->ops.splash(fx->ops.ctx, s->owner, s->x, s->y, s->z, r, (float)dt * gear_effect[s->type].power,
                        fx->splash_all || s->type == 0x2c || s->type == 0x2d);
     }
@@ -65,7 +65,9 @@ static void throw_body(effects *fx, fx_slot *s, const float pos[3], const float 
     s->v[1] = (float)(nrand(fx) + 0x400) / 1024.0f * 4.0f;
     for (int a = 0; a < 3; a++) s->w[a] = (float)nrand(fx) * 0.5f / 1024.0f;
     memcpy(s->m, matrix, sizeof s->m);
-    s->r = fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h) : 0;
+    float centre[3] = {0};
+    s->r = fx->ops.radius ? fx->ops.radius(fx->ops.ctx, s->h, centre) : 0;
+    s->centre_y = centre[1];
     if (fx->ops.turn) fx->ops.turn(fx->ops.ctx, s->h, s->m);
 }
 
@@ -129,7 +131,7 @@ static void mat3_mul(const float *a, const float *b, float *o)
 static void fly(effects *fx, fx_slot *s)
 {
     const float g = -0.0296f;   /* 0x10110088 */
-    float bottom = s->y - s->r / 2.0f, vy = s->v[1];
+    float bottom = s->y + s->centre_y - s->r / 2.0f, vy = s->v[1];
     int rising = vy > 1e-7f, done = 0;
     float ny = (g * 0.5f + vy) + bottom;
     vy += g;

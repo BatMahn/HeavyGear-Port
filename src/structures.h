@@ -6,15 +6,18 @@
  * power off them (some polygons, 0xb0 in their flags, destroy it outright: not modelled), and at 0 it is destroyed:
  * its model gives way to the GT's other OBJ (the 'oa' wreck): 0x1001caf9 -> 0x1009db64 -> 0x1009d97e takes the
  * structure's object off and shows the linked one (0x1009d8f2, from the GT) in its place, with its children.
+ * The GT flag 0x8000 on a revealed child sends its pieces into the detached-object pool (0x1009ddce).
  */
 #ifndef HG_STRUCTURES_H
 #define HG_STRUCTURES_H
 
+#include "effects.h"
 #include "world.h"
 
 enum { STRUCT_ID = 10000, STRUCTURES_MAX = 512 };
 
 typedef struct {
+    effects *fx;
     int n;
     struct { int hp, dead, inst, wreck, obj, alt, boom, mine, hit_group; } s[STRUCTURES_MAX];
     int nmines;

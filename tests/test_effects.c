@@ -11,7 +11,7 @@ static int f_add(void *c, const char *m) { (void)c; (void)m; return made < 64 ? 
 static void f_set(void *c, int h, int on, float x, float y, float z, float age, int seq) { (void)c; (void)x; (void)z; (void)age; (void)seq; shown[h] = on; ly = y; }
 static int f_pos(void *c, int u, float p[3]) { (void)c; if (u != 3) return 0; p[0] = (float)vx; p[1] = 1000; p[2] = 0; return 1; }
 static float f_ground(void *c, float x, float z) { (void)c; (void)x; (void)z; return 100.0f; }
-static float f_radius(void *c, int h) { (void)c; (void)h; return 20.0f; }
+static float f_radius(void *c, int h, float centre[3]) { (void)c; (void)h; (void)centre; return 20.0f; }
 static int turned, sp_n, sp_veh, sp_owner;
 static float sp_r, sp_p;
 static void f_splash(void *c, int o, float x, float y, float z, float r, float p, int v)

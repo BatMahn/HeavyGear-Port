@@ -32,7 +32,7 @@ typedef struct {
     int  (*vehicle_pos)(void *ctx, int unit, float p[3]);
     /* debris: the ground's height, an object's size (its bounding sphere's radius) and its turn (degrees) */
     float (*ground)(void *ctx, float x, float z);
-    float (*radius)(void *ctx, int h);
+    float (*radius)(void *ctx, int h, float centre[3]);  /* centre may be NULL */
     void (*turn)(void *ctx, int h, const float m[9]);
     /* an explosion's harm (0x1001c75c / 0x1001c96a): to what is within `radius` (plus its own size) of the point,
      * `power` (already times the ticks); vehicles only when `vehicles` */
@@ -49,6 +49,7 @@ typedef struct {
     int   keep;            /* a recoverable weapon remains after the flight releases the mesh */
     int   mount;           /* a muzzle flash fixed to vehicle `mount` (0x100bd13f), -1 none */
     float mo[3], myaw;     /* its offset from that vehicle's origin, and the vehicle's yaw, at the start */
+    float centre_y;       /* the body starts this far above the mesh origin (0x1001e871) */
     float v[3], w[3], m[9], r;   /* w: the turn a tick about x, y, z (degrees); m: the orientation */
 } fx_slot;
 
@@ -60,7 +61,7 @@ typedef struct {
     const int  *count;         /* per type, the pool size */
     fx_slot     s[FX_SLOTS];
     int         n;
-    fx_slot     part[FX_BODIES]; /* detached vehicle meshes, handed over by the vehicle */
+    fx_slot     part[FX_BODIES]; /* detached meshes from vehicles and scenery */
     int         flying;         /* detached parts and chunks share the original flight limit */
     int         low_lod;       /* 0x101244f8 == 2 */
     fx_burn     burn[32];

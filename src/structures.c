@@ -42,6 +42,11 @@ int structures_hit(const structures *st, const world *w, const float p0[3], cons
     return best;
 }
 
+static int throw_wreckage(void *ctx, int object, const float position[3], const float matrix[9])
+{
+    return effects_detach(ctx, object, position, matrix, 0);
+}
+
 int structures_damage(structures *st, world *w, int i, int power, int attacker_group)
 {
     if (i < 0 || i >= st->n || st->s[i].dead || st->s[i].hp == 0) return 0;
@@ -51,8 +56,7 @@ int structures_damage(structures *st, world *w, int i, int power, int attacker_g
     if (st->s[i].hp >= 1) return 0;
     st->s[i].hp = 0;
     st->s[i].dead = 1;
-    world_show_obj(w, st->s[i].obj, 0);
-    if (st->s[i].alt >= 0) world_show_obj(w, st->s[i].alt, 1);
+    world_destroy_obj(w, st->s[i].obj, st->s[i].alt, st->fx ? throw_wreckage : NULL, st->fx);
     return 1;
 }
 

@@ -117,7 +117,7 @@ static int fx_play(int e, float x, float y, float z, int follow, int loud)
 }
 
 static float fx_ground(void *ctx, float x, float z) { int found; return world_ground_height((world *)ctx, x, z, &found); }
-static float fx_radius(void *ctx, int h) { return world_object_radius((world *)ctx, h, NULL); }
+static float fx_radius(void *ctx, int h, float centre[3]) { return world_object_radius((world *)ctx, h, centre); }
 static void fx_turn(void *ctx, int h, const float m[9]) { world_set_object_matrix((world *)ctx, h, m); }
 
 static void on_killed(void *ctx, int victim, int owner);
@@ -1287,6 +1287,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     {
         effects_ops fo = {w, fx_add, fx_set, fx_vehicle_pos, fx_ground, fx_radius, fx_turn, fx_splash, fx_vehicle_yaw};
         effects_init(&fx, &fo, (const char (*)[17])world_mission(w)->fx_model, world_mission(w)->fx_count);
+        sts.fx = &fx;
     }
     combat_world cw = {&bt, battle_hit, battle_ground, battle_victim, battle_hit_other, battle_hit_vehicle,
                        battle_target_pos, battle_beam_ray, battle_ground_hit};

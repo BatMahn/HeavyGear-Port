@@ -435,8 +435,10 @@ int mp_goals_tick(mp *m, int clock)
 
 const char *mp_stock_gear(const mp *m, int slot)
 {
-    return m && slot >= 0 && slot < m->nplayers ?
-           squad_stock_gear((m->stock_gears[slot] & NET_GEAR_INDEX_MASK) - 1) : NULL;
+    if (!m || slot < 0 || slot >= m->nplayers) return NULL;
+    int encoded = m->stock_gears[slot], index = encoded & NET_GEAR_INDEX_MASK;
+    if (!index && m->regeneration && (encoded & NET_GEAR_SOUTH)) return "grjagera";
+    return squad_stock_gear(index - 1);
 }
 
 /* the multiplayer templates' player places: M99MSCN1 includes start00 .. start07, a nav each (the record's name

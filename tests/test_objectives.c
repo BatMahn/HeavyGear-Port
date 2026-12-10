@@ -121,6 +121,30 @@ int main(void)
 
     objectives_free(&o);
 
+    /* Co-op uses the computer's authored GPS targets and replaces USERSTAR with the LAN pilots. */
+    setup();
+    memset(dead, 0, sizeof dead);
+    strcpy(m.gps[0].tag, "COMPUT01");
+    strcpy(m.gps[1].tag, "COMPUT01");
+    strcpy(ob[1].tag, "COMPUT01");
+    m.mtbl[0].nobj = 2;
+    m.user_seq = m.reg_seq++;
+    mission_objective eliminate_pilots = {.type = 2, .tag = "USERSTAR", .limit = -1, .must = 1};
+    m.mtbl[1] = (mission_mtbl){.present = 1, .limit = -1, .nobj = 1, .obj = &eliminate_pilots};
+    if (objectives_init(&o, &m, -1, 0, 0)) return 1;
+    CHECK(o.st[0][1].ntgt == 2 && o.st[1][0].ntgt == 0, "co-op loads AI targets without a synthetic pilot");
+    objectives_add_network_player(&o, 0, 2, 1);
+    objectives_add_network_player(&o, 0, 3, 1);
+    o.network_groups |= 1u << 1;
+    CHECK(o.st[1][0].ntgt == 2, "co-op binds both LAN pilots to USERSTAR");
+    dead[0] = dead[2] = 1;
+    CHECK(objectives_tick(&o, 181, &w, 0) == GROUP_RUNNING && o.st[1][0].state == OBJ_PENDING,
+          "one Gear on each team remains");
+    dead[1] = 1;
+    CHECK(objectives_tick(&o, 362, &w, 0) == GROUP_WON && o.st[1][0].state == OBJ_PENDING,
+          "both computer Gears destroyed completes the pilots' mission");
+    objectives_free(&o);
+
     /* A condition referencing a mandatory objective beyond the old 64-entry limit. */
     static mission_objective large[66];
     memset(&m, 0, sizeof m);

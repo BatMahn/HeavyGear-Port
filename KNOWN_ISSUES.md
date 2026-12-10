@@ -47,8 +47,8 @@ with the original binaries. This file tracks remaining gaps and differences.
 
 - The SOFTWARE look's intensity is one table row lighter than the traced path (| 7, calibrated on mission 1's ground):
   the traced path gives one row darker than the original's frame and the difference isn't found.
-- Earlier Direct3D comparisons showed a darker shaded hill in the original mission 1. The current hardware ambient
-  and fog settings still need a fresh comparison in the retail Direct3D renderer.
+- The Direct3D look can differ from retail in ground texture colours and filtering. The shaded hill in mission 1
+  has similar brightness in the current 640×480 comparison at normal cockpit pitch.
 - Detached parts use the original damage light adjustment in the software and Direct3D looks. Other object flags
   that enable damage lighting remain incomplete.
 - The unused `M27_GRND` record references 45 ground tiles in MechWarrior 2's older layout. The port can parse them

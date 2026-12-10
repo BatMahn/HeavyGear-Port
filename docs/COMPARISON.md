@@ -30,7 +30,7 @@ The eyepoint in mission 1: (-26279, 489.6, 70641.7), heading 180, pitch 0. The p
 
 - Captured during the gear's start-up (eye pitched 18 degrees up); compared at the same eye.
 - Ground 167,89,38 vs 171,92,44; the lit right hill 175,53,24 vs 176,57,30; the shaded left hill 132,68,30 vs
-  172,87,43 (open).
+  172,87,43. The December 2026 capture below repeats the shaded-hill comparison at the normal cockpit pitch.
 - The earlier capture also showed a sky difference. The comparison below covers the current cloud rendering.
 
 ## December 2026 reference pass
@@ -61,3 +61,9 @@ checks that projectiles pass through the empty space above the sloped roof.
 
 A generated Free for All round ran through the native LAN menus with two players. After one player
 self-destructed, the host completed the round and the guest failed it. Both debriefs showed scores of 0 and −1.
+
+At the mission 1 cockpit's normal pitch, a 70×16 region of the shaded left hill at (100, 218) reads (132, 77, 41)
+in retail Direct3D versus (129, 71, 48) in the port. There are still ground texture and filtering differences.
+
+The satellite map label matches the original green glyphs pixel-for-pixel at 640×480 in missions 1 (180.0)
+and 24 (128.0). For a negative engine heading, retail mission 2 reads 309.0.

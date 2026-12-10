@@ -405,7 +405,7 @@ Drawn first each frame, for both looks:
   (0x10088be7); contacts (shapes from the mode's name table, 0x1011f110): the player's group's shown navs HRHNAVPN /
   HRHNAVPR visited (0x100889c9), vehicles HRHFRGPN / HRHENGPN / HRHNEGPN by side (0x100882b3), the target
   HRH??GPT / nav HRHNAVPT on top (0x100885f3). Enemies whose stealth beats the player's sensors show only within
-  a range table (0x1011ef5d); not modelled.
+  a range table (0x1011ef5d).
 - Targeting keys (SIMx\INPUTW.MAP): T / Shift+T next / previous target, F friendly, Q the one under the reticle.
 - F8 satellite map (0x10087b59 mode 4, 0x100784e0): a north-up orthographic view centered on the gear at the map's
   range in height. The range spans the original 4:3 viewport's width, and 0x10078928 divides the view coordinates
@@ -413,8 +413,9 @@ Drawn first each frame, for both looks:
   the signed PLNT +0x30 height if it is below zero (0x10087ca8). The map skips the sky pass (0x10087d36).
   Its material callbacks close each polygon's outline (0x10089416 / 0x10089672 -> 0x1008bd80 mode 0xa000), on black.
   Terrain uses palette index 1. The index table at 0x1011f218 gives vehicles 0x0c / 0x04 / 0x14 and registered
-  structures 0x0f / 0x07 / 0xf5 by friendly / hostile / neutral. Bearing text and the yellow view lines are drawn
-  over the map. The port extends the projection horizontally in wider viewports.
+  structures 0x0f / 0x07 / 0xf5 by friendly / hostile / neutral. The green BASE6X76 bearing at (6, 24) uses the
+  engine's heading (128.0 in mission 24), and the yellow view lines follow it. The port extends the projection
+  horizontally in wider viewports.
 - Weapons (0x100b9e60): HNWEPNBX, the weapon's icon (by type, table 0x10119382, 0xd6 bytes per type) at the hot spot,
   the name and ammunition with the font.
 - Shapes are drawn with their own offsets from the given point (0x100cb3b0 software, 0x100d0d79 3D). Font glyph bytes

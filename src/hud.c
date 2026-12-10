@@ -63,6 +63,7 @@ struct hud {
     hg_shape esc, slbar, slknb;   /* the escape screen's ESCAPSCR, the sliders' SLIDEBAR / SLIDEKNB (high resolution) */
     unsigned esc_cv, slbar_cv, slknb_cv;   /* their canvases (shape_canvas) */
     hg_font  font;          /* SERPDEUS, the high-resolution HUD font (0x1010e2e0 + 0x12) */
+    hg_font  map_font;      /* BASE6X76, the satellite map's bearing font */
     gear     g;
     int      selected;
     hg_shape icon[GEAR_MAX_WEAPONS][2];   /* the weapon's icon and its damaged one (+0x10 in the weapon table) */
@@ -160,6 +161,8 @@ hud *hud_load(hg_archive *a, int faction)
     size_t len;
     uint8_t *d = hga_load(a, "SERPDEUS", "FNT", &len, NULL);
     if (d) fnt_parse(d, len, &h->font);
+    d = hga_load(a, "BASE6X76", "FNT", &len, NULL);
+    if (d) fnt_parse(d, len, &h->map_font);
     /* 0x10053946: tables 0..3 move the first colour group (0-7) onto groups 0..3; 4..8 the second (8-15) onto groups
      * 0..3 and colour 0; 9..12 the third (16-23); 13..16 the fourth (24-31). The rest of each table is 0. */
     for (int c = 0; c < 8; c++) for (int g = 0; g < 4; g++) h->remap[g][c] = (uint8_t)(c + 8 * g);
@@ -192,6 +195,7 @@ void hud_free(hud *h)
     shp_free(&h->slbar);
     shp_free(&h->slknb);
     fnt_free(&h->font);
+    fnt_free(&h->map_font);
     free(h);
 }
 
@@ -406,9 +410,8 @@ static int text_width(const hud *h, const char *str)
 }
 
 /* text through the font's colour table: glyph byte 0x0e is the colour, the rest map to themselves (DAT_107ca800) */
-static int text(hud *h, int x, int y, const char *str, uint8_t colour)
+static int font_text(hud *h, const hg_font *f, int x, int y, const char *str, uint8_t colour)
 {
-    const hg_font *f = &h->font;
     if (!f->glyph) return x;
     for (; *str; str++) {
         int ch = (unsigned char)*str;
@@ -423,6 +426,11 @@ static int text(hud *h, int x, int y, const char *str, uint8_t colour)
         x += w;
     }
     return x;
+}
+
+static int text(hud *h, int x, int y, const char *str, uint8_t colour)
+{
+    return font_text(h, &h->font, x, y, str, colour);
 }
 
 /* the objective in the message box (0x100b1c8f): the label in colour 4, then the text in 0x0c; text longer than 20
@@ -720,8 +728,11 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
             float a = (st->heading + s * 45.0f) * 3.14159265f / 180.0f;
             line(h, cx, cy, cx + (int)(sinf(a) * reach), cy - (int)(cosf(a) * reach), 0x1c);
         }
-        snprintf(buf, sizeof buf, "Bearing: %.1f", hd);
-        text(h, left + 5, 24, buf, 0x09);
+        float bearing = fmodf(st->heading, 360.0f);
+        if (bearing < 0) bearing += 360.0f;
+        snprintf(buf, sizeof buf, "Bearing: %.1f", bearing);
+        const hg_font *font = h->map_font.glyph ? &h->map_font : &h->font;
+        font_text(h, font, left + 6, 24, buf, 0x09);
         for (int i = 0; i < st->ncontacts; i++) {
             int k = st->contact[i].kind, hl = i == st->tgt_contact || i == st->nav_contact;
             if (!hl && k != HUD_RADAR_NAV && k != HUD_RADAR_NAV_SEEN) continue;   /* 0x100889c9, 0x100885f3 */

@@ -44,6 +44,7 @@ typedef struct {
     /* the message bar's text (0x1006a0ec / 0x1006a27f: slot 0, HMESSBAR across the screen's top, e.g. "Exiting Mission
      * Area..."), NULL none */
     const char *msg;
+    const char *spectator_hint;  /* The post-destruction controls in window 16. */
     /* the reticle at the aim point's projection */
     int   ret_on;
     float ret_x, ret_y;

@@ -1365,6 +1365,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     const int objective_group = multiplayer_goals ? us.pgroup : 0;
     int has_mtbl = world_mission(w)->mtbl[objective_group].present, outcome = GROUP_RUNNING;
     long sim_ticks = 0, lost_at = 0;   /* lost_at: 0x10148e1c's tick once the gear is lost */
+    int watched_unit = -1;
+    bool spectating = false;
     g_sim_ticks = &sim_ticks;
     hud_msg_until = 0;
     camera cam;
@@ -1617,6 +1619,14 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     default: break;
                     }
                     if (kc == SDLK_ESCAPE || hud_hotkey || kc == SDLK_GRAVE || (kc == SDLK_F12 && ctrl)) continue;
+                }
+                if (spectating && !end_at && !menu && key_down && !repeat) {
+                    if (scancode == SDL_SCANCODE_SPACE && !ctrl) {
+                        watched_unit = mp_next_spectator_target(mpg, watched_unit);
+                        vw.was = -1;
+                        continue;
+                    }
+                    if (scancode == SDL_SCANCODE_Q && ctrl) { run = 0; result = 0; continue; }
                 }
                 /* the radio menus (GAMEKEY.MAP: F1 MISSION_CHANNEL_MENU, F2..F7 SQUADMATE1..6_CHANNEL_MENU): a key opens
                  * its menu (AFXHDMSB) or closes it; F2.. with no such squad mate beeps (AFXHDWPS). While a menu is open
@@ -2256,6 +2266,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     lost_at = track_wreck ? sim_ticks : sim_ticks + 0x389;
                     vw.view = track_wreck ? VIEW_TRACK : VIEW_RISE;
                 }
+                if (multiplayer_goals && lost_at && !end_at && sim_ticks - lost_at >= 0x43e) spectating = true;
                 if (!multiplayer_goals && pcp->dead && !end_at && sim_ticks >= lost_at) end_at = sim_ticks + 0x16a;
                 if (mpg && end_at) mp_end(mpg);
                 /* an enemy vehicle destroyed: the computer names its kind (0x10059e9d: classes 1 gear, 3, 4 (2
@@ -2317,12 +2328,19 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 } else if (vw.view == VIEW_TRACK && pi >= 0) {
                     /* the track view round the eye point (0x10036ea6 case 1): the frame's ticks x track_distance /
                      * track_height / eyepoint_pan / 181, the eyepoint's tilt as it stands */
-                    const unit *pu = &us.u[pi];
+                    if (watched_unit >= 0 && (!us.u[watched_unit].placed || us.u[watched_unit].cb.dead)) {
+                        watched_unit = mp_next_spectator_target(mpg, watched_unit);
+                        vw.was = -1;
+                    }
+                    const unit *pu = &us.u[watched_unit >= 0 ? watched_unit : pi];
+                    if (watched_unit >= 0) units_eye(pu, eye);
                     float t181 = (float)frame_ticks / 181.0f;
-                    views_track(&vw, (int)sim_ticks, eye, pg.heading, pu->gm.stand, eye_up, 0, battle_ground_h, w,
+                    float pan = lost_at && sim_ticks >= lost_at && !spectating ?
+                                (float)frame_ticks * 0.25f : t181 * hg_axis_value(&ax[AX_EYE_PAN]);
+                    views_track(&vw, (int)sim_ticks, eye, pu->s.heading, pu->gm.stand, eye[1] - pu->s.y,
+                                watched_unit >= 0 && pu->s.crouched, battle_ground_h, w,
                                 t181 * hg_axis_value(&ax[AX_TRACK_DIST]), t181 * hg_axis_value(&ax[AX_TRACK_HEIGHT]),
-                                hg_axis_value(&ax[AX_EYE_TILT]),
-                                lost_at && sim_ticks >= lost_at ? (float)frame_ticks * 0.25f : t181 * hg_axis_value(&ax[AX_EYE_PAN]), &cam);
+                                hg_axis_value(&ax[AX_EYE_TILT]), pan, &cam);
                 } else {
                     vw.pilot_tilt = hg_axis_value(&ax[AX_PILOT_TILT]);
                     vw.pilot_pan = hg_axis_value(&ax[AX_PILOT_PAN]);
@@ -2426,7 +2444,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             pixels = video.resolved;
         }
         bool message_visible = hud_msg[0] && ((hud_msg_at && now - hud_msg_at < 5000) || sim_ticks < hud_msg_until);
-        bool hud_visible = hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible));
+        bool spectator_hint = spectating && !end_at && !menu;
+        bool hud_visible = hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible) || spectator_hint);
         SDL_FRect mfd_rect = {0};
         if (hud_visible) {
             static hud_state hs;
@@ -2673,6 +2692,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
             }
             if (message_visible) hs.msg = hud_msg;
+            if (spectator_hint) hs.spectator_hint = "Press SPACEBAR to advance viewpoint, or CTRL-Q to exit.";
             char chat_prompt[sizeof hud_msg];
             if (typing) {
                 if (chat_to < 0) snprintf(chat_prompt, sizeof chat_prompt, "To all: %s_", chat);
@@ -2680,7 +2700,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 hs.msg = chat_prompt;
             }
             /* the radar's mode and range, the HUD's state (src/radar.h); on the map the contacts at their projections */
-            hs.radar_mode = rdr.mode;
+            hs.radar_mode = spectating ? 0 : rdr.mode;
             hs.radar_range = (float)radar_range(&rdr);
             if (!sim_paused && started == 2 && (pcp->gr.pilot & PILOT_BIT(PILOT_AUTO_TARGET))) {
                 bool enemy = false;
@@ -2696,9 +2716,9 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
                 auto_target_seen = enemy;
             }
-            hs.hud_off = !show_hud || rdr.hud == 0;
+            hs.hud_off = spectating || !show_hud || rdr.hud == 0;
             hs.paused = paused;
-            hs.warn = rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
+            hs.warn = !spectating && rdr.msg_until > (int)sim_ticks ? "SATELLITE UPLINK NOT FUNCTIONING" : NULL;
             if (!hs.warn && !hs.hud_off && !menu && !paused && !free_cam && rdr.mode != 4 &&
                 tgt == bt.deflected_target && us.ticks < bt.deflected_until)
                 hs.warn = "SHOT DEFLECTED";

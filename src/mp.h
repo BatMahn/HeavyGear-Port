@@ -87,6 +87,8 @@ int  mp_ended(const mp *m);
 int  mp_score(const mp *m, int slot);
 int  mp_enemy_kills(const mp *m, int slot);
 int  mp_score_visible(const mp *m, int slot);
+/* Return the next live player unit in roster order, or -1 if nobody remains. */
+int  mp_next_spectator_target(const mp *m, int unit);
 const char *mp_name(const mp *m, int slot);
 /* Send mission chat to one roster slot, or to everyone with slot -1. */
 int  mp_chat(mp *m, int slot, const char *message);

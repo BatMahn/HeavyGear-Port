@@ -964,6 +964,11 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
      * screen's bottom, colour 7 (the colour table's 0x0e) */
     if (st->warn && st->warn[0])
         text(h, 320 - (int)(text_width(h, st->warn) * 0.5), 479 - 3 * h->font.height, st->warn, 7);
+    if (st->spectator_hint) {
+        screen_window(h, center);
+        const int *r = h->wr[16];
+        text(h, r[0] + h->hot[16][0], r[1] + h->hot[16][1], st->spectator_hint, 0x1c);
+    }
     if (st->paused) {
         screen_window(h, center);
         const hg_shape *pause = &h->s[81];

@@ -85,7 +85,8 @@ with the original binaries. This file tracks remaining gaps and differences.
   scores from network player defeats. Retail can also list computer-controlled gears and credit local AI kills.
 - The LAN lobby uses stock gear selections shared with the host at launch. Mixed-version sessions use the
   mission's default loadout. B49's password, encrypted chat, B60's channels and the death movies (state 0x4b)
-  remain open. Lobby chat uses the port's own tags. Mission chat uses CH for public and direct messages. The sim's
+  remain open. LAN players can spectate after losing a Gear. Retail also allows regeneration in some matches.
+  Lobby chat uses the port's own tags. Mission chat uses CH for public and direct messages. The sim's
   CO / SN / AI / DI / TC / CA messages remain open.
 - Peers receive the gear’s stance, torso twist and tilt plus the aim point and missile lock used by remote weapon
   bursts. Spread, shot timing and lag compensation can still differ between peers.

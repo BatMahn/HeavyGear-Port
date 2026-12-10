@@ -1867,6 +1867,11 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   the score list starts one font row below the window's text origin and formats the participant name followed by the
   signed score (0x107caa60). Window 25 shows the local kill count when window 13 is hidden (0x100b3099). Both
   local player names and the kill counter match the retail Software font pixels at 640×480.
+- After a LAN player's destruction, 0x1003ae35 sets a delay of 0x43e ticks. The next Space action depends on the
+  regeneration settings and the vehicle's remaining allowance at +0x164 (0x1003b1f8). The spectator path
+  (0x1003b33f / 0x10037339) advances through the roster and skips hidden or disconnected vehicles. The cockpit
+  instruments disappear and window 16 shows the keyboard prompt. A retail Search and Destroy session permitted
+  four consecutive replacements for the same player.
 - The objective end check (0x1006932f) distinguishes a group winning from all groups being decided. The network
   end check at 0x10032570 also ends the round once all vehicles are out. A surviving team still has its outstanding
   objectives to complete.
@@ -2073,7 +2078,7 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - B36 (0x24, FUN_1015118b), the LAN lobby: create (0x359) -> 0x31; join (0x35d) -> FUN_100da0fa(0x2f, 0x45, 0xd) the
   selected session joined, 0x2f; channels (0x361) -> var 0x24 = 1, 0x3c; barracks -> 3; build -> var 1 = 5, 7;
   abort -> 1. A timer action every 0x1388 ms (FUN_10016668(0x1388)) refreshes the lists.
-- B49 (0x31, FUN_1015d831) is a popup (LOCXY (192, 116)): the game's name, password and player count; create hosts
+- B49 (0x31, FUN_1015d831) is a popup (LOCXY (192, 116)): the game's name, password and total missions; create hosts
   the session (FUN_100d2c22 / FUN_100d37b7 / FUN_100d2b6f) and goes to 0x2e.
 - B46 (0x2e, FUN_101581dd) the host's setup (enemies, allies, reject, the mission and its description, the gear,
   chat, encrypt, launch, abort); B47 (0x2f, FUN_1015af7c) a joiner's (ready instead of launch and reject); their

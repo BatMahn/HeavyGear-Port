@@ -13,6 +13,7 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 - Apply retail multiplayer durability and turn off invulnerability in LAN matches.
 - Host a LAN series of one to ten missions. Continue returns the same players to briefing until the series is complete.
 - Restore the LAN kill counter and cycle through objectives and player scores with F12.
+- After a LAN Gear is destroyed, Space follows surviving players and Ctrl+Q exits to debrief.
 - Squad mates accept Attack My Target and Defend My Target orders for buildings. Scout uses the selected waypoint, and
   Get to Cover checks for a free position before accepting.
 - Target brackets use the visible model’s centre and camera depth. The weapon reticle and missile seeker use the

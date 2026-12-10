@@ -246,7 +246,8 @@ lobby order. Each group starts at its own waypoint and has its own objectives. I
 player wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
 to briefing between missions, where everyone can change loadouts before the host launches again. All players need
 a port version that supports mission series when the total is greater than one. F12 cycles through the current
-objectives, player scores and the normal cockpit view.
+objectives, player scores and the normal cockpit view. After a Gear is destroyed, Space cycles through surviving
+players once the prompt appears. Ctrl+Q leaves the mission.
 
 In the gear editor, select a torso, head, arm or leg on the model and open Details to change its internals.
 Accept applies the edits to the design. Accept again on the editor screen to save the design and select it

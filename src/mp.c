@@ -976,6 +976,20 @@ int mp_score_visible(const mp *m, int slot)
     return slot >= 0 && slot < m->nplayers && !m->v[m->base + slot].dropped;
 }
 
+int mp_next_spectator_target(const mp *m, int current)
+{
+    int wire = wire_of_unit(m, current);
+    int start = wire >= m->base ? m->v[wire].slot : m->me_slot;
+    for (int step = 1; step <= m->nplayers; step++) {
+        int slot = (start + step) % m->nplayers;
+        int target = m->v[m->base + slot].unit;
+        if (slot == m->me_slot || target < 0 || m->v[m->base + slot].dropped) continue;
+        const unit *u = &m->us->u[target];
+        if (u->placed && !u->cb.dead) return target;
+    }
+    return -1;
+}
+
 const char *mp_name(const mp *m, int slot) { return slot >= 0 && slot < m->nplayers ? m->pl[slot].name : ""; }
 
 const char *mp_message(mp *m)

@@ -35,7 +35,8 @@ The eyepoint in mission 1: (-26279, 489.6, 70641.7), heading 180, pitch 0. The p
 
 ## December 2026 reference pass
 
-All 36 story missions reached a cockpit frame in retail Heavy Gear 1.2 under Wine and in the port. The stock game
+The 32 campaign and four training missions reached a cockpit frame in retail Heavy Gear 1.2 under Wine and in the
+port. Scripted wins exercised all 32 campaign transitions through the final cutscene request. The stock game
 data tests also exercise the first mission’s wind turbine and radio mast wreckage, mission 18’s landing ship
 and mission 21’s cable sequence. The Direct3D comparison used the stock Jaguar to enable infrared.
 
@@ -47,3 +48,8 @@ and mission 21’s cable sequence. The Direct3D comparison used the stock Jaguar
 
 The samples are 11×11 pixel regions. Texture filtering and position account for some variation between captures.
 The Direct3D look’s infrared toggle also ran with Vulkan, the Wide HUD and 4× antialiasing at 1280×720.
+
+With Textures Off, the Direct3D look takes its terrain palette from PALG slot 19 and uses the mission's Gouraud
+lighting settings. At (320, 345), mission 1's ground reads (90, 117, 140) in retail versus (96, 120, 144) on the
+port's CPU renderer. Mission 10 reads (222, 231, 247) versus (223, 231, 243). The retail capture uses a 16-bit
+display surface. Mission 1's Software look uses the same palette with the original Software lighting.

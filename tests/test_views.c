@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails;
@@ -165,6 +166,35 @@ static void check_infrared(world *w, const char *game)
     world_infrared(w, 0, 181);
     world_draw(w, &view, &eye);
     CHECK(memcmp(normal, view.color, sizeof normal) == 0, "turning off infrared restores the original view");
+
+    world_set_options(w, 0, 1, 1);
+    const uint8_t *ground = world_palette(w)[0xbf];
+    CHECK(ground[0] == 97 && ground[1] == 121 && ground[2] == 146,
+          "Textures Off selects the mission's untextured palette");
+    size_t sample = (size_t)(HEIGHT * 3 / 4) * WIDTH + WIDTH / 2;
+    world_draw(w, &view, &eye);
+    uint32_t flat = view.color[sample];
+    CHECK(view.depth[sample] > 0 && (flat >> 16 & 255) >= 88 && (flat >> 16 & 255) <= 100 &&
+          (flat >> 8 & 255) >= 112 && (flat >> 8 & 255) <= 125 && (flat & 255) >= 136 && (flat & 255) <= 147,
+          "untextured Direct3D ground uses the same palette ramp and light row as retail");
+    world_infrared(w, 1, 181);
+    world_draw(w, &view, &eye);
+    uint32_t flat_ir = view.color[sample];
+    CHECK(abs((int)(flat_ir >> 8 & 255) - (int)(flat >> 8 & 255)) <= 2 &&
+          (flat_ir >> 16 & 255) < 40 && (flat_ir & 255) < 57,
+          "untextured Direct3D infrared tints a stable material palette");
+    world_infrared(w, 0, 181);
+    world_set_software(w, 1);
+    world_draw(w, &view, &eye);
+    flat = view.color[sample];
+    CHECK(view.depth[sample] > 0 && (flat >> 16 & 255) >= 90 && (flat >> 16 & 255) <= 103 &&
+          (flat >> 8 & 255) >= 26 && (flat >> 8 & 255) <= 38 && (flat & 255) <= 12,
+          "untextured Software ground uses its own light row in the same palette");
+
+    world_set_options(w, 1, 1, 1);
+    world_set_software(w, 0);
+    world_draw(w, &view, &eye);
+    CHECK(memcmp(normal, view.color, sizeof normal) == 0, "enabling textures restores the normal palette");
     raster_free(&view);
 }
 

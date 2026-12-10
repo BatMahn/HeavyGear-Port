@@ -2028,9 +2028,11 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   ("Direct3D": the original lists the system's devices) and starts a mission in the matching look.
 - Textures Off (hgsnd +0x14 / +0x18 / +0x34): 0x10086b2c / 0x10086bd1 set render flags 0x100 / 0x200 / 0x800
   through 0x10026ed5 when passed zero. The draw-word builder (0x10026b9b) converts ordinary textured kinds to 0x1000
-  with light scale 255. It takes the material's palette ramp at 0x10026e58 and the first vertex's shade at 0x10026c44
-  (the light row scaled by 7/31 and rounded). The horizon uses palette indices 192 and 223 (0x1008d277) and skips
-  its texture (0x1008fa09). The cloud layer still uses its own Sky switch at 0x1008fa81.
+  with light scale 255. The draw callback (0x1008c0fe) adds each vertex's light row to the material's ramp from
+  0x10026e58. PALG slot 19 replaces slots 0–11 (0x100c1558), and the scenery light takes `gambient` and
+  `gintensity` (0x1008d277). DX5DRAW uses the fixed palette from the resulting slot 0 (0x100b8e40) and applies
+  infrared through the vertex tint. The horizon uses indices 192 and 223 and skips its texture (0x1008fa09).
+  The cloud layer still uses its own Sky switch at 0x1008fa81.
 - 0x100018cf substitutes WG for WX when the draw flags are set. The supplied alternate frames are XELs, used
   by the port's software renderer. The original also substitutes texture slot 0 during material loading
   for selected model prefixes (0x100c6017 through 0x100c6742).

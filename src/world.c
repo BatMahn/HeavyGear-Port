@@ -35,7 +35,7 @@ typedef struct {
     int      seq;      /* MLT type 3 (an animated sequence, even of one frame): drawn unlit (draw kind 0x3000) */
     int      flat_band; /* palette ramp for Textures Off, -1 for colors and effects */
     uint32_t color;    /* when untextured */
-    uint16_t word;     /* MLT types 0 / 1 / 4: the draw word, type << 12 | +0x44 << 8 | +0x48 << 4 (0x100c5e73) */
+    int      word;     /* MLT types 0 / 1 / 4: draw word (0x100c5e73), or -1 for other materials */
 } mesh_poly;
 
 /* an MLT type 3 sequence: frames first..last, each shown 0xb5 / divisor ticks (0x100bef4c) */
@@ -103,7 +103,7 @@ struct world {
     int        *obj_inst;         /* mission obj slot -> instance, -1 none */
     float       gmin[3], gmax[3];
     skygnd      sky;
-    uint8_t     pal[256][3], normal_pal[256][3], ir_pal[256][3];
+    uint8_t     pal[256][3], normal_pal[256][3], flat_pal[256][3], ir_pal[256][3];
     int         ir_loaded, ir_blend, infrared;
     int         d3d_grey;         /* 3D look: DX5DRAW's grey vertex shade (d3d_shade); 0: the coloured light sums (3DFX / PowerVR) */
     int         horizon_tex;      /* tex_entry index or -1 */
@@ -252,7 +252,7 @@ static int load_mesh_s(world *w, const char *name, const float sc[3])
         for (int j = 0; j < o->npolys; j++) {
             wtb_poly *g = &o->p[j];
             mesh_poly *q = &ms->p[ms->npolys++];
-            *q = (mesh_poly){.tex = -1, .anim = -1, .flat_band = -1, .color = 0xff808080u};
+            *q = (mesh_poly){.tex = -1, .anim = -1, .flat_band = -1, .color = 0xff808080u, .word = -1};
             q->n = g->n;
             for (int k = 0; k < g->n; k++) q->idx[k] = (uint16_t)(g->idx[k] + vb);
             q->nx = g->nx; q->ny = g->ny; q->nz = g->nz;
@@ -643,6 +643,9 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
     snprintf(w->sky.hardwarehorizon, sizeof w->sky.hardwarehorizon, "%s", "");
     w->horizon_tex = -1;
     load_palette(a, w->m.palette, w->normal_pal);
+    /* Textures Off uses PALG's last slot for all times of day (0x100c1558). */
+    if (!load_palette(a, w->m.pal_names[19], w->flat_pal))
+        memcpy(w->flat_pal, w->normal_pal, sizeof w->flat_pal);
     memcpy(w->pal, w->normal_pal, sizeof w->pal);
     w->ir_loaded = load_palette(a, w->m.pal_names[12], w->ir_pal);
     /* the luma table named by the ART record's LTBL chunk */
@@ -682,19 +685,27 @@ const uint8_t (*world_palette(const world *w))[3]
     return (const uint8_t (*)[3])w->pal;
 }
 
+enum { INFRARED_FADE = 181 };
+
+static void update_palette(world *w)
+{
+    const uint8_t (*base)[3] = w->no_textures ? w->flat_pal : w->normal_pal;
+    const int blend = w->ir_blend;
+    for (int i = 0; i < 256; i++)
+        for (int k = 0; k < 3; k++)
+            w->pal[i][k] = (uint8_t)((base[i][k] * (INFRARED_FADE - blend) + w->ir_pal[i][k] * blend) / INFRARED_FADE);
+}
+
 void world_infrared(world *w, int on, int ticks)
 {
-    enum { FADE = 181 };
     w->infrared = on;
     if (!w->ir_loaded || ticks <= 0) return;
     int blend = w->ir_blend + (on ? ticks : -ticks);
     if (blend < 0) blend = 0;
-    if (blend > FADE) blend = FADE;
+    if (blend > INFRARED_FADE) blend = INFRARED_FADE;
     if (blend == w->ir_blend) return;
     w->ir_blend = blend;
-    for (int i = 0; i < 256; i++)
-        for (int k = 0; k < 3; k++)
-            w->pal[i][k] = (uint8_t)((w->normal_pal[i][k] * (FADE - blend) + w->ir_pal[i][k] * blend) / FADE);
+    update_palette(w);
 }
 
 /* 0x10052e3e uses the sine table at 0x1028e7a0. It rounds the half-angle to
@@ -822,7 +833,10 @@ void world_set_time(world *w, double seconds)
 
 void world_set_options(world *w, int textures, int sky, int filter)
 {
-    w->no_textures = !textures;
+    if (w->no_textures != !textures) {
+        w->no_textures = !textures;
+        update_palette(w);
+    }
     w->no_sky = !sky;
     w->no_filter = !filter;
 }
@@ -998,13 +1012,14 @@ static int d3d_intensity(const world *w, const instance *in, const wtb_vertex *v
 {
     const skygnd *s = &w->sky;
     const mission *m = &w->m;
-    int L = s->found ? s->hardwareambient : m->has_lite ? m->lite_ambient : 0;
+    int L = m->has_lite ? m->lite_ambient : 0;
+    if (s->found) L = w->no_textures ? s->gambient : s->hardwareambient;
     /* Bring the mission's palette-lighting ambient into the doubled 3D scale as a vehicle fill light. */
-    if (in->vehicle && m->has_lite && m->lite_ambient / 2 > L) L = m->lite_ambient / 2;
+    if (!w->no_textures && in->vehicle && m->has_lite && m->lite_ambient / 2 > L) L = m->lite_ambient / 2;
     if (m->has_lite && !(m->lite_dir[0] == 999999 && m->lite_dir[1] == 999999 && m->lite_dir[2] == 999999)) {
         float lx = (float)m->lite_dir[0], ly = (float)m->lite_dir[1], lz = (float)m->lite_dir[2];
         float len = sqrtf(lx * lx + ly * ly + lz * lz);
-        int hi = s->found ? s->hardwareintensity : 0x80;
+        int hi = s->found ? (w->no_textures ? s->gintensity : s->hardwareintensity) : 0x80;
         if (hi < 0) hi = 0;
         if (hi > 0x80) hi = 0x80;
         if (len > 0) {
@@ -1026,10 +1041,10 @@ static int d3d_intensity(const world *w, const instance *in, const wtb_vertex *v
     return L >= 0x40 ? 0x80 : L * 2;
 }
 
-static int light_row(int intensity, unsigned scale)
+static int light_row(int intensity, unsigned scale, int minimum)
 {
     int row = (int)(intensity * scale >> 10);
-    if (row < 4) row = 4;
+    if (row < minimum) row = minimum;
     if (row > 31) row = 31;
     return row;
 }
@@ -1335,10 +1350,11 @@ static int software_L(const world *w, const instance *in, const wtb_vertex *v, f
 {
     const mission *m = &w->m;
     const skygnd *s = &w->sky;
-    int gi = s->found ? s->globalintensity : 0x80;
+    int gi = s->found ? (w->no_textures ? s->gintensity : s->globalintensity) : 0x80;
     if (gi < 0) gi = 0;
     if (gi > 0x80) gi = 0x80;   /* 0x1004b249 */
     int L = m->has_lite ? m->lite_ambient : 0;
+    if (s->found && w->no_textures) L = s->gambient;
     if (m->has_lite && !(m->lite_dir[0] == 999999 && m->lite_dir[1] == 999999 && m->lite_dir[2] == 999999)) {
         float lx = (float)m->lite_dir[0], ly = (float)m->lite_dir[1], lz = (float)m->lite_dir[2];
         float len = sqrtf(lx * lx + ly * ly + lz * lz);
@@ -1513,6 +1529,9 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
     t->orthographic = 0;
     int sw_look = w->software;
     int infrared = w->infrared && !sw_look;
+    /* DX5DRAW's material palette is rebuilt from PALG slot 0 (0x100b8e40).
+     * Infrared tints these RGB entries through the vertices. */
+    const uint8_t (*material_pal)[3] = sw_look ? w->pal : w->no_textures ? w->flat_pal : w->normal_pal;
     /* fog (0x1004b93a, called from 0x1004bad6 with the vertex's view depth, +8): visibility 1 up to density Z, falling
      * linearly to 0 at the far distance, times the height terms (fog_vis, fog_eye); only with fogswitch on */
     const skygnd *sg = &w->sky;
@@ -1645,8 +1664,11 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
         for (int j = 0; j < ms->npolys; j++) {
             const mesh_poly *q = &ms->p[j];
             int flat = w->no_textures && q->flat_band >= 0;
+            int material = q->word < 0 ? -1 : q->word >> 12;
+            int unlit = material == 0;
+            int ramp = flat ? q->flat_band : material == 1 ? q->word >> 4 & 0xf0 : -1;
             int grey = !sw_look && w->d3d_grey && w->sky.found && (q->tex >= 0 || q->anim >= 0);
-            int scalar = !q->seq && (flat || sw_look || grey), needs_lights = 0;
+            int scalar = !q->seq && !unlit && (ramp >= 0 || sw_look || grey), needs_lights = 0;
             for (int k = 0; plit && scalar && k < q->n; k++)
                 if (vv[q->idx[k]].intensity < 0) { needs_lights = 1; break; }
             vview pin[WTB_MAX_POLY], pout[WTB_MAX_POLY * 2];
@@ -1679,7 +1701,8 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                         software_L(w, in, mv, vertex->z, cam->y, fog_far, &pl, wp) :
                         d3d_intensity(w, in, mv, &pl, wp);
                 }
-                if (!flat && !q->seq && !grey && vertex->lr < 0.0f) light_vertex(w, in, mv, vertex);
+                if (ramp < 0 && !unlit && !q->seq && !grey && vertex->lr < 0.0f)
+                    light_vertex(w, in, mv, vertex);
                 pin[k] = *vertex;
                 if (q->seq) {
                     /* an animated sequence's polygon (MLT type 3, draw kind 0x3000): the shading step passes its
@@ -1698,11 +1721,23 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                     pin[k].f = 1.0f;
                     continue;
                 }
-                if (flat) {
-                    pin[k].lr = pin[k].lg = pin[k].lb = 1.0f;
+                if (unlit) {
+                    pin[k].lr = pin[k].lg = pin[k].lb = pin[k].f = 1.0f;
+                    pin[k].lum = 0.0f;
+                } else if (ramp >= 0) {
+                    /* Mode 0x1000 adds each vertex's light row to the palette ramp (0x1008c0fe).
+                     * The first vertex's 0..7 shade in the draw word is unused by this callback. */
+                    unsigned scale = flat ? 255 : q->word & 0xff;
+                    int row = light_row(vertex->intensity, scale, w->no_textures ? 0 : 4);
+                    int index = ramp + damage_light(w, in, row);
+                    const uint8_t *p = material_pal[index < 256 ? index : 255];
+                    pin[k].lr = (float)(p[0] & 0xfc) / 255.0f;
+                    pin[k].lg = (float)(p[1] & 0xfc) / 255.0f;
+                    pin[k].lb = (float)(p[2] & 0xfc) / 255.0f;
+                    if (sw_look) pin[k].f = 1.0f;
                     pin[k].lum = 0.0f;
                 } else {
-                    int row = scalar ? damage_light(w, in, light_row(vertex->intensity, 255)) : 0;
+                    int row = scalar ? damage_light(w, in, light_row(vertex->intensity, 255, 4)) : 0;
                     if (grey) {
                         int intensity = row << 3 | 7;
                         float light = (float)(255 * intensity >> 8) / 255.0f;
@@ -1768,26 +1803,17 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                 const uint8_t *p = w->pal[palette_index];
                 col = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
                 for (int k = 0; k < m; k++) rv[k].r = rv[k].g = rv[k].b = rv[k].fog = 1.0f;
-            } else if (flat) {
-                /* 0x10026b9b: the texture kinds become a lit palette polygon. 0x10026c44 uses the first vertex
-                 * with scale 255, and 0x10026e58 takes the palette ramp from the material's draw word. */
-                int row = light_row(vv[q->idx[0]].intensity, 255);
-                int shade = damage_light(w, in, (row * 7 + 15) / 31);
-                const uint8_t *p = w->pal[q->flat_band | shade];
-                col = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
-                if (sw_look) for (int k = 0; k < m; k++) rv[k].fog = 1.0f;
-            } else if (sw_look && !tx && q->word) {
-                /* SOFTWARE look, a colour material (0x10026610): kind 0 is unlit, palette index +0x44 << 4 | +0x48;
-                 * kinds 0x1000 / 0x4000 are lit by 0x1004bad6 with the word's low byte (+0x48 << 4) as the scale -
-                 * row = L x it >> 10, 4..31 - and the first vertex's row picks the shade, ftol(row / 31 x 7 + 0.5):
-                 * palette index +0x44 << 4 | shade, the polygon drawn flat in it (the fog is in L) */
-                int ix = (q->word >> 8 & 15) << 4;
-                if ((q->word & 0xf000) == 0) ix |= q->word >> 4 & 15;
+            } else if (ramp >= 0) {
+                col = 0xffffffffu;
+            } else if (unlit || (sw_look && material == 4)) {
+                int ix = q->word >> 4 & 0xf0;
+                if (unlit) ix |= q->word >> 4 & 15;
                 else {
-                    int row = light_row(vv[q->idx[0]].intensity, q->word & 0xff);
+                    int row = light_row(vv[q->idx[0]].intensity, q->word & 0xff, w->no_textures ? 0 : 4);
                     ix |= damage_light(w, in, (row * 7 + 15) / 31);
                 }
-                col = 0xff000000u | (uint32_t)w->pal[ix][0] << 16 | (uint32_t)w->pal[ix][1] << 8 | w->pal[ix][2];
+                const uint8_t *p = material_pal[ix];
+                col = 0xff000000u | (uint32_t)(p[0] & 0xfc) << 16 | (uint32_t)(p[1] & 0xfc) << 8 | (p[2] & 0xfc);
                 for (int k = 0; k < m; k++) { rv[k].r = rv[k].g = rv[k].b = 1.0f; rv[k].fog = 1.0f; }
             }
             if (infrared) for (int k = 0; k < m; k++) {

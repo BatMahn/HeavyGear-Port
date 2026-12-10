@@ -1,6 +1,7 @@
 #include "mp.h"
 #include "fsutil.h"
 #include "gear_tables.h"
+#include "hgrand.h"
 #include "squad.h"
 
 #include <limits.h>
@@ -22,6 +23,12 @@
 #define WE_BASE 5
 #define WE_SLOTS 8
 #define AIM_BYTES 12
+#define REGEN_BYTES 22
+#define DA_LIFE (DA_BASE + AIM_BYTES)
+#define DA_REGEN_BYTES (DA_LIFE + 4 + GEAR_ZONES)
+#define WE_LIFE (WE_BASE + AIM_BYTES + 2 * WE_SLOTS)
+#define WE_REGEN_BYTES (WE_LIFE + 4)
+#define TEAM_REPLACEMENTS 4
 #define CHAT_BYTES 79
 #define GOALS_HEADER 9
 
@@ -43,6 +50,8 @@ typedef struct {
     int  last_clock;      /* the newest DA clock taken (0x107caba0) */
     unsigned last_ms;     /* when its last DA came (0x107cab60) */
     int  dropped, dead_seen;
+    unsigned life;
+    int  wants_replacement, formation_slot;
     unsigned pose_fall;    /* last transmitted fall phase */
     unsigned char dm[GEAR_ZONES];   /* the last DM sent / taken (0x107caa85) */
     unsigned we;          /* weapons that started firing, not yet sent (+0xbf5) */
@@ -51,6 +60,11 @@ typedef struct {
     float aim[3];         /* aim endpoint used by the team's weapon mounts */
     int  aim_valid;
 } mpv;
+
+typedef struct {
+    sim_gear motion;
+    combatant combat;
+} mp_initial_gear;
 
 struct mp {
     net *n;
@@ -63,6 +77,9 @@ struct mp {
     int me_slot, nplayers;
     int round_number;
     int groups;                       /* authored multiplayer objective groups, 0 for legacy rounds */
+    int regeneration, local_regenerated;
+    int replacements[16];             /* shared by each authored team */
+    mp_initial_gear initial[NET_MAX_PLAYERS];
     objectives *goals;
     const obj_world *goal_ops;
     structures *st;
@@ -266,6 +283,8 @@ mp *mp_open(net *n, units *us, world *w, hg_archive *a, int base, const unsigned
     if (stock_rules && scene->ngroups >= 2 && !strcasecmp(scene->group_form[0], "multi") &&
         (!strcasecmp(scene->group_form[1], "multi") || !strcasecmp(scene->group_form[1], "ambush"))) {
         m->groups = scene->ngroups;
+        m->regeneration = stock_rules >= NET_RULES_REGENERATION;
+        for (int g = 0; g < m->groups; g++) m->replacements[g] = TEAM_REPLACEMENTS;
         us->pgroup = mp_group(m, m->me_slot);
     }
     /* the mission's own vehicles: wire 0 .. base - 1; the master runs them */
@@ -280,6 +299,7 @@ mp *mp_open(net *n, units *us, world *w, hg_archive *a, int base, const unsigned
         mpv *v = &m->v[base + k];
         v->unit = -1;
         v->slot = k;
+        v->formation_slot = m->groups ? k / m->groups : 0;
         v->remote = k != m->me_slot;
         v->attacker = -1;
     }
@@ -327,24 +347,38 @@ void mp_mine_contact(mp *m, int target, int mover)
         m->mine_contact[target] = (unsigned char)(wire < 0 ? 0xff : wire + 1);
 }
 
+static int has_replacement(const mp *m, int slot)
+{
+    return m->regeneration && (m->groups > 2 || m->replacements[mp_group(m, slot)] > 0);
+}
+
+int mp_unit_out(const mp *m, int unit)
+{
+    const int wire = wire_of_unit(m, unit);
+    if (!m->us->u[unit].placed) return 1;
+    return m->us->u[unit].cb.dead &&
+           (wire < m->base || !has_replacement(m, m->v[wire].slot));
+}
+
 int mp_goals_tick(mp *m, int clock)
 {
     objectives *o = m->goals;
     if (!o || !m->started) return GROUP_RUNNING;
     if (net_is_host(m->n) && !m->goals_finished) {
-        int living[16] = {0};
+        int active[16] = {0};
         unsigned groups = o->network_groups;
         for (int g = 0; g < m->groups; g++) if (groups & (1u << g)) m->us->lead[g] = -1;
         for (int slot = 0; slot < m->nplayers; slot++) {
             int id = m->v[m->base + slot].unit;
             if (id < 0) continue;
             const unit *u = &m->us->u[id];
-            if (u->placed && !u->cb.dead && !living[u->group]++) m->us->lead[u->group] = id;
+            if (!mp_unit_out(m, id)) active[u->group] = 1;
+            if (u->placed && !u->cb.dead && m->us->lead[u->group] < 0) m->us->lead[u->group] = id;
         }
         objectives_tick(o, clock, m->goal_ops, m->us->pgroup);
         int live_groups = 0, wins = 0;
         for (int g = 0; g < m->groups; g++) {
-            if (!(groups & (1u << g)) || !living[g]) continue;
+            if (!(groups & (1u << g)) || !active[g]) continue;
             int state = o->gstate[g];
             if (state == GROUP_RUNNING || state == GROUP_WON) {
                 live_groups++;
@@ -358,7 +392,7 @@ int mp_goals_tick(mp *m, int clock)
             for (int g = 0; g < m->groups; g++) {
                 if (!(groups & (1u << g))) continue;
                 int state = o->gstate[g];
-                int win = living[g] && (state == GROUP_WON || (!wins && state == GROUP_RUNNING));
+                int win = active[g] && (state == GROUP_WON || (!wins && state == GROUP_RUNNING));
                 o->gstate[g] = win ? GROUP_WON : state == GROUP_TIMEOUT ? GROUP_TIMEOUT : GROUP_LOST;
                 o->gend[g] = o->now;
                 if (free_for_all && o->m->mtbl[g].nobj > 1 && objectives_type(o, g, 1) == 0x200) {
@@ -467,6 +501,162 @@ int mp_add_remotes(mp *m, const char *gdf, const sim_gear *proto)
     return added;
 }
 
+void mp_initial_gears(mp *m, const sim_gear *local)
+{
+    if (!m->regeneration) return;
+    for (int slot = 0; slot < m->nplayers; slot++) {
+        const mpv *v = &m->v[m->base + slot];
+        const unit *u = &m->us->u[v->unit];
+        m->initial[slot].motion = slot == m->me_slot ? *local : u->s;
+        m->initial[slot].combat = u->cb;
+    }
+}
+
+const char *mp_death_prompt(const mp *m)
+{
+    if (has_replacement(m, m->me_slot)) return "Press SPACEBAR to regenerate, or CTRL-Q to exit.";
+    if (m->regeneration) return "Out of regenerations: Press SPACEBAR to advance viewpoint, or CTRL-Q to exit.";
+    return "Press SPACEBAR to advance viewpoint, or CTRL-Q to exit.";
+}
+
+int mp_can_regenerate(const mp *m) { return has_replacement(m, m->me_slot); }
+
+int mp_request_regeneration(mp *m)
+{
+    mpv *v = &m->v[m->local];
+    if (!mp_can_regenerate(m) || !m->us->u[v->unit].cb.dead || m->goals_finished || m->ended) return 0;
+    if (net_is_host(m->n)) {
+        v->wants_replacement = 1;
+        return 1;
+    }
+    unsigned char b[6] = {'R', 'Q'};
+    p32(b + 2, (int)v->life);
+    return mp_send(m, 1, 1, b, sizeof b) == 0;
+}
+
+int mp_take_regeneration(mp *m, sim_gear *player)
+{
+    if (!m->local_regenerated) return 0;
+    m->local_regenerated = 0;
+    *player = m->us->u[m->v[m->local].unit].s;
+    return 1;
+}
+
+static void take_regeneration(mp *m, const unsigned char *b)
+{
+    int slot = b[2];
+    if (slot >= m->nplayers) return;
+    mpv *v = &m->v[m->base + slot];
+    unsigned life = (unsigned)g32(b + 3);
+    if (v->unit < 0 || life <= v->life) return;
+    int group = mp_group(m, slot);
+    /* The host sends its remaining team allowance. Reliable deliveries may be reordered across players. */
+    if (b[7] < m->replacements[group]) m->replacements[group] = b[7];
+    const mp_initial_gear *initial = &m->initial[slot];
+    sim_gear pose = initial->motion;
+    pose.x = (float)g32(b + 8);
+    pose.y = (float)g32(b + 12);
+    pose.z = (float)g32(b + 16);
+    pose.heading = (float)(short)g16(b + 20) / 64.0f;
+    units_regenerate(&m->us->u[v->unit], m->w, &pose, &initial->combat);
+    v->life = life;
+    v->last_clock = 0;
+    v->dead_seen = v->pose_fall = v->aim_valid = v->we = 0;
+    v->wants_replacement = 0;
+    v->attacker = -1;
+    v->last_ms = net_ms();
+    v->dropped = 0;
+    m->local_regenerated |= slot == m->me_slot;
+    char line[64];
+    snprintf(line, sizeof line, "'%s' resurrected.", m->pl[slot].name);
+    say(m, line);
+}
+
+static int occupied_spawn(const mp *m, const float at[3])
+{
+    const float top[3] = {at[0], at[1] + 400.0f, at[2]};
+    const float base[3] = {at[0], at[1] - 100.0f, at[2]};
+    float t = 1.0f, normal[3];
+    if (world_motion_ray(m->w, top, base, &t, normal) >= 0) return 1;
+    for (int i = 0; i < m->us->n; i++) {
+        const unit *u = &m->us->u[i];
+        if (!u->placed) continue;
+        float dx = at[0] - u->s.x, dz = at[2] - u->s.z;
+        if (fabsf(at[1] - u->s.y) < 2000.0f && dx * dx + dz * dz < 2000.0f * 2000.0f) return 1;
+    }
+    return 0;
+}
+
+/* 0x1008a85c: pick a slot from the group's formation and skip occupied positions. */
+static int replacement_position(const mp *m, const mpv *v, float at[3], float *yaw)
+{
+    const sim_gear *initial = &m->initial[v->slot].motion;
+    const mission *scene = world_mission(m->w);
+    int group = mp_group(m, v->slot);
+    mission_start start = mission_group_start(scene, group);
+    if (start.found) {
+        for (int i = 0; i < scene->nform; i++) {
+            const mission_form *f = &scene->form[i];
+            if (!f->nslots || strcasecmp(f->name, scene->group_form[group])) continue;
+            int first = hg_rand(f->nslots);
+            if (first == v->formation_slot) first = (first + 1) % f->nslots;
+            float a = start.heading * 3.14159265f / 180.0f;
+            for (int k = 0; k < f->nslots; k++) {
+                int spot = (first + k) % f->nslots;
+                at[0] = start.x + f->x[spot] * cosf(a) + f->z[spot] * sinf(a);
+                at[2] = start.z + f->z[spot] * cosf(a) - f->x[spot] * sinf(a);
+                int found;
+                at[1] = world_ground_height(m->w, at[0], at[2], &found) + initial->stand;
+                if (!found || occupied_spawn(m, at)) continue;
+                *yaw = f->heading[spot];
+                return spot;
+            }
+            break;
+        }
+    }
+    /* Missing or occupied formation positions can occur in custom scenarios. */
+    float heading = initial->heading * 3.14159265f / 180.0f;
+    for (int spot = 0; spot <= 24; spot++) {
+        float a = heading + (float)((spot + 3) % 8) * 3.14159265f / 4.0f;
+        float distance = (float)((spot + 7) / 8) * 2500.0f;
+        at[0] = initial->x + sinf(a) * distance;
+        at[2] = initial->z + cosf(a) * distance;
+        int found;
+        at[1] = world_ground_height(m->w, at[0], at[2], &found) + initial->stand;
+        if (!found || occupied_spawn(m, at)) continue;
+        *yaw = initial->heading;
+        return v->formation_slot;
+    }
+    return -1;
+}
+
+static void grant_replacements(mp *m)
+{
+    if (!m->regeneration || !net_is_host(m->n) || m->goals_finished || m->ended) return;
+    for (int slot = 0; slot < m->nplayers; slot++) {
+        mpv *v = &m->v[m->base + slot];
+        if (!v->wants_replacement || v->unit < 0) continue;
+        if (!has_replacement(m, slot) || v->dropped) {
+            v->wants_replacement = 0;
+            continue;
+        }
+        if (!m->us->u[v->unit].cb.dead) continue;
+        float at[3], yaw;
+        int formation_slot = replacement_position(m, v, at, &yaw);
+        if (formation_slot < 0) continue;
+        int group = mp_group(m, slot);
+        unsigned char b[REGEN_BYTES] = {'R', 'P', (unsigned char)slot};
+        p32(b + 3, (int)(v->life + 1));
+        b[7] = m->groups > 2 ? 0xff : (unsigned char)(m->replacements[group] - 1);
+        for (int k = 0; k < 3; k++) p32(b + 8 + 4 * k, wire_int(roundf(at[k])));
+        p16(b + 20, (int)(remainderf(yaw, 360.0f) * 64.0f));
+        if (!mp_send(m, 0, 1, b, sizeof b)) {
+            v->formation_slot = formation_slot;
+            take_regeneration(m, b);
+        }
+    }
+}
+
 int mp_started(const mp *m) { return m->started; }
 int mp_remote(const mp *m, int unit)
 {
@@ -485,12 +675,23 @@ int mp_remote_aim(const mp *m, int unit, float aim[3])
 
 /* ---- sending */
 
+static void damage_levels(const combatant *c, unsigned char levels[GEAR_ZONES])
+{
+    for (int z = 0; z < GEAR_ZONES; z++) {
+        int lv = 0;
+        if (c->ztotal[z]) lv = 15 - (int)((c->internal[z] * 0.5f + c->armor[z] * 0.5f) * 3.0f / (float)c->ztotal[z]);
+        if (lv < 0) lv = 0;
+        if (lv > 15) lv = 15;
+        levels[z] = (unsigned char)(c->internal[z] >= 1e-7f && !c->zone_gone[z] ? lv : lv | 0x10);
+    }
+}
+
 static void send_da(mp *m, int wi, int clock, const sim_control *player)
 {
     mpv *v = &m->v[wi];
     if (v->unit < 0) return;
     const unit *u = &m->us->u[v->unit];
-    unsigned char b[DA_BASE + AIM_BYTES];
+    unsigned char b[DA_REGEN_BYTES];
     memset(b, 0, sizeof b);
     b[0] = 'D'; b[1] = 'A';
     b[2] = (unsigned char)wi;
@@ -517,14 +718,22 @@ static void send_da(mp *m, int wi, int clock, const sim_control *player)
     p32(b + 0x2e, fx(u->s.speed)); p32(b + 0x32, fx(u->s.thr.cur)); p32(b + 0x36, fx(u->s.turn_rate));
     p32(b + 0x3a, fx(u->s.twist.cur)); p32(b + 0x3e, fx(u->s.tilt.cur));
     if (v->aim_valid) put_aim(b + DA_BASE, v->aim);
-    mp_send(m, 0, 0, b, v->aim_valid ? sizeof b : DA_BASE);
+    int length = v->aim_valid ? DA_BASE + AIM_BYTES : DA_BASE;
+    if (m->regeneration && v->slot >= 0) {
+        /* Include current damage so a peer catching up after a replacement has a complete snapshot. */
+        b[9] = (unsigned char)v->aim_valid;
+        p32(b + DA_LIFE, (int)v->life);
+        damage_levels(&u->cb, b + DA_LIFE + 4);
+        length = sizeof b;
+    }
+    mp_send(m, 0, 0, b, length);
 }
 
 static void send_we(mp *m, int wi)
 {
     mpv *v = &m->v[wi];
     if (!v->we) return;
-    unsigned char b[WE_BASE + AIM_BYTES + 2 * WE_SLOTS] = {'W', 'E', (unsigned char)wi, 0, 0};
+    unsigned char b[WE_REGEN_BYTES] = {'W', 'E', (unsigned char)wi, 0, 0};
     p16(b + 3, (int)v->we);
     int have_lock = 0;
     for (int k = 0; k < WE_SLOTS; k++) if (v->we & (1u << k)) {
@@ -533,7 +742,12 @@ static void send_we(mp *m, int wi)
     }
     v->we = 0;
     if (v->aim_valid) put_aim(b + WE_BASE, v->aim);
-    mp_send(m, 0, 0, b, !v->aim_valid ? WE_BASE : have_lock ? sizeof b : WE_BASE + AIM_BYTES);
+    int length = !v->aim_valid ? WE_BASE : have_lock ? WE_LIFE : WE_BASE + AIM_BYTES;
+    if (m->regeneration && v->slot >= 0) {
+        p32(b + WE_LIFE, (int)v->life);
+        length = sizeof b;
+    }
+    mp_send(m, 0, 0, b, length);
 }
 
 static void send_dm(mp *m, int wi)
@@ -545,17 +759,9 @@ static void send_dm(mp *m, int wi)
     b[0] = 'D'; b[1] = 'M';
     b[2] = (unsigned char)wi;
     p16(b + 3, v->attacker >= 0 ? v->attacker : 0xffff);
-    int changed = 0;
-    for (int z = 0; z < GEAR_ZONES; z++) {
-        int lv = 0;
-        if (c->ztotal[z]) lv = 15 - (int)((c->internal[z] * 0.5f + c->armor[z] * 0.5f) * 3.0f / (float)c->ztotal[z]);
-        if (lv < 0) lv = 0;
-        if (lv > 15) lv = 15;
-        unsigned char x = (unsigned char)(c->internal[z] >= 1e-7f && !c->zone_gone[z] ? lv : lv | 0x10);
-        b[5 + z] = x;
-        if (x != v->dm[z]) changed = 1;
-    }
-    if (changed && !mp_send(m, 0, 1, b, sizeof b)) memcpy(v->dm, b + 5, GEAR_ZONES);
+    damage_levels(c, b + 5);
+    if (memcmp(v->dm, b + 5, GEAR_ZONES) && !mp_send(m, 0, 1, b, sizeof b))
+        memcpy(v->dm, b + 5, GEAR_ZONES);
 }
 
 static void send_ki(mp *m)
@@ -615,12 +821,25 @@ static float ground(mp *m, float x, float z)
     return f ? h : -1e9f;
 }
 
+static void take_damage_levels(combatant *c, const unsigned char *levels)
+{
+    for (int z = 0; z < GEAR_ZONES; z++) {
+        if (c->zone_gone[z] || c->ztotal[z] <= 0) continue;
+        int x = levels[z];
+        /* 0x10033a8a shows (15 - level) x zone +0x38 / 3 as both internal and armor. */
+        c->armor[z] = c->internal[z] = (float)(15 - (x & 0xf)) * (float)c->ztotal[z] / 3.0f;
+        if (x & 0x10) combat_destroy_zone(c, z + 1);
+    }
+}
+
 static void take_da(mp *m, const unsigned char *b, int len, int from, int *clock_out)
 {
     if (len < DA_BASE) return;
     int wi = b[2];
     if (!owns_vehicle(m, wi, from)) return;
     mpv *v = &m->v[wi];
+    int has_life = m->regeneration && v->slot >= 0;
+    if (has_life && (len != DA_REGEN_BYTES || (unsigned)g32(b + DA_LIFE) != v->life)) return;
     int clk = g32(b + 0xa);
     if (clk < v->last_clock) return;       /* an older state */
     v->last_clock = clk;
@@ -644,7 +863,7 @@ static void take_da(mp *m, const unsigned char *b, int len, int from, int *clock
     u->s.spd.cur = u->s.speed; u->s.thr.cur = u->s.throttle; u->s.turn.cur = u->s.turn_rate;
     u->s.reverse = u->s.speed < -0.001f;
     u->s.twist.cur = unfx(g32(b + 0x3a)); u->s.tilt.cur = unfx(g32(b + 0x3e));
-    if (len >= DA_BASE + AIM_BYTES) take_aim(v, b + DA_BASE);
+    if (len >= DA_BASE + AIM_BYTES && (!has_life || b[9])) take_aim(v, b + DA_BASE);
     u->s.skating = (flags & DA_SKATE) != 0;
     if (flags & DA_POSE) {
         u->s.crouched = (flags & DA_CROUCH) != 0;
@@ -675,6 +894,7 @@ static void take_da(mp *m, const unsigned char *b, int len, int from, int *clock
     float r = u->s.heading * 3.14159265f / 180.0f;
     float nx = u->s.x + sinf(r) * u->s.speed * m->lag, nz = u->s.z + cosf(r) * u->s.speed * m->lag;
     if (u->s.y - u->s.stand - ground(m, nx, nz) < 60.0f) { u->s.x = nx; u->s.z = nz; }
+    if (has_life) take_damage_levels(&u->cb, b + DA_LIFE + 4);
     int state = flags & 0xf;
     if ((state == 4 || state == 5) && !v->dead_seen) {
         v->dead_seen = 1;
@@ -688,6 +908,9 @@ static void take_we(mp *m, const unsigned char *b, int len, int from)
     if (len < WE_BASE) return;
     int wi = b[2];
     if (!owns_vehicle(m, wi, from)) return;
+    const mpv *v = &m->v[wi];
+    if (m->regeneration && v->slot >= 0 && (len != WE_REGEN_BYTES || (unsigned)g32(b + WE_LIFE) != v->life))
+        return;
     if (len >= WE_BASE + AIM_BYTES) take_aim(&m->v[wi], b + WE_BASE);
     combatant *c = &m->us->u[m->v[wi].unit].cb;
     int mask = g16(b + 3);
@@ -710,18 +933,10 @@ static void take_dm(mp *m, const unsigned char *b, int len, int from)
     int wi = b[2];
     if (!owns_vehicle(m, wi, from)) return;
     mpv *v = &m->v[wi];
-    combatant *c = &m->us->u[v->unit].cb;
+    if (m->regeneration && v->slot >= 0) return;
     int att = g16(b + 3);
     v->attacker = att < m->nv ? att : -1;
-    for (int z = 0; z < GEAR_ZONES; z++) {
-        int x = b[5 + z];
-        v->dm[z] = (unsigned char)x;
-        /* the level shown: (15 - level) x zone +0x38 / 3 (0x10033a8a) as the internal and armor alike */
-        float left = (float)(15 - (x & 0xf)) * (float)c->ztotal[z] / 3.0f;
-        if (!c->zone_gone[z] && c->ztotal[z] > 0) { c->armor[z] = left; c->internal[z] = left; }
-        /* only zones the vehicle has (the original's absent zones carry +0x36 0x2000 already) */
-        if ((x & 0x10) && !c->zone_gone[z] && c->ztotal[z] > 0) combat_destroy_zone(c, z + 1);
-    }
+    take_damage_levels(&m->us->u[v->unit].cb, b + 5);
 }
 
 static void take_ki(mp *m, const unsigned char *b, int len, int from)
@@ -786,6 +1001,13 @@ static void dispatch(mp *m, int from, const unsigned char *b, int len, int *cloc
     else if (!strcmp(t, "WE")) take_we(m, b, len, from);
     else if (!strcmp(t, "DM")) take_dm(m, b, len, from);
     else if (!strcmp(t, "KI")) take_ki(m, b, len, from);
+    else if (!strcmp(t, "RP") && m->regeneration && from == 1 && !net_is_host(m->n) && len == REGEN_BYTES)
+        take_regeneration(m, b);
+    else if (!strcmp(t, "RQ") && m->regeneration && net_is_host(m->n) && len == 6) {
+        int slot = slot_of_id(m, from);
+        if (slot >= 0 && (unsigned)g32(b + 2) == m->v[m->base + slot].life)
+            m->v[m->base + slot].wants_replacement = 1;
+    }
     else if (!strcmp(t, "MO") && from == 1 && !net_is_host(m->n)) take_goals(m, b, len);
     else if (!strcmp(t, "SX") && from == 1 && !net_is_host(m->n) && m->st && (len == 4 || len == 5))
         take_wreck(m, b, len);
@@ -853,6 +1075,7 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player)
         }
         return;
     }
+    grant_replacements(m);
     if ((int)(now - m->next_da) >= 0) {
         m->next_da = now + DA_MS;
         for (int i = 0; i < m->nv; i++) {
@@ -863,7 +1086,7 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player)
             }
             send_da(m, i, sim_clock, i == m->local ? player : NULL);
             send_we(m, i);
-            send_dm(m, i);
+            if (!m->regeneration || m->v[i].slot < 0) send_dm(m, i);
         }
         send_goals(m);
         send_mine_contacts(m);

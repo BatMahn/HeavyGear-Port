@@ -10,13 +10,14 @@
 
 /* the lobby's own messages, before the sim takes the session over (the port's; ANET's lobby traffic isn't traced):
  * CH carries chat, MV carries a preview or asks for it, MS launches a single mission, and RD marks a guest ready.
- * MR announces the series length and mission number. Series use ML for launch and include the mission number in RD. */
+ * MR announces the series length and mission number. Series use ML for launch and include the mission number in RD.
+ * RC advertises regeneration support independently of the Ready format understood by earlier ports. */
 #define MS_TYPES 11
 #define MP_GEAR_CHOICES 32
 #define MP_LAN_CAPACITY 8
 
 typedef struct {
-    int id, ready, format, gear;
+    int id, ready, format, gear, regeneration;
 } lobby_player;
 
 struct mps {
@@ -32,7 +33,7 @@ struct mps {
     int type_i;                /* B46's mission type (index into types[]) */
     int ms_type;               /* the mission the host sent */
     unsigned ms_seed;
-    int have_ms, ready, launched;
+    int have_ms, ready, launched, sent_capabilities;
     unsigned preview_rev;
     char preview[BRF_TEXT + 1];
     int gear_count, gear_choice;
@@ -87,7 +88,7 @@ void mps_leave(mps *m)
     if (!m) return;
     if (m->n) net_close(m->n);
     m->n = NULL;
-    m->have_ms = m->ready = m->launched = 0;
+    m->have_ms = m->ready = m->launched = m->sent_capabilities = 0;
     m->count = m->mission_number = 1;
     memset(m->guest, 0, sizeof m->guest);
     memset(m->round_gears, 0, sizeof m->round_gears);
@@ -342,7 +343,8 @@ static int load_round_gears(mps *m, const unsigned char *msg, int size)
     if (size == 7) return 1;
     int n = msg[7];
     int end = 8 + 3 * n;
-    if (n < 1 || n > NET_MAX_PLAYERS || (size != end && (size != end + 1 || msg[end] != 1))) return 0;
+    if (n < 1 || n > NET_MAX_PLAYERS || (size != end &&
+        (size != end + 1 || (msg[end] != NET_RULES_STOCK && msg[end] != NET_RULES_REGENERATION)))) return 0;
     for (int i = 0; i < n; i++) {
         int id = rd_u16(msg + 8 + i * 3), gear = msg[10 + i * 3];
         if (!id || gear >= m->gear_count || !m->gear_names[gear][0]) return 0;
@@ -350,7 +352,7 @@ static int load_round_gears(mps *m, const unsigned char *msg, int size)
         m->round_gears[i] = gear;
     }
     m->round_count = n;
-    m->round_rules = size > end;
+    if (size > end) m->round_rules = msg[end];
     return 1;
 }
 
@@ -393,6 +395,10 @@ int mps_tick(mps *m, shell *sh, int state)
         return 0x24;
     }
     if (state == 0x2e) sync_guests(m);
+    else if (net_me(m->n) && !m->sent_capabilities) {
+        const unsigned char capabilities[2] = {'R', 'C'};
+        if (!net_send(m->n, 1, 1, capabilities, sizeof capabilities)) m->sent_capabilities = 1;
+    }
     unsigned char b[NET_MAX_MSG];
     int from, l;
     while ((l = net_recv(m->n, &from, b, sizeof b - 1)) >= 0) {
@@ -427,12 +433,17 @@ int mps_tick(mps *m, shell *sh, int state)
             m->have_ms = 1;
         } else if (state == 0x2e && l == 2 && b[0] == 'M' && b[1] == 'V') {
             if (guest_index(m, from) >= 0) send_briefing(m, from);
+        } else if (state == 0x2e && l == 2 && b[0] == 'R' && b[1] == 'C') {
+            int i = guest_index(m, from);
+            if (i >= 0) m->guest[i].regeneration = 1;
         } else if (state == 0x2e && l >= 2 && l <= 5 && b[0] == 'R' && b[1] == 'D') {
             int i = guest_index(m, from), gear = l >= 3 ? b[2] : 0;
             if (i < 0 || gear >= m->gear_count || !m->gear_names[gear][0]) continue;
             if (l == 5 && (b[3] != 1 || b[4] != m->mission_number)) continue;
             if (l < 5 && m->mission_number > 1) continue;
-            m->guest[i] = (lobby_player){.id = from, .ready = 1, .format = l == 4 && b[3] != 1 ? 3 : l, .gear = gear};
+            m->guest[i].ready = 1;
+            m->guest[i].format = l == 4 && b[3] != 1 ? 3 : l;
+            m->guest[i].gear = gear;
         }
     }
     show(m, sh, state);
@@ -492,7 +503,7 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
         if (!m->n) return -1;
         net_player pl[NET_MAX_PLAYERS];
         int count = net_players(m->n, pl);
-        int all_current = 1, all_rules = 1;
+        int all_current = 1, all_rules = 1, all_regenerate = 1;
         for (int i = 0; i < count; i++) {
             if (pl[i].id == net_me(m->n)) continue;
             int j = guest_index(m, pl[i].id);
@@ -508,6 +519,7 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
             }
             if (m->guest[j].format < 3) all_current = 0;
             if (m->guest[j].format < 4) all_rules = 0;
+            if (!m->guest[j].regeneration) all_regenerate = 0;
         }
         int ty = types[m->type_i];
         if (!mission_briefing(m, ty, m->ms_seed, 1)) {
@@ -526,7 +538,7 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
                 b[bytes++] = (unsigned char)(id >> 8);
                 b[bytes++] = j >= 0 ? m->guest[j].gear : m->gear_choice;
             }
-            if (all_rules) b[bytes++] = 1;
+            if (all_rules) b[bytes++] = all_regenerate ? NET_RULES_REGENERATION : NET_RULES_STOCK;
         }
         load_round_gears(m, b, bytes);
         if (series) b[bytes++] = (unsigned char)m->mission_number;
@@ -615,7 +627,7 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
 const char *mps_scenario(const mps *m) { return m ? m->scenario : ""; }
 net *mps_net(mps *m) { return m && m->launched ? m->n : NULL; }
 const unsigned char *mps_round_gears(const mps *m) { return m && m->launched && m->round_count ? m->round_gears : NULL; }
-int mps_round_rules(const mps *m) { return m && m->launched && m->round_rules; }
+int mps_round_rules(const mps *m) { return m && m->launched ? m->round_rules : 0; }
 
 void mps_over(mps *m, int outcome, const char *scores, const char *objectives, const char *stats)
 {

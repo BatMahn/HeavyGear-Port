@@ -430,6 +430,7 @@ void units_update(units *us, world *w, effects *fx)
             if (gone) {
                 if (fx && u->placed) {
                     u->obj[k] = -1;
+                    if (u->gps <= -4) world_discard_vehicle_part(w, object);
                     world_set_close(w, object, 0);
                     int z = u->gm.part[k].zone - 1;
                     if (z >= 0 && z < GEAR_ZONES && effects_detach(fx, object, pos, matrix, 0)) {
@@ -3044,6 +3045,25 @@ int units_add_player(units *us, world *w, hg_archive *a, const char *gdf, int si
         world_show_object(w, u->obj[k], 0);
     }
     return us->n++;
+}
+
+void units_regenerate(unit *u, world *w, const sim_gear *pose, const combatant *stock)
+{
+    u->cb = *stock;
+    u->s = *pose;
+    u->placed = 1;
+    u->target = -1;
+    u->hit_group = u->body_seen = u->motion_contact = 0;
+    u->footstep = u->ai_straffe = 0;
+    u->reach = u->aim_dist = 0;
+    u->ap = (anim_player){0};
+    for (int k = 0; k < u->gm.nparts; k++) {
+        if (u->obj[k] < 0) {
+            u->obj[k] = world_replacement_part(w, u->gm.part[k].model);
+            world_map_side(w, u->obj[k], u->side, 0);
+        }
+        world_show_object(w, u->obj[k], !u->player);
+    }
 }
 
 int units_add_mate(units *us, world *w, hg_archive *a, const char *gdf, int slot, int voice)

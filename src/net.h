@@ -22,6 +22,8 @@
 #define NET_DEFAULT_PORT 47624  /* the port's choice */
 #define NET_MAX_ROUNDS 10       /* B49's total missions spinner */
 
+enum { NET_RULES_STOCK = 1, NET_RULES_REGENERATION = 2 };
+
 typedef struct net net;
 
 typedef struct {

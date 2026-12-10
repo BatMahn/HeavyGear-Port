@@ -287,7 +287,9 @@ static int ob_vehicle_dead(void *ctx, int gps)
 {
     battle *b = ctx;
     int i = units_by_gps(b->us, gps);
-    return i >= 0 && (b->us->u[i].cb.dead || (gps < -3 && !b->us->u[i].placed));
+    if (i < 0) return 0;
+    if (mpg && gps < -3) return mp_unit_out(mpg, i);
+    return b->us->u[i].cb.dead;
 }
 
 static int ob_vehicle_at(void *ctx, int gps, float *x, float *y, float *z, int *flat, int *dead)
@@ -1481,6 +1483,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     player_active = 0;
     pcp->report = player_report;
     pcp->report_ctx = &rd;
+    if (mpg) mp_initial_gears(mpg, &pg);
     float throttle = 0, pitch = 0;
     bool autopilot = false;
     enum { VISION_NORMAL, VISION_IR, VISION_LOW_LIGHT } vision = VISION_NORMAL;
@@ -1622,8 +1625,12 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
                 if (spectating && !end_at && !menu && key_down && !repeat) {
                     if (scancode == SDL_SCANCODE_SPACE && !ctrl) {
-                        watched_unit = mp_next_spectator_target(mpg, watched_unit);
-                        vw.was = -1;
+                        if (mp_can_regenerate(mpg)) {
+                            if (mp_request_regeneration(mpg)) resume_key = scancode;
+                        } else {
+                            watched_unit = mp_next_spectator_target(mpg, watched_unit);
+                            vw.was = -1;
+                        }
                         continue;
                     }
                     if (scancode == SDL_SCANCODE_Q && ctrl) { run = 0; result = 0; continue; }
@@ -2096,6 +2103,29 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (mp_ended(mpg) && !mp_started(mpg)) { run = 0; break; }
                 if (tgt >= 0 && tgt < us.n && !us.u[tgt].placed) tgt = -1;
                 if (clk >= 0 && !net_is_host(netg)) sim_ticks = clk;   /* a joiner runs on the master's clock */
+                if (mp_take_regeneration(mpg, &pg)) {
+                    lost_at = self_destruct_at = 0;
+                    self_destructed = spectating = false;
+                    watched_unit = tgt = stgt = reticle_hit = -1;
+                    tone_lock = tone_acq = 0;
+                    player_start = sim_ticks + 0x43e + rand() % 0x16a;
+                    started = player_active = 0;
+                    fire_pressed = mouse_fire = false;
+                    group_pressed = trig_was = 0;
+                    if (psnd.skate_loop) sfx_skate_stop();
+                    if (psnd.jet_loop) sfx_jump_burn_end();
+                    psnd = (player_sound){0};
+                    throttle = pitch = 0;
+                    auto_target_seen = autopilot = false;
+                    pctl = (sim_control){0};
+                    seeker = (combat_seeker){0};
+                    aimd = (units_aimd){0};
+                    hg_axes_init(ax);
+                    views_init(&vw, 0);
+                    radar_init(&rdr);
+                    radar_load_hud(&rdr, game);
+                    if (hd) hud_set_gear(hd, a, &pcp->gr, pcp->sel);
+                }
                 const char *mm = mp_message(mpg);
                 if (mm) display_message(mm, now);
                 if (!mp_started(mpg)) { tick_ms = 0; frame_ticks = 0; }
@@ -2273,7 +2303,11 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                  * reads as 4) vehicle, 5 / 8 aircraft, 10; infantry say nothing) */
                 for (int i = 0; i < us.n && i < UNITS_MAX && pi >= 0; i++) {
                     unit *u = &us.u[i];
-                    if (!u->cb.dead || was_dead[i]) continue;
+                    if (!u->cb.dead) {
+                        was_dead[i] = 0;
+                        continue;
+                    }
+                    if (was_dead[i]) continue;
                     was_dead[i] = 1;
                     if (u->gm.vclass == 9) {
                         static const char *const death[] = {"AFXINFD1", "AFXINFD2", "AFXINFD3"};
@@ -2692,7 +2726,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
             }
             if (message_visible) hs.msg = hud_msg;
-            if (spectator_hint) hs.spectator_hint = "Press SPACEBAR to advance viewpoint, or CTRL-Q to exit.";
+            if (spectator_hint) hs.spectator_hint = mp_death_prompt(mpg);
             char chat_prompt[sizeof hud_msg];
             if (typing) {
                 if (chat_to < 0) snprintf(chat_prompt, sizeof chat_prompt, "To all: %s_", chat);

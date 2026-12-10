@@ -242,12 +242,14 @@ The arrow keys also work in the in-mission menu. Up and Down select an item, Lef
 
 In a LAN mission, F1 opens chat for everyone and F2–F7 address other players in lobby order. Press Enter to send
 or Esc to cancel. The mission continues while you type. Team missions alternate players between the two groups in
-lobby order. Each group starts at its own waypoint and has its own objectives. In Free For All the last surviving
-player wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
+lobby order. Each group starts at its own waypoint and has its own objectives. In Free For All the last player
+still in the round wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
 to briefing between missions, where everyone can change loadouts before the host launches again. All players need
 a port version that supports mission series when the total is greater than one. F12 cycles through the current
-objectives, player scores and the normal cockpit view. After a Gear is destroyed, Space cycles through surviving
-players once the prompt appears. Ctrl+Q leaves the mission.
+objectives, player scores and the normal cockpit view. After a Gear is destroyed, wait for the prompt and press Space
+to regenerate. A team shares four replacements, and Free For All has unlimited replacements. Once they run out,
+Space cycles through surviving players. Ctrl+Q leaves the mission. Regeneration requires a compatible build for
+every player.
 
 In the gear editor, select a torso, head, arm or leg on the model and open Details to change its internals.
 Accept applies the edits to the design. Accept again on the editor screen to save the design and select it

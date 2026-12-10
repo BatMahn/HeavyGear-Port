@@ -22,6 +22,8 @@
  *   internal is gone; the receiver (0x10033a8a) shows the level and destroys the zones flagged.
  * - "KI" (0xc, reliable, 0x10035088): +2 ten bytes, the sender's deaths by each vehicle (0x1028cc2c[killer][victim],
  *   shorts, 10 x 10); 0x10035105 scores each vehicle: its kills of vehicles of other groups less those of its own.
+ *   In rounds with regeneration, the port's RP grant contains the spawn position and the shared team allowance.
+ *   DA carries the current damage snapshot and a life number. WE carries the same life number at its end.
  * - "GO" (2): a joiner tells the master it is in (0x10035673); the master, once every player's is in, sends it to
  *   all and they start (0x100356ce). "EG" (2, reliable, 0x100357d4): the mission is over (0x10035801).
  * - "CH" (reliable): NUL-terminated chat text starting at +2 (0x100335ca / 0x10033860).
@@ -67,6 +69,13 @@ const char *mp_stock_gear(const mp *m, int slot);
 /* Bind the local player's unit and build the other players' selected gears. */
 void mp_set_local(mp *m, int unit);
 int  mp_add_remotes(mp *m, const char *gdf, const sim_gear *proto);
+/* Snapshot the undamaged loadouts and start positions once the local Gear is fully initialized. */
+void mp_initial_gears(mp *m, const sim_gear *local);
+int  mp_unit_out(const mp *m, int unit);
+const char *mp_death_prompt(const mp *m);
+int  mp_can_regenerate(const mp *m);
+int  mp_request_regeneration(mp *m);
+int  mp_take_regeneration(mp *m, sim_gear *player);
 /* 1 once the master says go (0x100356ce); before it the caller's sim waits */
 int  mp_started(const mp *m);
 /* each frame: receive, dispatch, send (DA / WE / DM / KI), drop the silent */

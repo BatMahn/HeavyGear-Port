@@ -84,6 +84,9 @@ const mission *world_mission(const world *w);
 int    world_add_object(world *w, const char *model, float x, float y, float z, float yaw);
 void   world_move_object(world *w, int id, float x, float y, float z, float yaw);
 void   world_show_object(world *w, int id, int on);
+/* Allow detached network Gear parts to be reused once their wreckage expires. */
+void   world_discard_vehicle_part(world *w, int id);
+int    world_replacement_part(world *w, const char *model);
 /* an effect model (a flat quad drawn facing the camera, unlit, its animated material run from its start); hidden
  * until world_set_effect turns it on. -1 if the model isn't there */
 int    world_add_effect(world *w, const char *model);

@@ -243,6 +243,7 @@ void units_goals(units_goal goal[16], const objectives *o, const units *us, cons
 
 /* the player's gear as a unit (hit like the others, never drawn): its index, -1 on failure. internal_scale: the
  * player's internal points read 6 x the table's in the running original (MEASURED, not traced). */
+void units_regenerate(unit *u, world *w, const sim_gear *pose, const combatant *stock);
 int  units_add_player(units *us, world *w, hg_archive *a, const char *gdf, int side, float internal_scale,
                       const sim_gear *g);
 

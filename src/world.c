@@ -84,6 +84,7 @@ typedef struct {
     uint8_t vision_colour;   /* 0x10026788: palette index of its low-light surfaces */
     uint8_t damage_light;    /* the damage nibble of a detached mesh (0x10026610) */
     int   vehicle;
+    int   discarded_part;   /* network wreckage whose instance can be reused after the effect hides it */
     int   has_m;       /* a full turn (debris): m, rows of model -> world, instead of the yaw */
     float m[9];
     int   close;       /* drawn with the near plane at 8 (the player's own arm in the cockpit, 0x10090d53) */
@@ -2121,6 +2122,26 @@ int world_add_object(world *w, const char *model, float x, float y, float z, flo
     in->x = x; in->y = y; in->z = z;
     in->rs = sinf(yaw * PI_F / 180.0f); in->rc = cosf(yaw * PI_F / 180.0f);
     return id;
+}
+
+int world_replacement_part(world *w, const char *model)
+{
+    int mesh_id = load_mesh(w, model);
+    if (mesh_id < 0) return -1;
+    for (int i = w->nground; i < w->ninst; i++) {
+        instance *in = &w->inst[i];
+        if (in->discarded_part && in->hidden && in->mesh == mesh_id) {
+            in->discarded_part = 0;
+            in->damage_light = 0;
+            return i;
+        }
+    }
+    return world_add_object(w, model, 0, 0, 0, 0);
+}
+
+void world_discard_vehicle_part(world *w, int id)
+{
+    if (id >= 0 && id < w->ninst) w->inst[id].discarded_part = 1;
 }
 
 void world_map_side(world *w, int id, int side, int structure)

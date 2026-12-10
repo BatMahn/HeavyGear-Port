@@ -1867,11 +1867,13 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   the score list starts one font row below the window's text origin and formats the participant name followed by the
   signed score (0x107caa60). Window 25 shows the local kill count when window 13 is hidden (0x100b3099). Both
   local player names and the kill counter match the retail Software font pixels at 640×480.
-- After a LAN player's destruction, 0x1003ae35 sets a delay of 0x43e ticks. The next Space action depends on the
-  regeneration settings and the vehicle's remaining allowance at +0x164 (0x1003b1f8). The spectator path
-  (0x1003b33f / 0x10037339) advances through the roster and skips hidden or disconnected vehicles. The cockpit
-  instruments disappear and window 16 shows the keyboard prompt. A retail Search and Destroy session permitted
-  four consecutive replacements for the same player.
+- After a LAN player's destruction, 0x1003ae35 sets a delay of 0x43e ticks. Space regenerates the Gear while the
+  shared team counter at vehicle +0x164 is positive (0x1003b1f8). Retail Search and Destroy began with four on each
+  side, and both allies saw the same counter decrease. Free For All leaves the counter at 0xff and does not spend
+  replacements. 0x1008a560 tests formation slots for occupancy before placing the replacement. The native host
+  uses those slots and checks scenery and vehicles. A port life number keeps old damage and weapon updates from
+  being applied to a replacement. The spectator path (0x1003b33f / 0x10037339) advances through the roster and skips
+  hidden or disconnected vehicles. Window 16 draws the prompt over the exterior view.
 - The objective end check (0x1006932f) distinguishes a group winning from all groups being decided. The network
   end check at 0x10032570 also ends the round once all vehicles are out. A surviving team still has its outstanding
   objectives to complete.

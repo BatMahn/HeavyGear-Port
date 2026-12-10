@@ -41,6 +41,7 @@
 #include "units.h"
 
 typedef struct mp mp;
+#define MP_INTERNAL_SCALE 2.0f   /* 0x1004e608 doubles every network vehicle's internal points */
 #define MP_CHAT_INPUT 39     /* the sim's writable text buffer in 0x1003aaf4 */
 
 /* bind the session to a loaded mission: base = the mission's own units (units_spawn's count); the local player's

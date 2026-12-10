@@ -1254,7 +1254,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     options_load(&opts, game, netg != NULL);
     load_skygnd(w, game);
     static units us;
-    units_set_internal_scale(options_internal_scale(&opts));
+    const float internal_scale = netg ? MP_INTERNAL_SCALE : options_internal_scale(&opts);
+    units_set_internal_scales(internal_scale, netg ? MP_INTERNAL_SCALE : 1.0f);
     const int reserved = netg ? net_round_players(netg, NULL) : 1 + (mates & 1) + ((mates >> 1) & 1);
     units_spawn(&us, w, a, reserved);
     if (netg && !(mpg = mp_open(netg, &us, w, a, us.n, mp_gears, stock_rules))) {
@@ -1416,7 +1417,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     world_set_options(w, opts.sel[OPT_OT], opts.sel[OPT_ST], opts.sel[OPT_TF]);
     world_set_dynamic_lights(w, opts.sel[OPT_ML]);   /* 0x10086a8e -> 0x1004b2c4 */
     int player_side = mpg && mp_template_groups(mpg) ? 0 : world_mission(w)->group_side[0];
-    int pi = units_add_player(&us, w, a, pgdf, player_side, options_internal_scale(&opts), &pg);
+    int pi = units_add_player(&us, w, a, pgdf, player_side, internal_scale, &pg);
     if (pi < 0) {
         fprintf(stderr, "Could not add player gear %s to %s\n", pgdf, scene);
         mission_error = 1;
@@ -1452,7 +1453,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             break;
         }
     }
-    if (abilities != (unsigned)-1) combat_set_pilot(pcp, abilities, options_internal_scale(&opts));
+    if (abilities != (unsigned)-1) combat_set_pilot(pcp, abilities, internal_scale);
     if (pcp->gr.pilot & PILOT_BIT(PILOT_SKATER)) pg.skate_ticks = 90;   /* 0x1004f649 */
     us.impact_damage = pg.fall_damage;
     units_motion player_motion = {.vehicles = &us, .scene = w, .mover = pi};
@@ -2523,7 +2524,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 /* the time line: running, the time elapsed (no limit) or remaining as hh:mm:ss.ss (0x100b13bb); decided,
                  * "Completed at" / "Incompleted at" / "Out of time at" hh:mm:ss (0x100b143b) */
                 static char tl[64];
-                int gs = obj.gstate[0];
+                int gs = obj.gstate[objective_group];
                 if (gs == GROUP_RUNNING) {
                     long t = msn->mtbl[objective_group].limit < 1 ? sim_ticks - (long)obj.gstart[objective_group] * 0xb5
                                                     : ((long)msn->mtbl[objective_group].limit + obj.gstart[objective_group]) * 0xb5 - sim_ticks;
@@ -2532,7 +2533,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     snprintf(tl, sizeof tl, "%s%02ld:%02ld:%05.2f", msn->mtbl[objective_group].limit < 1 ? "Elapsed Time: " : "Time remaining: ",
                              hh, mm, (double)(t % 0x9f150 - mm * 0x2a6c) / 181.0);
                 } else {
-                    int e = obj.gend[0];
+                    int e = obj.gend[objective_group];
                     snprintf(tl, sizeof tl, "%s%02d:%02d:%02d", gs == GROUP_WON ? "Completed at " : gs == GROUP_LOST ? "Incompleted at " :
                              "Out of time at ", e / 3600, e % 3600 / 60, e % 60);
                 }

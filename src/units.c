@@ -87,9 +87,13 @@ static float v1_top_speed(hg_archive *a, const char *gdf)
     return top;
 }
 
-/* the difficulty's internal multiplier (0x1004e4cc: hgdif.cfg +5 -> x 12 / 6 / 1), for the player's group */
-static float internal_scale = 6.0f;
-void units_set_internal_scale(float k) { internal_scale = k; }
+/* Defaults for a normal single-player mission. */
+static float internal_scale = 6.0f, other_internal_scale = 1.0f;
+void units_set_internal_scales(float player_group, float other_groups)
+{
+    internal_scale = player_group;
+    other_internal_scale = other_groups;
+}
 
 void units_spawn(units *us, world *w, hg_archive *a, int reserved)
 {
@@ -132,9 +136,8 @@ void units_spawn(units *us, world *w, hg_archive *a, int reserved)
         u->cover = u->ai_got = -1;
         u->start_at = 0x43e + rand() % 0x16a;
         if (raw < 0) continue;
-        /* the difficulty's internal multiplier (0x1004e4cc) goes to the vehicles whose group (+8) is the player's
-         * (single play), by the difficulty (hgdif.cfg +5, units_set_internal_scale) */
-        combat_init(&u->cb, a, gp->gear, g == pgroup_any ? internal_scale : 1.0f);
+        /* 0x1004e4cc scales the player's group in single-player and every vehicle in multiplayer. */
+        combat_init(&u->cb, a, gp->gear, g == pgroup_any ? internal_scale : other_internal_scale);
         if (u->cb.gr.version == 1) u->s.top_speed = v1_top_speed(a, gp->gear);
         u->cb.vclass = u->gm.vclass ? u->gm.vclass : 1;
         u->cb.strike_zone = u->gm.nparts && u->gm.part[0].rec == 0 ? u->gm.part[0].zone : 0;

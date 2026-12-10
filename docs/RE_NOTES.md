@@ -1856,6 +1856,11 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - B46 and B47 select stock gear by the existing GDF catalog. The launch message carries player IDs and
   catalog indices in the finalized roster order. The guest checks those IDs against its round roster before
   building the mission. Older port clients participate using the mission's default gear.
+- In multiplayer, 0x10039602 selects High and clears invulnerability after loading hgnet.cfg. The vehicle
+  initialization at 0x1004e608 doubles each network vehicle's internal points, including mission AI vehicles.
+- The objective end check (0x1006932f) distinguishes a group winning from all groups being decided. The network
+  end check at 0x10032570 also ends the round once all vehicles are out. A surviving team still has its outstanding
+  objectives to complete.
 
 ## Radio texts with the voices off (traced: 0x10016aa0, 0x10016f28, 0x100177d4, 0x1009a... language lookups)
 

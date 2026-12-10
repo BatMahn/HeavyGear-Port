@@ -171,8 +171,8 @@ void units_resolve_motion(void *ctx, sim_gear *g, float move[3], float velocity[
 int  units_rand(int n);
 
 /* every GPS record except the player's (role 0) */
-/* the player's group's internal multiplier (the difficulty's, 0x1004e4cc; 6 by default) for the next spawn */
-void units_set_internal_scale(float k);
+/* Internal point multipliers for the next spawn, by group (0x1004e4cc). */
+void units_set_internal_scales(float player_group, float other_groups);
 void units_spawn(units *us, world *w, hg_archive *a, int reserved);
 /* Moves attached meshes. Damaged parts leave the vehicle and pass to effects when supplied. */
 void units_update(units *us, world *w, effects *fx);

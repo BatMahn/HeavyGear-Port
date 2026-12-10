@@ -98,8 +98,8 @@ int main(void)
     const uint8_t network_difficulty[0x17] = {[1] = 1, [5] = 1};
     CHECK(!fs_write_atomic(path, network_difficulty, sizeof network_difficulty), "save LAN difficulty");
     options_load(&net, dir, 1);
-    CHECK(options_difficulty(&net) == 1 && options_invulnerable(&net) && !options_unlimited_ammo(&net),
-          "LAN difficulty should come from hgnet.cfg");
+    CHECK(options_difficulty(&net) == 2 && !options_invulnerable(&net) && !options_unlimited_ammo(&net),
+          "LAN applies the original difficulty and invulnerability overrides");
     remove(path);
     snprintf(path, sizeof path, "%s/hgdif.cfg", dir);
     remove(path);

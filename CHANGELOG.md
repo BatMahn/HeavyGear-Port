@@ -8,6 +8,9 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 - Restore movement collision with the bounding boxes of scenery such as cargo ships.
 - Play CD music from cue sheets with separate BIN files for the audio tracks.
 - Restore the satellite map’s bearing and original label font.
+- Keep team LAN missions running when one team survives with mandatory objectives outstanding, and show each team’s
+  own result time on the objectives display.
+- Apply retail multiplayer durability and turn off invulnerability in LAN matches.
 - Squad mates accept Attack My Target and Defend My Target orders for buildings. Scout uses the selected waypoint, and
   Get to Cover checks for a free position before accepting.
 - Target brackets use the visible model’s centre and camera depth. The weapon reticle and missile seeker use the

@@ -339,7 +339,9 @@ int mp_goals_tick(mp *m, int clock)
                 wins += state == GROUP_WON;
             }
         }
-        if (wins || live_groups <= 1) {
+        /* In team missions a surviving squad still has to finish its authored goals. */
+        const int free_for_all = m->groups > 2;
+        if (wins || live_groups <= free_for_all) {
             m->goals_finished = 1;
             for (int g = 0; g < m->groups; g++) {
                 if (!(groups & (1u << g))) continue;
@@ -347,7 +349,7 @@ int mp_goals_tick(mp *m, int clock)
                 int win = living[g] && (state == GROUP_WON || (!wins && state == GROUP_RUNNING));
                 o->gstate[g] = win ? GROUP_WON : state == GROUP_TIMEOUT ? GROUP_TIMEOUT : GROUP_LOST;
                 o->gend[g] = o->now;
-                if (m->groups > 2 && o->m->mtbl[g].nobj > 1 && objectives_type(o, g, 1) == 0x200) {
+                if (free_for_all && o->m->mtbl[g].nobj > 1 && objectives_type(o, g, 1) == 0x200) {
                     o->st[g][1].state = win ? OBJ_DONE : OBJ_FAILED;
                     o->st[g][1].end = o->now;
                     if (m->goal_ops->announce) m->goal_ops->announce(m->goal_ops->ctx, g, 1, o->st[g][1].state);
@@ -433,7 +435,7 @@ int mp_add_remotes(mp *m, const char *gdf, const sim_gear *proto)
         g.heading = hd;
         const char *choice = mp_stock_gear(m, k);
         int group = mp_group(m, k), side = m->groups && group == m->us->pgroup ? 0 : 1;
-        int u = units_add_player(m->us, m->w, m->a, choice ? choice : gdf, side, 6.0f, &g);
+        int u = units_add_player(m->us, m->w, m->a, choice ? choice : gdf, side, MP_INTERNAL_SCALE, &g);
         if (u < 0) continue;
         unit *peer = &m->us->u[u];
         if (peer->gm.stand > 0.0f) peer->s.stand = peer->gm.stand;
@@ -749,6 +751,7 @@ static void take_goals(mp *m, const unsigned char *b, int len)
         len != GOALS_HEADER + n || seq <= m->goal_seq[g] ||
         (state && (state < GROUP_WON || state > GROUP_TIMEOUT))) return;
     m->goal_seq[g] = seq;
+    if (state && state != o->gstate[g]) o->gend[g] = m->now_clock / 0xb5;
     o->gstate[g] = state;
     if (g == m->us->pgroup && state) m->goals_finished = 1;
     for (int k = 0; k < n; k++) {

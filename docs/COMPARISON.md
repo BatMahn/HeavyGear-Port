@@ -70,3 +70,7 @@ with the earlier 8-bit textures. The port readings use a still camera at the sam
 
 The satellite map label matches the original green glyphs pixel-for-pixel at 640×480 in missions 1 (180.0)
 and 24 (128.0). For a negative engine heading, retail mission 2 reads 309.0.
+
+In a two-player Strike round, the host completed the optional elimination objective when the guest
+self-destructed. The round continued with the strike objective still pending. When the host also
+self-destructed, both players failed the mission and both debriefs showed a score of −1 for each player.

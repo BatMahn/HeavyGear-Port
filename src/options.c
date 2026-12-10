@@ -107,6 +107,11 @@ int audio_cfg_save(const char *game_dir, const hg_sndcfg *c)
 void options_load(options *o, const char *game_dir, int multiplayer)
 {
     load_block(game_dir, multiplayer ? "hgnet.cfg" : "hgdif.cfg", o->dif, sizeof o->dif);
+    if (multiplayer) {
+        /* The original loader (0x10039602) disables invulnerability and selects High. */
+        o->dif[1] = 0;
+        o->dif[5] = 2;
+    }
     audio_cfg_load(game_dir, &o->snd);
     options_from_blocks(o);
 }

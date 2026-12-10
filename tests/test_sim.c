@@ -60,6 +60,18 @@ int main(void)
     ok = fabsf(p.speed + SIM_HUNTER_TOP_SPEED / 128) < 0.01f && p.vz < 0;
     printf("sim: reverse at full throttle %.3f (-top / 128), vz %.3f %s\n", p.speed, p.vz, ok ? "ok" : "FAIL");
     bad += !ok;
+    /* Retail clears the crouch stance as soon as the last crouch input is released. */
+    sim_gear_init(&p, 0, 245.3f, 0, 0, SIM_HUNTER_TOP_SPEED, 245.3f);
+    c = (sim_control){.crouch = 1};
+    int stance = sim_gear_step(&p, &c, 4, 1, NULL, NULL);
+    ok = p.crouched && (stance & SIM_EV_CROUCH);
+    stance = sim_gear_step(&p, &c, 4, 1, NULL, NULL);
+    ok = ok && p.crouched && !(stance & SIM_EV_STAND);
+    c.crouch = 0;
+    stance = sim_gear_step(&p, &c, 4, 1, NULL, NULL);
+    ok = ok && !p.crouched && (stance & SIM_EV_STAND);
+    printf("sim: crouch releases without a separate stand command %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
     /* jump jets: a Hunter-like torso (factor 0.25) climbs and lands; 10 jumps of 0x2d4 ticks */
     sim_gear_init(&p, 0, 245.3f, 0, 0, SIM_HUNTER_TOP_SPEED, 245.3f);
     sim_gear_jets(&p, 1, 0);

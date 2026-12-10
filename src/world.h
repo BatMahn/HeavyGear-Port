@@ -51,8 +51,8 @@ void   world_set_coloured_light(world *w, int on);
 const uint8_t (*world_palette(const world *w))[3];
 /* The software palette fades to the mission's infrared slot (0x100306a3). */
 void   world_infrared(world *w, int on, int ticks);
-/* seconds since the mission started (the 3D cloud layer drifts with it, animated materials run by it) */
-void   world_set_time(world *w, float seconds);
+/* Elapsed mission seconds for clouds, animated materials, and scene object tasks. */
+void   world_set_time(world *w, double seconds);
 void   world_draw(world *w, raster_target *t, const camera *cam);
 void   world_draw_vehicle_shadow(const world *w, raster_target *t, const camera *cam,
                                  float x, float z, int vclass, const int *parts, int count);
@@ -97,6 +97,8 @@ int    world_object_bounds(const world *w, int id, float mn[3], float mx[3]);
 /* the model's bounding sphere as the sim keeps it (0x10003326): centred on its box's centre, reaching its farthest
  * point; halved for models named w..., / 1.5 for names containing ENBP. centre (model space) may be NULL. */
 float  world_object_radius(const world *w, int id, float centre[3]);
+/* A visible object's world-space sphere, or a negative radius when absent. */
+float  world_object_sphere(const world *w, int id, float centre[3]);
 /* Shots in flight as their kind's model (gearsht1's HGBT chunks, kinds below WORLD_SHOT_KINDS); m from
  * world_shot_matrix (dir: the shot's fired direction, or a guided shot's motion). Instances are pooled per kind. */
 #define WORLD_SHOT_KINDS 0x4d
@@ -146,7 +148,12 @@ unsigned world_object_flags(const world *w, int id);
  * ground tiles; -1 if the instance draws no mission object */
 int    world_object_kind(const world *w, int id);
 /* a world point on a w x h view: 1 if it falls inside, 0 if outside or behind (sx, sy still say which side) */
-int    world_project(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy);
+int    world_project_depth(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy,
+                           float *depth);
+static inline int world_project(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy)
+{
+    return world_project_depth(cam, w, h, x, y, z, sx, sy, 0);
+}
 void   world_stats(const world *w, int *objects, int *models, int *textures, int *missing_tex);
 
 #endif

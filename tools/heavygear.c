@@ -44,6 +44,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <ctype.h>
+#include <math.h>
 #include "../src/mp.h"
 #include "../src/net.h"
 #include <stdio.h>
@@ -150,12 +151,10 @@ static void fx_splash(void *ctx, int owner, float x, float y, float z, float rad
     }
     for (int i = mp_structure_authority(mpg) ? b->st->n - 1 : -1; i >= 0; i--) {
         if (b->st->s[i].dead) continue;
-        float l[3], ox, oy, oz, rs, rc;
-        int in = b->st->s[i].inst;
-        if (world_object_pose(b->w, in, &ox, &oy, &oz, &rs, &rc)) continue;
-        /* its bounding sphere (0x10003dce: the model's +0x44 centre, +0x50 radius, 0x10003326) */
-        float r = world_object_radius(b->w, in, l);
-        float c[3] = {ox + l[0] * rc + l[2] * rs, oy + l[1], oz - l[0] * rs + l[2] * rc};
+        /* 0x10003dce: the model's centre and radius. */
+        float c[3];
+        float r = world_object_sphere(b->w, b->st->s[i].inst, c);
+        if (r < 0) continue;
         float dx = c[0] - x, dy = c[1] - y, dz = c[2] - z;
         if (SDL_sqrtf(dx * dx + dy * dy + dz * dz) >= r + radius) continue;
         if (structures_damage(b->st, b->w, i, (int)power, battle_group(b, owner))) {
@@ -266,9 +265,7 @@ static int battle_target_pos(void *ctx, int id, float out[3])
     battle *b = ctx;
     if (id >= STRUCT_ID && id < STRUCT_ID + b->st->n) {
         int index = id - STRUCT_ID;
-        float sine, cosine;
-        return !b->st->s[index].dead &&
-               !world_object_pose(b->w, b->st->s[index].inst, &out[0], &out[1], &out[2], &sine, &cosine);
+        return !b->st->s[index].dead && world_object_sphere(b->w, b->st->s[index].inst, out) >= 0;
     }
     if (id < 0 || id >= b->us->n || b->us->u[id].cb.dead || !b->us->u[id].placed) return 0;
     const unit *u = &b->us->u[id];
@@ -799,12 +796,12 @@ static int target_ok_s(const units *us, int pi, int k, int side, float *distance
     if (!tgt_sts || !tgt_msn || k < 0 || k >= tgt_sts->n || k >= tgt_msn->ntgt) return 0;
     const mission_target *g = &tgt_msn->tgt[k];
     if (tgt_sts->s[k].dead || (g->gflags & 0x804) || (!reticle_scanned && !(g->gflags & 0x1400))) return 0;
-    float x, y, z, sn, cs;
-    if (world_object_pose(tgt_w, tgt_sts->s[k].inst, &x, &y, &z, &sn, &cs) != 0) return 0;
+    float centre[3];
+    if (world_object_sphere(tgt_w, tgt_sts->s[k].inst, centre) < 0) return 0;
     int sd = g->team < 0 || g->team >= 64 ? 2 : tgt_msn->team_side[g->team];
     if (side >= 0 && sd != side) return 0;
     const unit *p = &us->u[pi];
-    float dx = x - p->s.x, dy = y - p->s.y, dz = z - p->s.z;
+    float dx = centre[0] - p->s.x, dy = centre[1] - p->s.y, dz = centre[2] - p->s.z;
     float d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
     if (distance) *distance = d;
     return (g->gflags & 0x1000) || d <= 175000.0f;
@@ -873,59 +870,6 @@ static void mate_reply(radio *rd, int slot, int voice, int line)
     snprintf(nm, sizeof nm, "%s", gear_voice_set[set][line]);
     for (char *c = nm; *c; c++) *c = (char)tolower((unsigned char)*c);
     radio_say(rd, nm, NULL);
-}
-
-/* an order from a squad mate channel (0x1000f2b0, the items' codes 2, 0xd, 7, 0xe, 0xf, 5): whether it takes it and
- * its reply (0x10017566: accepted attack line 2, flank 4, defend 3, scout 1, cover 4 (none found: 9), formation 7;
- * refused 8) */
-static world *cover_world;   /* the mission's world, for the cover search */
-static void mate_order(units *us, radio *rd, int m, int slot, int item, int tgt, int nav, const mission *msn)
-{
-    unit *u = &us->u[m];
-    int ok = 0, line = 8, has = tgt >= 0 && tgt < us->n && !us->u[tgt].cb.dead;
-    int hostile = has && us->u[tgt].side != u->side;
-    switch (item) {
-    case 0:   /* attack (2): a target that is neither the mate nor friendly; none at all: nothing said */
-        if (!has) return;
-        ok = hostile; line = 2;
-        break;
-    case 1:   /* flank (0xd): a vehicle other than the player */
-        ok = has && !us->u[tgt].player; line = 4;
-        break;
-    case 2:   /* defend (7): any target but the mate itself */
-        ok = has && tgt != m; line = 3;
-        break;
-    case 3:   /* scout (0xe): the player's selected nav */
-        ok = nav >= 0 && nav < msn->nnav; line = 1;
-        if (ok) { u->order_x = msn->nav[nav].x; u->order_z = msn->nav[nav].z; }
-        break;
-    case 4: { /* get to cover (0xf, 0x1000f0f4): taken when the cover search (0x100279a3) finds a free cover point
-               * (world_cover_points) within 30000 of the mate; from the nearest hostile */
-        static float cp[200][3];
-        int ncp = world_cover_points(cover_world, cp, NULL, 200), any = 0;
-        for (int k = 0; k < ncp && !any; k++) {
-            float dx = cp[k][0] - u->s.x, dy = cp[k][1] - u->s.y, dz = cp[k][2] - u->s.z;
-            if (dx * dx + dy * dy + dz * dz < 30000.0f * 30000.0f) any = 1;
-        }
-        ok = any; line = any ? 4 : 9;
-        break;
-    }
-    case 5:   /* return to formation (5) */
-        ok = 1; line = 7;
-        break;
-    }
-    if (ok) {
-        static const int ord[6] = {UNIT_ORDER_ATTACK, UNIT_ORDER_FLANK, UNIT_ORDER_DEFEND, UNIT_ORDER_SCOUT,
-                                   UNIT_ORDER_COVER, UNIT_ORDER_FORM};
-        u->order = ord[item];
-        u->order_target = tgt;
-        u->order_n++;   /* applied once (units.c ai_order) */
-        u->order_pt = 0;
-        if (item == 3) u->order_r = msn->nav[nav].radius;
-    } else if (line != 9) {
-        line = 8;
-    }
-    mate_reply(rd, slot, u->voice, line);
 }
 
 static float bearing(float fx, float fz, float tx, float tz, float heading)
@@ -1255,6 +1199,16 @@ static bool draw_mfd_camera(sim_mfd *mfd, SDL_Renderer *ren, raster_gpu *gpu, SD
     return true;
 }
 
+/* 0x10055e60 / 0x100562c5: scale the box with the projection's depth. The
+ * original minimum is round(0x51f / 65536 * (height - 1)), 10 at 480 lines. */
+static void target_bracket(hud_state *hs, const camera *cam, int width, const float point[3], float radius)
+{
+    float depth;
+    hs->tgt_in_view = world_project_depth(cam, width, SIM_HEIGHT, point[0], point[1], point[2],
+                                          &hs->tgt_x, &hs->tgt_y, &depth);
+    if (hs->tgt_in_view) hs->tgt_size = SDL_max(10.0f, world_focal(cam, SIM_HEIGHT) * radius / depth);
+}
+
 static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, const char *game, const char *scene,
                        const squad *sq, const char *player_gdf, unsigned abilities, const unsigned char *mp_gears,
                        int stock_rules)
@@ -1311,7 +1265,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         world_free(w);
         return MISSION_ERROR;
     }
-    cover_world = w;
     /* the mission's CD track, looping (HGSIM 0x10015cdc / 0x10015e1a) */
     if (world_music(w) > 0 && audio_music_track(game, world_music(w)))
         fprintf(stderr, "music track %d not found (wavmap.ini, music/, or a CD image in the game folder)\n", world_music(w));
@@ -1550,7 +1503,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     Uint64 last = SDL_GetTicks(), start = last;
     SDL_Scancode resume_key = SDL_SCANCODE_UNKNOWN;
     bool fire_pressed = false;
-    bool pickup_done = false, pickup_crouch = false;
+    bool pickup_done = false;
     int group_pressed = 0;   /* 1 current group, 2..4 numbered groups */
     long end_at = 0, self_destruct_at = 0;
     bool self_destructed = false;
@@ -1790,7 +1743,13 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                         if (k >= 0) objectives_call(&obj, objective_group, k);   /* 0x10009d0e: the objective becomes a 0x10000 */
                     } else {
                         int m = units_squad_mate(&us, pi, menu - 1);
-                        if (m >= 0) mate_order(&us, &rd, m, menu - 1, item, tgt, nav, world_mission(w));
+                        if (m >= 0) {
+                            static const int orders[] = {UNIT_ORDER_ATTACK, UNIT_ORDER_FLANK, UNIT_ORDER_DEFEND,
+                                                         UNIT_ORDER_SCOUT, UNIT_ORDER_COVER, UNIT_ORDER_FORM};
+                            int target = stgt >= 0 ? STRUCT_ID + stgt : tgt;
+                            int line = units_squad_order(&us, w, m, orders[item], target, nav);
+                            mate_reply(&rd, menu - 1, us.u[m].voice, line);
+                        }
                     }
                     sfx_flat("AFXHDWPS", 0, 0, 0x32);
                     menu = 0;
@@ -1977,6 +1936,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
         /* Limit one frame's simulation catch-up after a stall or system suspend. */
         int elapsed_ms = (int)SDL_min(elapsed, 250u);
         float dt = elapsed_ms / 1000.0f;
+        world_set_time(w, (double)(now - start) / 1000.0);
         last = now;
         static const bool no_keys[SDL_SCANCODE_COUNT];
         const bool *k = !input_focused || menu || sim_paused || typing ? no_keys : SDL_GetKeyboardState(NULL);
@@ -2031,12 +1991,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             /* 0x1005f85a: pickup also crouches the gear for as long as the control is held. */
             bool pickup = !mpg && pi >= 0 && us.u[pi].gm.vclass_raw == 1 && !pcp->dead && !pcp->stun &&
                           started == 2 && keymap_held(&keys, KEY_PICKUP_WEAPON, k, held_mod);
-            if (pickup && !pg.crouched && !pctl.crouch) pickup_crouch = true;
             if (pickup) pctl.crouch = 1;
-            if (!pickup && pickup_crouch) {
-                if (!pctl.crouch) pctl.standup = 1;
-                pickup_crouch = false;
-            }
+            if (pcp->stun && !pg.crouched) pctl.crouch = 0;
             if (!pg.crouched) pickup_done = false;
             /* the sim's 5 ms ticks */
             tick_ms += elapsed_ms;
@@ -2210,24 +2166,26 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 /* the seeker (0x100bc861): guided shots home only when fired locked; the tones (0x10021a8d, cockpit
                  * view, the engine running): AFXHDMLD as it starts acquiring, AFXHDMLG once locked (the slot ready) */
                 {
-                    int sl = pcp->sel, ty = sl < pcp->gr.nweapons ? pcp->gr.weapon[sl].type : -1;
-                    float d = 0, ye = 0, pe = 0;
+                    int sl = pcp->sel;
+                    int weapon_valid = sl >= 0 && sl < pcp->gr.nweapons;
+                    int ty = weapon_valid ? pcp->gr.weapon[sl].type : -1;
+                    float distance = 0, yaw = 0, elevation = 0;
                     int candidate = stgt >= 0 ? STRUCT_ID + stgt : tgt;
                     float point[3];
                     int has = battle_target_pos(&bt, candidate, point);
-                    if (has) {
-                        float dx = point[0] - pg.x, dy = point[1] - pg.y, dz = point[2] - pg.z;
-                        d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
-                        ye = bearing(pg.x, pg.z, point[0], point[2], aim_yaw);
-                        pe = SDL_atan2f(dy - (eye[1] - pg.y), SDL_sqrtf(dx * dx + dz * dz)) * 180.0f / 3.14159265f - aim_pitch;
-                    }
-                    combat_seeker_tick(&seeker, ty, has, d, ye, pe, 0, 1);
+                    if (has) distance = sim_target_geometry(&pg, point, &yaw, &elevation);
+                    float twist = pg.twist.cur;
+                    const gearmodel *model = &us.u[pi].gm;
+                    int root = model->nparts ? toupper((unsigned char)model->part[0].model[0]) : 0;
+                    if ((pg.vclass == 1 || pg.vclass == 9) && root != 'S')
+                        twist *= 1.5f / ((vw.zoom - 1.0f) * 1.5f + 1.0f);   /* 0x100bcae4 */
+                    combat_seeker_tick(&seeker, ty, has, distance, remainderf(yaw - twist, 360.0f), elevation, 0, 1);
                     pcp->lock = seeker.locked ? candidate : -1;
                     if (!seeker.locked) {
                         tone_lock = 0;
                         if (!seeker.acquiring) tone_acq = 0;
                         else if (!tone_acq && started == 2 && snd_cockpit) { tone_acq = 1; sfx_flat("AFXHDMLD", 0, -5000, 0x32); }
-                    } else if (!tone_lock && sl < pcp->gr.nweapons && pcp->state[sl] == 1 && started == 2 && snd_cockpit) {
+                    } else if (!tone_lock && weapon_valid && pcp->state[sl] == 1 && started == 2 && snd_cockpit) {
                         tone_lock = 1;
                         sfx_flat("AFXHDMLG", 0, 5000, 0x32);
                     }
@@ -2394,7 +2352,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             world_set_near(w, !free_cam && vw.view == VIEW_TRACK ? 8.0f : 0.0f);
             if (pi >= 0) views_player_parts(w, &us.u[pi], 1, cockpit);
         }
-        world_set_time(w, (float)(now - start) / 1000.0f);
         {
             /* shots in flight: projectiles as their kind's model (world_set_shots: turned as fired, a guided one
              * along its motion each tick); the beams and the trails are the particle engine's (particles_draw) */
@@ -2607,61 +2564,34 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
             }
             if (tgt >= 0 && (tgt >= us.n || us.u[tgt].cb.dead)) tgt = -1;
-            {
-                int sl = pcp->sel, ty = sl < pcp->gr.nweapons ? pcp->gr.weapon[sl].type : -1;
-                if (gear_weapon_kind(ty) < 0) hs.ret_shape = HUD_RET_PROJ_BUSY;
-                else {
-                    int kind = gear_weapon_kind(ty), ready = pcp->state[sl] == 1;
-                    int missile = kind == 0x3e || kind == 0x3f, laser = kind == 0 || kind == 1 || kind == 2;
-                    if (!ready) hs.ret_shape = missile || laser ? HUD_RET_PROJ : HUD_RET_PROJ_BUSY;
-                    else if (gear_weapon_guided(ty)) hs.ret_shape = seeker.locked ? HUD_RET_MISSILE_LOCK : HUD_RET_MISSILE;
-                    else {
-                        int locked = 0;
-                        if (tgt >= 0) {
-                            const unit *t = &us.u[tgt];
-                            float dx = t->s.x - pg.x, dy = t->s.y - (pg.y + eye_up), dz = t->s.z - pg.z;
-                            float d = SDL_sqrtf(dx * dx + dy * dy + dz * dz);
-                            float yaw = bearing(pg.x, pg.z, t->s.x, t->s.z, sim_gear_view_yaw(&pg));
-                            float pit = SDL_atan2f(dy, SDL_sqrtf(dx * dx + dz * dz)) * 180.0f / 3.14159265f - pitch;
-                            locked = d > gear_weapon_min_range(ty) && d < gear_weapon_max_range(ty) &&
-                                     SDL_fabsf(yaw) < 3.0f && SDL_fabsf(pit) < 3.0f;
-                        }
-                        hs.ret_shape = missile ? (locked ? HUD_RET_MISSILE : HUD_RET_MISSILE_LOCK)
-                                     : laser ? (locked ? HUD_RET_LASER_ON : HUD_RET_LASER) : HUD_RET_PROJ;
-                    }
-                }
-            }
-            /* the target: a structure (0x400 | k) at its object */
-            float focal = world_focal(&cam, SIM_HEIGHT);
             if (stgt >= 0 && !target_ok_s(&us, pi, stgt, -1, NULL)) stgt = -1;
+            {
+                int slot = pcp->sel;
+                int selected = slot >= 0 && slot < pcp->gr.nweapons;
+                int weapon = selected ? pcp->gr.weapon[slot].type : -1;
+                float point[3], distance = 0, yaw = 0, elevation = 0;
+                int has = battle_target_pos(&bt, stgt >= 0 ? STRUCT_ID + stgt : tgt, point);
+                if (has) distance = sim_target_geometry(&pg, point, &yaw, &elevation);
+                hs.ret_shape = hud_reticle_shape(weapon, selected && pcp->state[slot] == 1, seeker.locked, has,
+                                                 distance, remainderf(yaw - pg.twist.cur, 360.0f), elevation);
+            }
             if (stgt >= 0) {
-                float x, y, z, sn2, cs2;
-                world_object_pose(w, sts.s[stgt].inst, &x, &y, &z, &sn2, &cs2);
+                float centre[3];
+                float radius = world_object_sphere(w, sts.s[stgt].inst, centre);
                 const mission_target *g = &msn->tgt[stgt];
                 int sd = g->team < 0 || g->team >= 64 ? 2 : msn->team_side[g->team];
                 hs.tgt = 1;
                 hs.tgt_side = sd == us.u[pi].side ? 0 : sd >= 2 ? 2 : 1;
-                hs.tgt_bearing = bearing(pg.x, pg.z, x, z, pg.heading);
-                float cx, cy;
-                hs.tgt_in_view = world_project(&cam, video.hud_width, SIM_HEIGHT, x, y, z, &cx, &cy);
-                hs.tgt_x = cx; hs.tgt_y = cy;
-                float r = world_object_radius(w, sts.s[stgt].inst, NULL);
-                float dx = x - cam.x, dz = z - cam.z, depth = SDL_sqrtf(dx * dx + dz * dz);
-                hs.tgt_size = depth > 1 ? focal * r / depth : 12.0f;
-                if (hs.tgt_size < 12.0f) hs.tgt_size = 12.0f;
-            }
-            if (tgt >= 0) {
+                hs.tgt_bearing = bearing(pg.x, pg.z, centre[0], centre[2], pg.heading);
+                target_bracket(&hs, &cam, video.hud_width, centre, radius);
+            } else if (tgt >= 0) {
                 const unit *t = &us.u[tgt];
+                float y = t->s.y - ((t->s.body & ANIM_DOWN) ? t->s.stand : 0.0f);
+                const float centre[3] = {t->s.x, y, t->s.z};
                 hs.tgt = 1;
                 hs.tgt_side = t->side == us.u[pi].side ? 0 : t->side >= 2 ? 2 : 1;
-                hs.tgt_bearing = bearing(pg.x, pg.z, t->s.x, t->s.z, pg.heading);
-                float cx, cy;
-                hs.tgt_in_view = world_project(&cam, video.hud_width, SIM_HEIGHT, t->s.x, t->s.y, t->s.z, &cx, &cy);
-                hs.tgt_x = cx; hs.tgt_y = cy;
-                /* the box's half size: the view's focal length x the target's standing height / its depth */
-                float dx = t->s.x - cam.x, dz = t->s.z - cam.z, depth = SDL_sqrtf(dx * dx + dz * dz);
-                hs.tgt_size = depth > 1 ? focal * t->s.stand / depth : 12.0f;
-                if (hs.tgt_size < 12.0f) hs.tgt_size = 12.0f;
+                hs.tgt_bearing = bearing(pg.x, pg.z, centre[0], centre[2], pg.heading);
+                target_bracket(&hs, &cam, video.hud_width, centre, t->gm.stand);
             }
             /* the nav */
             if (nav >= 0 && nav < msn->nnav) {
@@ -2940,7 +2870,6 @@ release_mission:
     hud_free(hd);
     objectives_free(&obj);
     world_free(w);
-    cover_world = NULL;
     tgt_w = NULL;
     tgt_msn = NULL;
     tgt_sts = NULL;

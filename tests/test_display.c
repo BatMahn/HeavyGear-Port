@@ -114,7 +114,7 @@ int main(void)
     escmenu_gamma(15, 0, gamma);
     CHECK(gamma[0] == 0 && gamma[128] > 128 && gamma[255] == 255);
     escmenu_gamma(8, 1, gamma);
-    CHECK(gamma[0] == 0 && gamma[128] == 130 && gamma[131] == 130 && gamma[255] == 255);
+    CHECK(gamma[0] == 0 && gamma[128] == 128 && gamma[131] == 128 && gamma[255] == 252);
     CHECK(SDL_RemovePath(path));
     CHECK(SDL_RemovePath(dir));
 

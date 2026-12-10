@@ -1,4 +1,5 @@
 /* the sim's analog controls (src/input.h), the radar / HUD state (src/radar.h) and the views' zoom (src/views.h) */
+#include "../src/hud.h"
 #include "../src/input.h"
 #include "../src/radar.h"
 #include "../src/units.h"
@@ -18,7 +19,112 @@ static void detonate_test_mine(void *ctx, int target, int mover)
     st->s[target].dead = 1;
 }
 
-static void check_orca_takeoff(const char *game)
+static void check_structure_wreck(world *w)
+{
+    const mission *m = world_mission(w);
+    static structures st;
+    structures_init(&st, w);
+    for (int i = 0; i < m->nobj; i++) {
+        const mission_obj *obj = &m->obj[i];
+        if (strcmp(obj->model, "oc1radio") != 0) continue;
+        for (int t = 0; t < st.n; t++) {
+            if (st.s[t].alt != obj->parent || st.s[t].hp <= 0) continue;
+            int id = world_obj_instance(w, i);
+            float x, y, z, rs, rc;
+            int hidden = world_object_pose(w, id, &x, &y, &z, &rs, &rc);
+            CHECK(hidden == 1, "the radio mast's wreckage is present but hidden at launch");
+            if (hidden != 1) return;
+            CHECK(structures_damage(&st, w, t, st.s[t].hp, 0), "the radio mast can be destroyed");
+            CHECK(world_object_pose(w, id, &x, &y, &z, &rs, &rc) == 0, "destruction reveals the wreckage");
+            raster_target view;
+            CHECK(raster_init(&view, 128, 96) == 0, "allocate a view for the wreckage");
+            if (!view.color) return;
+            uint32_t shown[128 * 96];
+            world_draw_map(w, &view, x, z, 1800);
+            memcpy(shown, view.color, sizeof shown);
+            world_show_obj(w, i, 0);
+            world_draw_map(w, &view, x, z, 1800);
+            CHECK(memcmp(shown, view.color, sizeof shown) != 0, "the radio mast's wreckage adds visible surfaces");
+            world_show_obj(w, i, 1);
+            world_draw_map(w, &view, x, z, 1800);
+            CHECK(memcmp(shown, view.color, sizeof shown) == 0, "hide and show toggle every wreckage piece");
+            raster_free(&view);
+            return;
+        }
+    }
+    CHECK(0, "mission 1 contains the destructible radio mast");
+}
+
+static void check_wind_turbine(world *w)
+{
+    const mission *m = world_mission(w);
+    for (int i = 0; i < m->nobj; i++) {
+        const mission_obj *obj = &m->obj[i];
+        if (strcmp(obj->model, "o_1wndfa") != 0 || fabsf(obj->spin[2] - 90.0f / 905.0f) > 1e-6f) continue;
+        float start[9];
+        memcpy(start, obj->m, sizeof start);
+        world_set_time(w, 900.0 * 0.005);
+        float dot = start[0] * obj->m[0] + start[3] * obj->m[3] + start[6] * obj->m[6];
+        CHECK(dot > 0, "the mission 1 rotor has not yet reached its first quarter turn");
+        world_set_time(w, 905.0 * 0.005);
+        dot = start[0] * obj->m[0] + start[3] * obj->m[3] + start[6] * obj->m[6];
+        CHECK(fabsf(dot) < 0.007f, "the mission 1 rotor reaches a quarter turn in about 905 ticks");
+        world_set_time(w, 909.0 * 0.005);
+        float small_step = start[0] * obj->m[0] + start[3] * obj->m[3] + start[6] * obj->m[6];
+        CHECK(fabsf((dot - small_step) - 0.006136f) < 0.00005f,
+              "a four-tick rotor update uses the original sine-table increment");
+        return;
+    }
+    CHECK(0, "mission 1 contains the first scripted wind turbine");
+}
+
+static int scene_model(const world *w, const char *model)
+{
+    const mission *m = world_mission(w);
+    for (int i = 0; i < m->nobj; i++)
+        if (m->obj[i].path && strcmp(m->obj[i].model, model) == 0) return world_obj_instance(w, i);
+    return -1;
+}
+
+static void check_scene_paths(hg_archive *archive)
+{
+    char error[256];
+    world *w = world_load(archive, "m18_scn1", error, sizeof error);
+    CHECK(w, "path test opens mission 18: %s", w ? "" : error);
+    if (w) {
+        int ship = scene_model(w, "o_1bacch");
+        float x, y, z, rs, rc;
+        int shown = world_object_pose(w, ship, &x, &y, &z, &rs, &rc);
+        CHECK(shown == 0 && x == -96430 && y == 45044 && z == 10980,
+              "the landing ship starts at the first PTBL position");
+        for (int tick = 1; tick <= 500; tick++) world_set_time(w, tick / 200.0);
+        shown = world_object_pose(w, ship, &x, &y, &z, &rs, &rc);
+        CHECK(shown == 0 && fabsf(x + 87463.0f) < 30.0f && fabsf(y - 42987.0f) < 15.0f && rs < -0.9f,
+              "the landing ship descends and follows the original path bearing");
+        world_free(w);
+    }
+
+    w = world_load(archive, "m21_scn1", error, sizeof error);
+    CHECK(w, "path test opens mission 21: %s", w ? "" : error);
+    if (w) {
+        int cable = scene_model(w, "o_1cablg");
+        float x, y, z, rs, rc;
+        int shown = world_object_pose(w, cable, &x, &y, &z, &rs, &rc);
+        CHECK(shown == 0, "mission 21 contains the scripted cable segment");
+        if (shown == 0) {
+            const float start_y = y;
+            world_set_time(w, 14480 / 200.0);
+            CHECK(world_object_pose(w, cable, &x, &y, &z, &rs, &rc) == 0 && y == start_y,
+                  "the cable stays in place through its first path segment");
+            for (int tick = 14485; tick <= 14660; tick += 5) world_set_time(w, tick / 200.0);
+            CHECK(world_object_pose(w, cable, &x, &y, &z, &rs, &rc) == 0 && y < start_y - 300000.0f,
+                  "mission 21 moves each cable segment out of the scene on its timer");
+        }
+        world_free(w);
+    }
+}
+
+static void check_stock_mission_scenes(const char *game)
 {
     char error[256];
     hg_archive *archive = hga_open(game, error, sizeof error);
@@ -49,8 +155,11 @@ static void check_orca_takeoff(const char *game)
             rise = orca->s.y - landed_y;
             CHECK(rise > 2300 && rise < 2500, "the Orca is partway to cruise altitude after half a second, rose %.2f", rise);
         }
+        check_structure_wreck(w);
+        check_wind_turbine(w);
         world_free(w);
     }
+    check_scene_paths(archive);
     hga_close(archive);
 }
 
@@ -69,6 +178,23 @@ int main(int argc, char **argv)
           fabsf(turn[0] + 1.0f) < 0.001f && fabsf(turn[8] + 1.0f) < 0.001f,
           "the shot and draw pose include both hull and turret yaw");
 
+    /* Type 33 is the light laser and 24 is the unguided light rocket pod. */
+    sim_gear sight = {.y = 245.0f, .heading = 179.0f, .twist.cur = 3.0f, .tilt.cur = -45.0f};
+    float point[3] = {-348.995f, 10245.0f, -9993.91f};
+    float yaw, elevation;
+    float dist = sim_target_geometry(&sight, point, &yaw, &elevation);
+    CHECK(fabsf(yaw - 3.0f) < 0.01f && fabsf(elevation) < 0.01f && fabsf(dist - 14142.135f) < 0.1f,
+          "target offsets use the gear origin and wrap across 180 degrees (%.2f %.2f %.2f)", yaw, elevation, dist);
+    CHECK(hud_reticle_shape(33, 1, 0, 1, dist, yaw - sight.twist.cur, elevation) == HUD_RET_LASER_ON,
+          "a live aligned structure changes the ready laser reticle");
+    CHECK(hud_reticle_shape(33, 1, 0, 1, dist, 0, 3) == HUD_RET_LASER,
+          "the direct reticle's three-degree boundary is strict");
+    CHECK(hud_reticle_shape(24, 1, 0, 1, dist, 0, 0) == HUD_RET_MISSILE &&
+          hud_reticle_shape(24, 1, 0, 0, 0, 0, 0) == HUD_RET_MISSILE_LOCK,
+          "the unguided rocket reticle uses the retail order of shapes");
+    CHECK(hud_reticle_shape(27, 1, 1, 1, dist, 5, 5) == HUD_RET_MISSILE_LOCK,
+          "guided missile reticles follow the seeker");
+
     static units squad;
     squad.n = 4;
     squad.u[0].group = 0; squad.u[0].slot = 1; squad.u[0].placed = 1;
@@ -82,6 +208,35 @@ int main(int argc, char **argv)
     CHECK(units_squad_mate(&squad, 3, 2) == 1, "F3 keeps its recipient after slot 1 is lost");
     squad.u[1].placed = 0;
     CHECK(units_squad_mate(&squad, 3, 2) == -1, "unplaced squad mate cannot receive orders");
+
+    static structures stations;
+    stations.n = 2;
+    squad.scene_structures = &stations;
+    squad.u[1].placed = 1;
+    squad.u[0].side = 1;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_ATTACK, STRUCT_ID + 1, -1) == 2 &&
+          squad.u[1].order_target == 0x401, "attack sends the selected structure to the AI");
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_DEFEND, STRUCT_ID + 1, -1) == 3 &&
+          squad.u[1].order_target == 0x401, "defend patrols the selected structure");
+    int accepted = squad.u[1].order_n;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_FLANK, STRUCT_ID + 1, -1) == 8 &&
+          squad.u[1].order_n == accepted, "flank refuses a structure");
+    stations.s[1].dead = 1;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_ATTACK, STRUCT_ID + 1, -1) == -1 &&
+          squad.u[1].order_n == accepted, "an already destroyed structure cannot receive an attack order");
+    squad.u[0].side = 0;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_ATTACK, 0, -1) == 8 &&
+          squad.u[1].order_n == accepted, "attack refuses a friendly vehicle");
+
+    squad.cov_loaded = 1;
+    squad.ncov = 1;
+    squad.cov_taken[0] = 1;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_COVER, -1, -1) == 9 &&
+          squad.u[1].order_n == accepted, "occupied cover does not confirm a cover order");
+    squad.cov_taken[0] = 0;
+    squad.u[0].side = 1;
+    CHECK(units_squad_order(&squad, NULL, 1, UNIT_ORDER_COVER, 3, -1) == 4 &&
+          squad.u[1].order_target == 0x200, "cover uses the nearest hostile when the selected gear is friendly");
 
     static units traffic;
     traffic.n = 2;
@@ -403,7 +558,7 @@ int main(int argc, char **argv)
     CHECK(target.color[2] == texels[1] && target.depth[2] < -100, "overhead map textures use linear coordinates and signed depth");
     raster_free(&target);
 
-    if (argc > 1) check_orca_takeoff(argv[1]);
+    if (argc > 1) check_stock_mission_scenes(argv[1]);
     if (fails) { printf("test_views: %d failures\n", fails); return 1; }
     printf("test_views: ok\n");
     return 0;

@@ -41,10 +41,7 @@ typedef struct {
     int       hit_group;      /* the group responsible for the latest unconsumed hit, plus one */
     int       start_at;       /* the tick its engine is running (state 2, 0x100620b8: 0x43e + a random 0..0x169) */
     int       order;          /* the player's last order (a squad mate: UNIT_ORDER_*) */
-    int       order_target;   /* the unit named by it, -1 none */
-    float     order_x, order_z;   /* scout: the player's nav it was sent to; flank: its point */
-    float     order_r;        /* scout: the nav's radius (at least 100, 0x1000d1f1) */
-    int       order_pt;       /* flank: the point is set (0 makes it on the next tick) */
+    int       order_target;   /* the AI target code named by the order */
     int       voice;          /* a wingman's record voice (+0x16, src/squad.h) */
     int       react;          /* the AI's decision range (+0x1b2: GPS +8, 0 read as 1, + 1) */
     int       skill;          /* its skill table row (+0x1b5: GPS +0x14, 0 read as 5) */
@@ -79,8 +76,6 @@ typedef struct {
     float     pat[4][3];      /* mode 7's four waypoints about its target (0x1000e963) */
     int       pat_i, pat_k;   /* the one it heads for; +0x218 */
     int       order_n, order_done_n;   /* order_n: counted up by the caller with each order (applied once) */
-    int       order_last, order_last_tgt;
-    float     order_last_x;
     anim_player ap;           /* its animation (classes 1 / 9 / 5; 0x10013d53) */
     float     reach;          /* the farthest its parts' boxes reach from its origin, any axis (units_hit's cull; 0 not
                                * yet measured) */
@@ -257,6 +252,9 @@ int  units_add_mate(units *us, world *w, hg_archive *a, const char *gdf, int slo
 int  units_by_gps(const units *us, int gps);
 /* The living, placed squad mate at this radio slot, or -1 if unavailable. */
 int  units_squad_mate(const units *us, int player, int slot);
+/* Queue an order for a live squad mate and return the reply line, or -1 for silence.
+ * A target is a unit index, STRUCT_ID + structure index, or -1. */
+int  units_squad_order(units *us, const world *w, int mate, int order, int target, int nav);
 /* a group's leader (0x107c8ee0): its GPS leader (0x10042603 from the loader); when the leader is destroyed, or a
  * group has none, the first live member in the group's order that isn't the old leader (0x1000b9d3, from
  * 0x10059e9d / 0x100429f6); -1 if none */

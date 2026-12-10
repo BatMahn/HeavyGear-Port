@@ -195,6 +195,23 @@ void hud_free(hud *h)
     free(h);
 }
 
+/* 0x1005413c: guided weapons read the seeker, direct weapons read a strict three-degree window.
+ * The unguided missile pair uses the opposite ordering from the guided pair. */
+int hud_reticle_shape(int weapon, int ready, int seeker_locked, int has_target, float distance,
+                      float yaw_error, float pitch_error)
+{
+    int kind = gear_weapon_kind(weapon);
+    if (kind < 0) return HUD_RET_PROJ_BUSY;
+    int missile = kind == 0x3e || kind == 0x3f, laser = kind <= 2;
+    if (!ready) return missile || laser ? HUD_RET_PROJ : HUD_RET_PROJ_BUSY;
+    if (gear_weapon_guided(weapon)) return seeker_locked ? HUD_RET_MISSILE_LOCK : HUD_RET_MISSILE;
+    if (!missile && !laser) return HUD_RET_PROJ;
+    int aligned = has_target && fabsf(yaw_error) < 3.0f && fabsf(pitch_error) < 3.0f &&
+                  distance > gear_weapon_min_range(weapon) && distance < gear_weapon_max_range(weapon);
+    if (missile) return aligned ? HUD_RET_MISSILE : HUD_RET_MISSILE_LOCK;
+    return aligned ? HUD_RET_LASER_ON : HUD_RET_LASER;
+}
+
 void hud_state_simple(hud_state *st, float heading, float kph)
 {
     memset(st, 0, sizeof *st);

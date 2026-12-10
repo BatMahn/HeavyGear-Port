@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "anim.h"
 
 #include <math.h>
 #include <string.h>
@@ -250,9 +251,15 @@ static int sim_control_step(sim_gear *g, const sim_control *c, int dt, int runni
     /* stand up from a fall (0x1005d75c: standup +0x55 while down, 0x562 & 8, the legs whole): 0x200, the fall's
      * animation then plays its second half (0x10013d53) */
     if (c && c->standup && (g->body & 8) && !g->legs_gone) { g->body |= 0x200; g->body &= ~8u; }
-    /* crouch / stand up (+0x54 / +0x55, the stance flag +0x562 bit 0x10; on the ground, not skating) */
-    if (c && c->crouch && g->on_ground && !g->skating && !g->crouched) { g->crouched = 1; ev |= SIM_EV_CROUCH; }
-    if (c && c->standup && g->crouched) { g->crouched = 0; ev |= SIM_EV_STAND; }
+    /* 0x1005f85a and 0x1005f98c hold the stance while crouch or pickup is held. */
+    int crouch_held = c && c->crouch;
+    if (!crouch_held && g->crouched) {
+        g->crouched = 0;
+        ev |= SIM_EV_STAND;
+    } else if (crouch_held && !g->crouched && g->on_ground && !g->skating && !(g->body & ANIM_BUSY)) {
+        g->crouched = 1;
+        ev |= SIM_EV_CROUCH;
+    }
     /* jump jets (+0x510 .. +0x518) */
     if (g->jumps > 0 && ((c && c->jump) || g->jumping)) {
         if (!g->jumping) ev |= SIM_EV_JUMP_START;
@@ -377,4 +384,13 @@ int sim_gear_kph(const sim_gear *g)
 float sim_gear_view_yaw(const sim_gear *g)
 {
     return wrap180(g->heading + g->twist.cur);
+}
+
+float sim_target_geometry(const sim_gear *g, const float point[3], float *bearing, float *elevation)
+{
+    float dx = point[0] - g->x, dy = point[1] - g->y, dz = point[2] - g->z;
+    float horizontal = dx * dx + dz * dz;
+    *bearing = wrap180(atan2f(dx, dz) / DEG - g->heading);
+    *elevation = wrap180(atan2f(dy, sqrtf(horizontal)) / DEG + g->tilt.cur);
+    return sqrtf(horizontal + dy * dy);
 }

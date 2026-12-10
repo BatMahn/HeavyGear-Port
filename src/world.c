@@ -1,4 +1,5 @@
 #include "world.h"
+#include "anim.h"
 #include "bwd.h"
 
 #include "skygnd.h"
@@ -70,11 +71,13 @@ typedef struct {
     float rs, rc;      /* yaw sin / cos */
     int   ground;
     int   hidden;
+    int   wreck_parts;  /* additional meshes immediately after this instance */
     int   fx;          /* an effect (world_add_effect): turned to face the camera, its animation from fx_age */
     float fx_age;      /* ticks since the effect started */
     int   fx_seq;      /* its sequence: 1 looping, 2 one pass then frame 0, 0 stopped (frame 0) */
     int   solid;       /* a mission object that stops shells (world_ray) */
     int   blocks_motion; /* scenery used by the movement query, independent of the shell hit test */
+    const mission_obj *colour_task;
     uint8_t map_colour;  /* 0x10089416: palette index of the object's satellite outlines */
     uint8_t vision_colour;   /* 0x10026788: palette index of its low-light surfaces */
     uint8_t damage_light;    /* the damage nibble of a detached mesh (0x10026610) */
@@ -95,7 +98,8 @@ struct world {
     world_anim *anims;   int nanims;
     vview      *draw_vertices;
     int         draw_capacity;
-    instance   *inst;    int ninst, nground;
+    instance   *inst;    int ninst, inst_capacity, nground;
+    int         has_animated_objects;
     int        *obj_inst;         /* mission obj slot -> instance, -1 none */
     float       gmin[3], gmax[3];
     skygnd      sky;
@@ -111,6 +115,7 @@ struct world {
     struct { int on; float x, y, z, radius; int life, age; } light[WORLD_LIGHTS];
     int         light_order[WORLD_LIGHTS], nlight;
     int         dyn_lights;          /* 0x10118194 (1 at load; hgsnd.cfg +0x2c, 0x10086a8e -> 0x1004b2c4) */
+    float       scene_ticks;      /* whole simulation ticks for mission object tasks */
     float       sky_ticks;        /* 5 ms ticks since the start, for the cloud layer's drift */
     uint8_t    *luma;             /* the mission's LTBL table (32 x 256), NULL if none */
     int         software;         /* 1: SOFTWARE look */
@@ -425,9 +430,8 @@ static float atan2deg(float a, float b)
     return atan2f(a, b) * 180.0f / 3.14159265f;
 }
 
-/* Objects named o...: their SDF record (HGSIM 0x100c1152, the "SDF" lookup at 0x10122d50) lists up to 10 model names at
- * +0x0c + n*0x20. For o_ objects these are detail levels with a float switch distance each at +0x14c + n*4; for oc
- * objects (second letter 'c', special-cased by the loader) they are the collapse animation's frames. */
+/* The SDF (0x1009e05f) lists up to ten names at +0x0c + n*0x20.
+ * For o_ and oa models the entries are detail levels, with switch distances at +0x14c + n*4. */
 static void load_lods(world *w, instance *in, const char *model, const float sc[3])
 {
     in->nlod = 1;
@@ -469,6 +473,63 @@ static int obj_hidden_at_start(const mission *m, int i)
     return 0;
 }
 
+static instance *append_instance(world *w)
+{
+    if (w->ninst == w->inst_capacity) {
+        int capacity = w->inst_capacity + w->inst_capacity / 2 + 1;
+        instance *grown = realloc(w->inst, (size_t)capacity * sizeof *grown);
+        if (!grown) return NULL;
+        w->inst = grown;
+        w->inst_capacity = capacity;
+    }
+    instance *in = &w->inst[w->ninst++];
+    *in = (instance){0};
+    return in;
+}
+
+/* 0x1009e0e0 loads the oc SDF meshes. For an attached OBJ, 0x1009e673 places
+ * each extra mesh under the same parent at the same pose with model flags 0x50. */
+static int load_wreck_parts(world *w, int id, const char *model, const float scale[3])
+{
+    size_t len;
+    uint8_t *d = hga_load(w->a, model, "SDF", &len, NULL);
+    if (!d) return 0;
+    instance pose = w->inst[id];
+    pose.nlod = pose.solid = pose.blocks_motion = 0;
+    for (int n = 1; n < MAX_LOD && len >= 0x0c + (n + 1) * 0x20u; n++) {
+        char name[33];
+        memcpy(name, d + 0x0c + n * 0x20, 32);
+        name[32] = 0;
+        if (!name[0]) break;
+        for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
+        if (strcmp(name, model) == 0) continue;   /* Aliases in the stock SDFs repeat the primary WTB. */
+        int mi = load_mesh_s(w, name, scale);
+        if (mi < 0) continue;
+        instance *in = append_instance(w);
+        if (!in) { free(d); return -1; }
+        *in = pose;
+        in->mesh = mi;
+        w->inst[id].wreck_parts++;
+    }
+    free(d);
+    return 0;
+}
+
+static void set_scene_pose(instance *in, const mission_obj *o)
+{
+    in->x = o->x; in->y = o->y; in->z = o->z;
+    const float *m = o->m;
+    /* Yaw alone keeps the fast path. Pitch and roll use the complete instance matrix. */
+    in->has_m = fabsf(m[1]) > 1e-5f || fabsf(m[3]) > 1e-5f || fabsf(m[4] - 1.0f) > 1e-5f ||
+                fabsf(m[5]) > 1e-5f || fabsf(m[7]) > 1e-5f;
+    if (in->has_m) memcpy(in->m, m, sizeof in->m);
+    float length = hypotf(m[2], m[0]);
+    in->rs = length > 1e-6f ? m[2] / length : 0.0f;
+    in->rc = length > 1e-6f ? m[0] / length : 1.0f;
+}
+
+static void update_scene_objects(world *w, float ticks, float elapsed);
+
 static int load_palette(hg_archive *a, const char *name, uint8_t dst[256][3])
 {
     if (!name[0]) return 0;
@@ -491,7 +552,8 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
     w->a = a;
     if (mission_load_mode(&w->m, a, mission_name, local_blocks, err, errlen)) { free(w); return NULL; }
     for (int k = 0; k < 3; k++) { w->gmin[k] = 1e30f; w->gmax[k] = -1e30f; }
-    w->inst = calloc((size_t)(w->m.nobj ? w->m.nobj : 1), sizeof *w->inst);
+    w->inst_capacity = w->m.nobj ? w->m.nobj : 1;
+    w->inst = malloc((size_t)w->inst_capacity * sizeof *w->inst);
     w->obj_inst = malloc((size_t)(w->m.nobj ? w->m.nobj : 1) * sizeof *w->obj_inst);
     if (!w->inst || !w->obj_inst) {
         snprintf(err, errlen, "Could not allocate mission objects");
@@ -535,33 +597,29 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
                     m[8] = m[0] * m[4] - m[3] * m[1];
                 }
             }
+            if (!o->ground && o->parent >= 0) o->animated |= w->m.obj[o->parent].animated;
+            if (!o->ground && o->animated) {
+                if (o->parent < 0) memcpy(o->lm, o->m, sizeof o->lm);
+                w->has_animated_objects = 1;
+            }
             /* hidden: a GT's replacement, or under a hidden parent (0x1009dc4d) */
             o->hidden = obj_hidden_at_start(&w->m, i) || (o->parent >= 0 && w->m.obj[o->parent].hidden);
-            /* 'oc' objects (second letter 'c') are SDF collapse sequences (0x100c1152 loads their names as frames);
-             * the port doesn't play them */
-            if (o->model[0] == 'o' && o->model[1] == 'c') continue;
+            int wreck_parts = o->model[0] == 'o' && o->model[1] == 'c';
             int mi = load_mesh_s(w, o->model, o->scale);
             if (mi < 0) continue;
-            w->obj_inst[i] = w->ninst;
-            instance *in = &w->inst[w->ninst++];
+            int id = w->ninst;
+            instance *in = append_instance(w);
+            if (!in) goto no_instances;
+            w->obj_inst[i] = id;
             in->mesh = mi;
             in->hidden = o->hidden;
             load_lods(w, in, o->model, o->scale);
-            in->x = o->x; in->y = o->y; in->z = o->z;
+            set_scene_pose(in, o);
+            if (o->colour_count) in->colour_task = o;
             in->ground = o->ground;
-            in->solid = !o->ground;
-            in->blocks_motion = !o->ground && o->kind != 6 && !(o->flags & 0x100) && (o->flags & 0xf0) != 0x50;
+            in->solid = !o->ground && !wreck_parts;
+            in->blocks_motion = in->solid && o->kind != 6 && !(o->flags & 0x100) && (o->flags & 0xf0) != 0x50;
             in->map_colour = 1;
-            /* a turn about y alone keeps the yaw form; any pitch or roll (here or from the block) uses the matrix */
-            if (fabsf(o->m[1]) > 1e-5f || fabsf(o->m[3]) > 1e-5f || fabsf(o->m[5]) > 1e-5f || fabsf(o->m[7]) > 1e-5f) {
-                for (int k = 0; k < 9; k++) in->m[k] = o->m[k];
-                in->has_m = 1;
-            }
-            in->rs = o->m[2]; in->rc = o->m[0];
-            {
-                float l = sqrtf(in->rs * in->rs + in->rc * in->rc);
-                if (l > 1e-6f) { in->rs /= l; in->rc /= l; } else { in->rs = 0; in->rc = 1; }
-            }
             if (o->ground) {
                 w->nground++;
                 float lo[3], hi[3];
@@ -570,6 +628,8 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
                     if (lo[k] < w->gmin[k]) w->gmin[k] = lo[k];
                     if (hi[k] > w->gmax[k]) w->gmax[k] = hi[k];
                 }
+            } else if (wreck_parts && o->parent >= 0 && load_wreck_parts(w, id, o->model, o->scale) < 0) {
+                goto no_instances;
             }
         }
     }
@@ -594,7 +654,13 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
     }
     w->sw_horizon_tex = -1;
     w->sky_tex = -1;
+    update_scene_objects(w, 0, 0);
     return w;
+
+no_instances:
+    snprintf(err, errlen, "Could not allocate mission objects");
+    world_free(w);
+    return NULL;
 }
 
 world *world_load(hg_archive *a, const char *mission_name, char *err, size_t errlen)
@@ -630,9 +696,127 @@ void world_infrared(world *w, int on, int ticks)
             w->pal[i][k] = (uint8_t)((w->normal_pal[i][k] * (FADE - blend) + w->ir_pal[i][k] * blend) / FADE);
 }
 
-void world_set_time(world *w, float seconds)
+/* 0x10052e3e uses the sine table at 0x1028e7a0. It rounds the half-angle to
+ * 1/512 of a quadrant, then 0x10052fcb composes the quaternions as Z * (X * Y). */
+static float scene_half_angle(float degrees)
 {
-    w->sky_ticks = seconds * 200.0f;   /* the sim's tick is 5 ms (0x1001fe62, 0x1001fd80) */
+    float reduced = fmodf(degrees, 360.0f);
+    float steps = floorf(fabsf(reduced) * (512.0f / 180.0f) + 0.5f);
+    return copysignf(steps * (PI_F / 1024.0f), reduced);
+}
+
+static void scene_quaternion(float ax, float ay, float az, float turn[4])
+{
+    float x = scene_half_angle(ax), y = scene_half_angle(ay), z = scene_half_angle(az);
+    const float qx[4] = {sinf(x), 0, 0, cosf(x)};
+    const float qy[4] = {0, sinf(y), 0, cosf(y)};
+    const float qz[4] = {0, 0, sinf(z), cosf(z)};
+    anim_qmul(qx, qy, turn);
+    anim_qmul(qz, turn, turn);
+}
+
+/* 0x100955b7: apply this frame's increment before the old local turn. */
+static void rotate_scene_object(mission_obj *obj, float ticks)
+{
+    float turn[4];
+    scene_quaternion(ticks * obj->spin[0], ticks * obj->spin[1], ticks * obj->spin[2], turn);
+    anim_qmul(turn, obj->spin_turn, obj->spin_turn);
+    float *q = obj->spin_turn;
+    float length = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (int i = 0; i < 4; i++) q[i] /= length;
+    float matrix[9];
+    anim_quat_matrix(q, matrix);
+    mission_rot_mul(matrix, obj->lm, obj->m);
+}
+
+/* 0x1001239d: a path sets the node's local position to a lagged linear interpolation,
+ * and the angles follow the current key. The optional facing uses that segment's direction. */
+static void follow_scene_path(mission_obj *obj, const mission_path *path, float ticks, float elapsed)
+{
+    if (obj->hidden || obj->path_done) return;
+    if (obj->path_start < 0.0f) {
+        obj->path_start = ticks;
+        memcpy(obj->lpos, path->key[0].pos, sizeof obj->lpos);
+        memset(obj->rot, 0, sizeof obj->rot);
+    }
+    float time = ticks - obj->path_start;
+    float duration = (float)path->duration;
+    if (obj->path_mode != MISSION_PATH_LOOP) duration -= (float)path->key[path->count - 1].ticks;
+    if (time > duration) {
+        if (obj->path_mode == MISSION_PATH_ONCE) {
+            obj->path_done = 1;
+            return;
+        }
+        if (obj->path_mode == MISSION_PATH_REPEAT) {
+            obj->path_start = ticks;
+            time = 0.0f;
+            memcpy(obj->lpos, path->key[0].pos, sizeof obj->lpos);
+        } else {
+            time = fmodf(time, duration);
+            obj->path_start = ticks - time;
+        }
+    }
+
+    int i = 0;
+    while (i < path->count - 1 &&
+           (path->key[i].ticks == 0 || time > (float)path->key[i].ticks)) {
+        time -= path->key[i].ticks;
+        i++;
+    }
+    const mission_path_key *key = &path->key[i];
+    const mission_path_key *next = &path->key[(i + 1) % path->count];
+    float step = key->ticks > 0 ? time / (float)key->ticks : 0.0f;
+    /* The three position lags and the three 360-degree angle lags use 0.3 * 181 ticks. */
+    float blend = fminf(elapsed / (0.3f * 181.0f), 1.0f);
+    float facing[3] = {key->turn[0], key->turn[1], key->turn[2]};
+    if (obj->path_face) {
+        float delta_y = (next->pos[1] - key->pos[1]) / 65536.0f;
+        facing[0] -= asinf(fmaxf(-1.0f, fminf(1.0f, delta_y))) * (180.0f / PI_F);
+        facing[1] += atan2deg(next->pos[0] - key->pos[0], next->pos[2] - key->pos[2]);
+    }
+    for (int axis = 0; axis < 3; axis++) {
+        float target = key->pos[axis] + step * (next->pos[axis] - key->pos[axis]);
+        obj->lpos[axis] += blend * (target - obj->lpos[axis]);
+        obj->rot[axis] += blend * remainderf(facing[axis] - obj->rot[axis], 360.0f);
+    }
+    float turn[4];
+    scene_quaternion(obj->rot[0], obj->rot[1], obj->rot[2], turn);
+    anim_quat_matrix(turn, obj->lm);
+}
+
+static void update_scene_objects(world *w, float ticks, float elapsed)
+{
+    if (!w->has_animated_objects) return;
+    for (int i = 0; i < w->m.nobj; i++) {
+        mission_obj *o = &w->m.obj[i];
+        if (o->ground || !o->animated) continue;
+        if (o->path) follow_scene_path(o, &w->m.path[o->path - 1], ticks, elapsed);
+        if (o->spin[0] || o->spin[1] || o->spin[2]) rotate_scene_object(o, elapsed);
+        else memcpy(o->m, o->lm, sizeof o->m);
+        if (o->parent >= 0) {
+            const mission_obj *p = &w->m.obj[o->parent];
+            mission_rot_mul(p->m, o->m, o->m);
+            o->x = p->x + p->m[0] * o->lpos[0] + p->m[1] * o->lpos[1] + p->m[2] * o->lpos[2];
+            o->y = p->y + p->m[3] * o->lpos[0] + p->m[4] * o->lpos[1] + p->m[5] * o->lpos[2];
+            o->z = p->z + p->m[6] * o->lpos[0] + p->m[7] * o->lpos[1] + p->m[8] * o->lpos[2];
+        } else if (o->path && o->path_start >= 0.0f) {
+            o->x = o->lpos[0]; o->y = o->lpos[1]; o->z = o->lpos[2];
+        }
+        int id = w->obj_inst[i];
+        if (id < 0) continue;
+        int last = id + w->inst[id].wreck_parts;
+        for (int j = id; j <= last; j++) set_scene_pose(&w->inst[j], o);
+    }
+}
+
+void world_set_time(world *w, double seconds)
+{
+    double ticks = seconds * 200.0;   /* the sim's tick is 5 ms (0x1001fe62, 0x1001fd80) */
+    w->sky_ticks = (float)ticks;
+    float whole = (float)floor(ticks + 1e-8);
+    if (whole <= w->scene_ticks) return;
+    update_scene_objects(w, whole, whole - w->scene_ticks);
+    w->scene_ticks = whole;
 }
 
 void world_set_options(world *w, int textures, int sky, int filter)
@@ -1495,8 +1679,14 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                 rv[k].r = v->lr; rv[k].g = v->lg; rv[k].b = v->lb; rv[k].fog = v->f;
                 rv[k].lum = v->lum;
             }
-            int ti = flat ? -1 : q->tex;
-            if (q->anim >= 0) {
+            const mission_obj *task = in->colour_task;
+            int palette_index = -1;
+            if (task) {
+                long step = (long)(w->scene_ticks / (float)task->colour_period);
+                palette_index = task->colour_cycle[(step + j) % task->colour_count];
+            }
+            int ti = flat || task ? -1 : q->tex;
+            if (!task && q->anim >= 0) {
                 const world_anim *a = &w->anims[q->anim];
                 /* An effect restarts its record's sequence at frame 0 when it starts (0x1001b3a1: 0x1000204c, then
                  * 0x10001ffe with its type's mode); the sequences step a frame every 0xb5 / rate ticks
@@ -1527,7 +1717,11 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                 }
             }
             uint32_t col = q->color;
-            if (flat) {
+            if (palette_index >= 0) {
+                const uint8_t *p = w->pal[palette_index];
+                col = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+                for (int k = 0; k < m; k++) rv[k].r = rv[k].g = rv[k].b = rv[k].fog = 1.0f;
+            } else if (flat) {
                 /* 0x10026b9b: the texture kinds become a lit palette polygon. 0x10026c44 uses the first vertex
                  * with scale 255, and 0x10026e58 takes the palette ramp from the material's draw word. */
                 int row = light_row(vv[q->idx[0]].intensity, 255);
@@ -1809,11 +2003,9 @@ int world_add_object(world *w, const char *model, float x, float y, float z, flo
 {
     int mi = load_mesh(w, model);
     if (mi < 0) return -1;
-    instance *ni = realloc(w->inst, (size_t)(w->ninst + 1) * sizeof *w->inst);
-    if (!ni) return -1;
-    w->inst = ni;
-    instance *in = &w->inst[w->ninst];
-    memset(in, 0, sizeof *in);
+    int id = w->ninst;
+    instance *in = append_instance(w);
+    if (!in) return -1;
     in->mesh = mi;
     in->map_colour = 1;
     {
@@ -1822,7 +2014,7 @@ int world_add_object(world *w, const char *model, float x, float y, float z, flo
     }
     in->x = x; in->y = y; in->z = z;
     in->rs = sinf(yaw * PI_F / 180.0f); in->rc = cosf(yaw * PI_F / 180.0f);
-    return w->ninst++;
+    return id;
 }
 
 void world_map_side(world *w, int id, int side, int structure)
@@ -1880,7 +2072,8 @@ void world_set_object_matrix(world *w, int id, const float m[9])
 void world_show_object(world *w, int id, int on)
 {
     if (id < 0 || id >= w->ninst) return;
-    w->inst[id].hidden = !on;
+    int last = id + w->inst[id].wreck_parts;
+    for (int i = id; i <= last; i++) w->inst[i].hidden = !on;
 }
 
 void world_set_damage_light(world *w, int id, int level)
@@ -1919,6 +2112,25 @@ float world_object_radius(const world *w, int id, float centre[3])
 {
     if (id < 0 || id >= w->ninst || w->inst[id].mesh < 0) return 0;
     return mesh_radius(w, w->inst[id].mesh, centre);
+}
+
+float world_object_sphere(const world *w, int id, float centre[3])
+{
+    if (id < 0 || id >= w->ninst || w->inst[id].hidden || w->inst[id].mesh < 0) return -1.0f;
+    const instance *in = &w->inst[id];
+    float local[3], radius = mesh_radius(w, in->mesh, local);
+    if (in->has_m) {
+        for (int k = 0; k < 3; k++)
+            centre[k] = in->m[3*k] * local[0] + in->m[3*k + 1] * local[1] + in->m[3*k + 2] * local[2];
+    } else {
+        centre[0] = in->rc * local[0] + in->rs * local[2];
+        centre[1] = local[1];
+        centre[2] = in->rc * local[2] - in->rs * local[0];
+    }
+    centre[0] += in->x;
+    centre[1] += in->y;
+    centre[2] += in->z;
+    return radius;
 }
 
 const raster_texture *world_texture(world *w, const char *name)
@@ -2086,7 +2298,7 @@ void world_show_obj(world *w, int obj, int on)
 {
     if (obj < 0 || obj >= w->m.nobj) return;
     w->m.obj[obj].hidden = !on;
-    if (w->obj_inst[obj] >= 0) w->inst[w->obj_inst[obj]].hidden = !on;
+    world_show_object(w, w->obj_inst[obj], on);
     for (int i = obj + 1; i < w->m.nobj; i++)   /* children come after their parent */
         if (w->m.obj[i].parent == obj) world_show_obj(w, i, on);
 }
@@ -2282,7 +2494,8 @@ int world_object_pose(const world *w, int id, float *x, float *y, float *z, floa
     return in->hidden;
 }
 
-int world_project(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy)
+int world_project_depth(const camera *cam, int w, int h, float x, float y, float z, float *sx, float *sy,
+                        float *depth)
 {
     float f = world_focal(cam, h);
     float cy = cosf(cam->yaw * PI_F / 180), syw = sinf(cam->yaw * PI_F / 180);
@@ -2291,6 +2504,7 @@ int world_project(const camera *cam, int w, int h, float x, float y, float z, fl
     float x1 = px * cy - pz * syw, z1 = px * syw + pz * cy;
     float y2 = py * cp - z1 * sp, z2 = py * sp + z1 * cp;
     world_view_roll(cam, &x1, &y2);
+    if (depth) *depth = z2;
     *sx = (float)w * 0.5f + x1 * f / (z2 > 1e-3f ? z2 : 1e-3f);
     *sy = (float)h * 0.5f - y2 * f / (z2 > 1e-3f ? z2 : 1e-3f);
     if (z2 <= 1.0f) {   /* behind: push it off screen on its side */

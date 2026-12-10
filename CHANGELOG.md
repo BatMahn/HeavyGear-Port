@@ -2,6 +2,18 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## Unreleased
+
+- Squad mates accept Attack My Target and Defend My Target orders for buildings. Scout uses the selected waypoint, and
+  Get to Cover checks for a free position before accepting.
+- Target brackets use the visible model’s centre and camera depth. The weapon reticle and missile seeker use the
+  original aiming angles.
+- Destroyed structures reveal their authored wreckage, including the radio mast and tents in the first story mission.
+- Restore the story wind turbines, mission 18’s landing ship, mission 21’s cable sequence, and mission 30’s rotating
+  laser scanners.
+- Release crouch when the player lets go of the crouch or weapon pickup control.
+- Match the Software look’s 6-bit palette conversion.
+
 ## v1.4.6 (2026-12-03)
 
 - Windows players can choose **Auto**, **Vulkan**, or **DirectX 12** under **GPU (Restart)** in **Esc → Combat Variables**

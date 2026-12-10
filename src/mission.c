@@ -22,12 +22,12 @@ void mission_rot(float ax, float ay, float az, float r[9])
     r[6] = -sy * cz + cy * sx * sz; r[7] = sy * sz + cy * sx * cz; r[8] = cy * cx;
 }
 
-static void m3mul(const float *a, const float *b, float *o)
+void mission_rot_mul(const float a[9], const float b[9], float out[9])
 {
     float t[9];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) t[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
-    memcpy(o, t, sizeof t);
+    memcpy(out, t, sizeof t);
 }
 
 typedef struct { float r[9], t[3]; } blk_xf;
@@ -65,12 +65,12 @@ static int add_obj(mission *m, const uint8_t *c, int ground, const blk_xf *blk, 
         const mission_obj *p = &m->obj[idxmap[parent]];
         o->parent = idxmap[parent];
         o->child = 1;
-        m3mul(p->m, o->lm, o->m);
+        mission_rot_mul(p->m, o->lm, o->m);
         o->x = p->x + p->m[0] * o->lpos[0] + p->m[1] * o->lpos[1] + p->m[2] * o->lpos[2];
         o->y = p->y + p->m[3] * o->lpos[0] + p->m[4] * o->lpos[1] + p->m[5] * o->lpos[2];
         o->z = p->z + p->m[6] * o->lpos[0] + p->m[7] * o->lpos[1] + p->m[8] * o->lpos[2];
     } else if (blk) {
-        m3mul(blk->r, o->lm, o->m);
+        mission_rot_mul(blk->r, o->lm, o->m);
         o->x = blk->t[0] + blk->r[0] * o->lpos[0] + blk->r[1] * o->lpos[1] + blk->r[2] * o->lpos[2];
         o->y = blk->t[1] + blk->r[3] * o->lpos[0] + blk->r[4] * o->lpos[1] + blk->r[5] * o->lpos[2];
         o->z = blk->t[2] + blk->r[6] * o->lpos[0] + blk->r[7] * o->lpos[1] + blk->r[8] * o->lpos[2];
@@ -103,6 +103,94 @@ static void chunk_string(char *dst, size_t size, const bwd_chunk *chunk, size_t 
 {
     size_t left = chunk->size - offset;   /* callers have already checked for the fixed fields before offset */
     cpy(dst, size, chunk->data + offset, left < max ? left : max);
+}
+
+/* PTBL (0x100bfaf9): 64 name bytes and up to 64 keys. Each key supplies
+ * six signed coordinates and angles, then the duration of the segment to the next key. */
+static int load_path(mission *m, const bwd_chunk *chunk)
+{
+    if (chunk->size < 64 || m->npath >= 64) return 0;
+    size_t count = (chunk->size - 64) / 28;
+    if (count < 2 || count > 64 || chunk->size != 64 + count * 28) return 0;
+    mission_path path = {.count = (int)count};
+    chunk_string(path.name, sizeof path.name, chunk, 0, 64);
+    for (int i = 0; i < path.count; i++) {
+        const uint8_t *data = chunk->data + 64 + i * 28;
+        mission_path_key *key = &path.key[i];
+        for (int axis = 0; axis < 3; axis++) {
+            key->pos[axis] = (float)rd_i32(data + axis * 4);
+            key->turn[axis] = (float)rd_i32(data + 12 + axis * 4);
+        }
+        key->ticks = rd_i32(data + 24);
+        if (key->ticks < 0 || key->ticks > INT32_MAX - path.duration) return 0;
+        path.duration += key->ticks;
+    }
+    if (path.duration == 0) return 0;
+    mission_path *paths = realloc(m->path, (size_t)(m->npath + 1) * sizeof *paths);
+    if (!paths) return -1;
+    m->path = paths;
+    m->path[m->npath++] = path;
+    return 0;
+}
+
+static void load_scene_task(mission *m, const bwd_chunk *chunk, const int *idxmap)
+{
+    char args[128];
+    chunk_string(args, sizeof args, chunk, 6, sizeof args - 1);
+    char *end;
+    long index = strtol(args, &end, 10);
+    if (end == args || *end != ';' || index < 0 || index >= 4096 || idxmap[index] < 0) return;
+    mission_obj *o = &m->obj[idxmap[index]];
+    switch (rd_i16(chunk->data)) {
+    case 0: {
+        /* 0x100116a1: OBJ index; pitch, yaw, roll, period. One period takes 181 ticks per unit. */
+        float pitch, yaw, roll, period;
+        if (sscanf(end + 1, "%f,%f,%f,%f", &pitch, &yaw, &roll, &period) != 4 ||
+            !isfinite(pitch) || !isfinite(yaw) || !isfinite(roll) || !isfinite(period)) return;
+        double ticks = period * 181.0;
+        if (fabs(ticks) < 1e-7) ticks = 181.0;
+        o->spin[0] = (float)fmod(pitch / ticks, 360.0);
+        o->spin[1] = (float)fmod(yaw / ticks, 360.0);
+        o->spin[2] = (float)fmod(roll / ticks, 360.0);
+        o->spin_turn[3] = 1.0f;
+        o->animated = 1;
+        break;
+    }
+    case 1: {
+        /* 0x10011460 steps an unlit palette index for each polygon, offset by its slot. */
+        int period = rd_i32(chunk->data + 2);
+        if (period <= 0) return;
+        char *value = end + 1;
+        o->colour_count = 0;
+        o->colour_period = period;
+        while (*value && o->colour_count < 16) {
+            long colour = strtol(value, &end, 0);
+            if (end == value || colour < 0 || colour > 255) break;
+            o->colour_cycle[o->colour_count++] = (uint8_t)colour;
+            if (*end != ',') break;
+            value = end + 1;
+        }
+        break;
+    }
+    case 5: {
+        /* 0x1001204b binds the named PTBL to this scene object. */
+        char mode[16], face[16], path[65];
+        if (sscanf(end + 1, "%15[^,],%15[^,],%64[^,]", mode, face, path) != 3) return;
+        for (int i = 0; i < m->npath; i++) {
+            if (strcmp(path, m->path[i].name) != 0) continue;
+            o->path = i + 1;
+            o->path_start = -1.0f;
+            o->path_mode = strcmp(mode, "loop") == 0 ? MISSION_PATH_LOOP :
+                           strcmp(mode, "repeat") == 0 ? MISSION_PATH_REPEAT : MISSION_PATH_ONCE;
+            o->path_face = strcmp(face, "rotate") == 0;
+            o->animated = 1;
+            break;
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 static int load_rec(mission *m, hg_archive *a, const char *name, int depth, block_state *shared, char *err, size_t errlen)
@@ -167,7 +255,7 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, bloc
             if (blocks->depth > 0) {
                 const blk_xf *pb = &blocks->stack[blocks->depth - 1];
                 blk_xf nb;
-                m3mul(pb->r, b.r, nb.r);
+                mission_rot_mul(pb->r, b.r, nb.r);
                 for (int k = 0; k < 3; k++)
                     nb.t[k] = pb->t[k] + pb->r[k * 3] * b.t[0] + pb->r[k * 3 + 1] * b.t[1] + pb->r[k * 3 + 2] * b.t[2];
                 b = nb;
@@ -179,6 +267,10 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, bloc
         } else if (!strcmp(t, "OBJ") && cc[i].size >= 60) {
             const blk_xf *block = blocks->depth > 0 ? &blocks->stack[blocks->depth - 1] : NULL;
             if (add_obj(m, cc[i].data, is_grnd, block, idxmap)) goto out_of_memory;
+        } else if (!strcmp(t, "PTBL")) {
+            if (load_path(m, &cc[i]) < 0) goto out_of_memory;
+        } else if (!strcmp(t, "TSK") && cc[i].size >= 8) {
+            load_scene_task(m, &cc[i], idxmap);
         } else if ((!strcmp(t, "TLUT") || !strcmp(t, "MLUT")) && cc[i].size >= 3) {
             char nm[16];
             chunk_string(nm, sizeof nm, &cc[i], 2, 10);
@@ -418,6 +510,7 @@ mission_start mission_group_start(const mission *m, int group)
 void mission_free(mission *m)
 {
     free(m->obj);
+    free(m->path);
     free(m->nav);
     free(m->gps);
     free(m->tgt);

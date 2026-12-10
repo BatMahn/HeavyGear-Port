@@ -134,6 +134,8 @@ float sim_gear_speed(const sim_gear *g);
 int  sim_gear_kph(const sim_gear *g);
 /* the view's yaw: the heading plus the torso's twist */
 float sim_gear_view_yaw(const sim_gear *g);
+/* Distance from the gear origin, with angles relative to the feet and weapon elevation. */
+float sim_target_geometry(const sim_gear *g, const float point[3], float *bearing, float *elevation);
 
 #define SIM_TICK_MS 5
 #define SIM_TICKS_PER_SECOND 181.0f

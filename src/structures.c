@@ -20,16 +20,12 @@ void structures_init(structures *st, const world *w)
         if (g->obj < 0 || m->obj[g->obj].kind != 6 || (m->obj[g->obj].flags & 0x1f0) != 0xb0) continue;
         st->s[i].mine = 1;
         if (g->hp >= 0) st->s[i].boom = 0x24;   /* a hit on a mine, 0x1001cd97 */
-        int id = st->s[i].inst;
-        float x, y, z, sn, cs, centre[3];
-        if (world_object_pose(w, id, &x, &y, &z, &sn, &cs)) continue;
-        float radius = world_object_radius(w, id, centre);
+        float centre[3];
+        float radius = world_object_sphere(w, st->s[i].inst, centre);
         if (radius <= 0 || !isfinite(radius)) continue;
         int j = st->nmines++;
         st->mine[j].target = i;
-        st->mine[j].centre[0] = x + centre[0] * cs + centre[2] * sn;
-        st->mine[j].centre[1] = y + centre[1];
-        st->mine[j].centre[2] = z + centre[2] * cs - centre[0] * sn;
+        memcpy(st->mine[j].centre, centre, sizeof centre);
         st->mine[j].radius = radius;
     }
 }

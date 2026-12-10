@@ -151,12 +151,25 @@ Parser: 0x100c5e73, called through 0x100c5e01.
     for low detail; set in 0x100b8496) the object's depth reaches, and the first level when its distance is 0. The
     depth is the object's bounding-box centre along the view direction (0x10078797 / 0x100b899d: (centre - eye) .
     forward, the forward axis at 0x10152e98).
-  - `oc` objects (second letter 'c', special-cased by the loader): the names are the collapse animation frames
-    (oC1..oC8).
-  - `oa` objects: the remains, shown in place of the GT's object once destroyed (0x1009d8f2 / 0x1009d97e, traced).
+  - `oc` objects load the SDF's extra meshes (oC1..oC8) at 0x1009e0e0. For a child OBJ,
+    0x1009e673 places each extra mesh under the same parent with the same local transform,
+    and assigns model flags 0x50. The primary mesh is placed at 0x1009e7b6. The stock
+    `oc1radio` SDF repeats its primary WTB as `oC1radio`, which the case-insensitive lookup
+    resolves to the same record.
+  - `oa` objects are the wrecks. Destroying a GT structure hides its original model and shows
+    the wreck and its child objects (0x1009d8f2 / 0x1009d97e).
   - OBJ nodes: `oa1` is a root (`+4` = 7), `oc1` is its child (parent = oa1's index), `o_1` is a separate root (`+4` = 0).
-  The viewer shows the `o_` object with its detail levels and leaves the destroyed states out until destruction is
-  implemented.
+- **TSK scene tasks** attach to the OBJ named by the local index before the first semicolon (0x100c3be3).
+  - Type 0 turns the object each frame by its X, Y and Z rates times elapsed ticks divided by the period times 181
+    (0x100116a1). 0x100955b7 applies Z × X × Y before its previous turn. The sine table rounds each half-angle
+    to 1/512 of a quadrant (0x1006f3e6). Stock tasks drive wind turbines and mission 30’s scanners.
+  - Type 1 takes up to 16 palette indices and updates each polygon with its own offset into the cycle
+    (0x10011460). The index is written as a draw word shifted four bits and rendered unlit (0x10026b11).
+    Mission 30’s scanner beams use indices 3 and 4 every three ticks, as observed in the running original.
+  - Type 5 finds a named PTBL (0x1001204b). Its 64-byte name precedes up to 64 28-byte keys, with signed
+    x/y/z, Euler angles and duration in ticks. Position interpolates linearly between keys and passes through
+    a 0.3 × 181 tick lag. Facing follows the current key’s angles, with the segment bearing and vertical
+    slope added by the `rotate` option. Mission 18’s landing ship and mission 21’s cable segments use these paths.
 - Chunk types new to HG: HGXP, HGBT. The rest are MW2's.
 - The BWD header's third word is the largest chunk size in the file: the chunk walker (0x1001d8a1) rejects a chunk bigger
   than it (error 0x2c), so a record with 0 there reads as empty.
@@ -370,10 +383,13 @@ Drawn first each frame, for both looks:
 - Reticle (0x1005413c) at the aim point's projection (0x10055de4: the 150000 ray at the aim distance, projected):
   the selected slot ready: missiles (shot kinds 0x3e / 0x3f) HNRMISLE / HNRMISLK, lasers (0, 1, 2) HNRLASER /
   HNRLABSY, others HNRPROJT; the second when locked: a target, its distance within the weapon's +0x4c .. +0x50 and
-  the aim within 3 degrees both ways (guided weapons: HNRMISLE, HNRMISLK once the seeker locks, gear block +0x560 bit
-  0x80). Not ready: HNRPROBY (projectiles), HNRPROJT (missiles, lasers). Name table indices 51..62.
+  both angular offsets strictly under three degrees. The direct calculation starts at the vehicle’s origin and
+  uses the torso twist and tilt (0x100215bf and 0x10054354). Guided weapons use the seeker lock (gear block +0x560
+  bit 0x80). Unguided rockets use the missile pair in reverse order (0x10054231).
+  Not ready: HNRPROBY (projectiles), HNRPROJT (missiles, lasers). Name table indices 51..62.
 - Target (vehicle +0xec, 0x10055e60): in view, HNTARGT1..4 above / left / right / below its middle at the focal
-  length x its standing height / its depth (at least 0x51f of the view), remap 0 / 1 / 2 by side (enemy, friend,
+  length x its standing height / its depth (at least 0x51f of the view height, or 10 pixels at 480 lines).
+  Structures use the world-space model sphere (0x100562c5). Colour remap 0 / 1 / 2 by side (enemy, friend,
   neutral; 0x10042b07); out of view HOFFLEFT / RIGH / UPWD / DOWN at the edge, remap 9 / 10 / 11. Compass marker
   (0x10055924): HCMPSTGT (enemy) or HCMPSFRN turned to its bearing; the selected nav's HCMPSWPT likewise.
 - Nav (vehicle +0x114, none at the start; INPUTW.MAP: N / Shift+N): in view HWAYPNT0..6 in turn (0x100545f7, remap 5,
@@ -1034,7 +1050,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   skill (+0x1e4) is already locked, 0x80 is cleared; with no guided weapon selected (+0x86 bit 0) or no target
   (+0xec, not 0x1000 / 0x100) 0x8000 and 0x40 clear. The band: the weapon's +0x4c < distance <= +0x50 (the vehicle's
   +0x54.. to the target's position kept at +0xd8..); the cone: the target's bearing (+0xe4) less the heading (+0x64,
-  mod 360) less the torso twist (+0x70, for gears scaled by 1.5 / ((the eye's +0x18 - 1) x 1.5 + 1)) within 16
+  mod 360) less the torso twist (+0x70). Classes 1 and 9 scale that twist by 1.5 / ((the eye's +0x18 - 1)
+  × 1.5 + 1), except for a model whose root name begins with S (0x100bcae4). The difference must stay within 16
   degrees (wrapped +-180), and the elevation (+0xe8 + the gear's +0x1c, mod 360) within 16; weapons with +0x86 bits
   0x21 need only the band. In: 0x8000; the first such tick sets 0x40 and the timer 0x16a; later ticks count it down
   and at < 1 (or at once with the vehicle record's +0xc0 bit 0x20 - no GDF sets it) set 0x80 (locked). Out: 0x8000
@@ -1705,6 +1722,9 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   applies twist / 1.5 and tilt / 6 to TRSO, uses the aim point for RASH's pitch and applies half the tilt and twist
   at the head. The camera uses the eye matrix and one tenth of its roll. The firing direction includes one quarter
   of the twist and full tilt. A Hunter capture of the standing and aiming eyepoints is checked by test_data.
+- Crouch stays active while either crouch or pickup is held. Releasing both clears bit 0x10 (0x1005f98c).
+  The standing height remains 245.273 units for the stock Hunter during crouch. The original’s Stand control
+  also gets the gear back up after a fall.
 - Footplant dust uses type 21 (0x10086007 / 0x10085992) at the lower posed sole (0x100408a3), with eight nodes and
   181 ticks of life. Leg loss starts the 3620-tick emitter timer at +0xc39 (0x1005d995). Type 7 smoke rises at 400
   from the left sole while down, or at 5 from root y + 150 otherwise (0x1005d9cc). The port uses the archived PartSpec
@@ -1871,6 +1891,8 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   Accept), +0x20 cancel (state 5).
 - Brightness: level = ftol(value x 15) (0..15, default 8), hgsnd +0x44; the 8-bit palette goes through the gamma table
   0x107ca080 (0x1003cc10: row l, entry c = ftol((c / 63) ^ (1 / (l x 0.0625 + 0.5)) x 63)) by 0x1003cd04 when set.
+  0x100b8edf expands each corrected six-bit channel by shifting two bits left. At the default brightness,
+  the highest software palette value is 252.
 
 ## The gear editor's list pictures (traced: HGSHELL 0x1013804f, 0x1013281e .. 0x101348aa, 0x1011c6c3, 0x1011c3a9, 0x1011d8bd, FUN_100b2dac / 0x100b327c, 0x1010e952 / 0x1010e9cf, 0x100b31b6) - src/garagepic.c
 

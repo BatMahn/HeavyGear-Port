@@ -186,7 +186,7 @@ int main(int argc, char **argv)
         if (k[SDL_SCANCODE_RIGHT]) cam.yaw += 90 * dt;
         if (k[SDL_SCANCODE_Q]) cam.y -= sp;
         if (k[SDL_SCANCODE_E]) cam.y += sp;
-        world_set_time(w, (float)SDL_GetTicks() / 1000.0f);
+        world_set_time(w, (double)now / 1000.0);
         world_draw(w, &rt, &cam);
         if (show_hud && hd) {
             hud_state hs;

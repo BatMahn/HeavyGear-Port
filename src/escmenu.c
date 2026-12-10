@@ -186,7 +186,7 @@ void escmenu_gamma(int level, int software, unsigned char out[256])
     int stride = software ? 4 : 1;
     for (int c = 0; c <= max; c++) {
         int g = level == 8 ? c : (int)(pow((double)c / max, e) * max);
-        if (software) g = (g << 2) | (g >> 4);
+        if (software) g <<= 2;   /* 0x100b8edf: expand the retail six-bit palette with zero low bits. */
         for (int i = 0; i < stride; i++) out[c * stride + i] = (unsigned char)g;
     }
 }

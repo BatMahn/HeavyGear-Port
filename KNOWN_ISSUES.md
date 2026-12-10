@@ -27,7 +27,6 @@ with the original binaries. This file tracks remaining gaps and differences.
 - The original's mode rules, combat states (cover included), obstacle probe, aircraft altitude, torso weave, twist and
   tilt, fire at structures and weapon choice are in. AI decisions still update once per simulation frame.
   The probe allows a walkable object with a flat polygon, as traced. The drawn torso twist uses the vehicle's frame.
-- Guided missiles can lock onto structures. The HUD target box still uses the structure's bounding radius.
 
 ## HUD and views
 

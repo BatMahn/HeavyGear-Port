@@ -128,7 +128,6 @@ void units_spawn(units *us, world *w, hg_archive *a, int reserved)
         u->skill = gp->skill ? gp->skill : 5;
         u->side = m->group_side[g];
         u->target = -1;
-        u->order_target = -1;
         u->ai_state = u->ai_prev = u->ai_next = -1;
         u->cover = u->ai_got = -1;
         u->start_at = 0x43e + rand() % 0x16a;
@@ -1341,8 +1340,7 @@ static int ai_pos(const units *us, const world *w, const unit *u, int c, float p
     case 0x400: {
         int i = c & 0xff;
         const structures *st = us->scene_structures;
-        float sn, cs;
-        return st && i < st->n && world_object_pose(w, st->s[i].inst, &p[0], &p[1], &p[2], &sn, &cs) == 0;
+        return st && i < st->n && world_object_sphere(w, st->s[i].inst, p) >= 0;
     }
     }
     return 0;
@@ -1950,18 +1948,14 @@ static void ai_start(units *us, const world *w, int i)
 static void ai_order(units *us, const world *w, const units_goal *gl, int i)
 {
     unit *u = &us->u[i];
-    int t = u->order_target, tc = t >= 0 && t < us->n ? 0x200 | t : 0;
+    int target = u->order_target;
     if (u->mode == 0xc) return;
     switch (u->order) {
-    case UNIT_ORDER_ATTACK: if (tc) ai_set_mode(us, w, gl, i, 2, tc, 1); break;
-    case UNIT_ORDER_FLANK: if (tc) ai_set_mode(us, w, gl, i, 0xd, tc, 1); break;
-    case UNIT_ORDER_DEFEND: if (tc) ai_set_mode(us, w, gl, i, 7, tc, 0); break;
-    case UNIT_ORDER_SCOUT:
-        ai_wp(u, u->order_x, u->s.y, u->order_z);
-        u->wp_r = u->order_r >= 100.0f ? u->order_r : 100.0f;
-        ai_set_mode(us, w, gl, i, 0xe, 0x1ff, 1);
-        break;
-    case UNIT_ORDER_COVER: ai_set_mode(us, w, gl, i, 0xf, tc, 1); break;
+    case UNIT_ORDER_ATTACK: ai_set_mode(us, w, gl, i, 2, target, 1); break;
+    case UNIT_ORDER_FLANK: ai_set_mode(us, w, gl, i, 0xd, target, 1); break;
+    case UNIT_ORDER_DEFEND: ai_set_mode(us, w, gl, i, 7, target, 0); break;
+    case UNIT_ORDER_SCOUT: ai_set_mode(us, w, gl, i, 0xe, target, 1); break;
+    case UNIT_ORDER_COVER: ai_set_mode(us, w, gl, i, 0xf, target, 1); break;
     case UNIT_ORDER_FORM: ai_set_mode(us, w, gl, i, 5, 0x2201, 1); break;
     case UNIT_ORDER_DISENGAGE: u->f1ae = 0; u->f1aa &= ~3u; break;
     case UNIT_ORDER_ENGAGE: u->f1ae = 1; u->f1aa &= ~3u; break;
@@ -2470,6 +2464,77 @@ static int cover_near(const units *us, const unit *u, float range)
     return n;
 }
 
+/* 0x1000f0f4: stay focused on the mate's engagement, then prefer the player's nonfriendly
+ * target, then the nearest nonfriendly vehicle. */
+static int squad_cover_target(const units *us, const unit *u, const unit *selected)
+{
+    int engaged = (u->mode == 2 || u->mode == 3) ? ai_unit_of(us, u->mtgt) : -1;
+    if (engaged >= 0 && !us->u[engaged].cb.dead) return u->mtgt;
+    if (selected && selected->side != u->side) return 0x200 | (int)(selected - us->u);
+
+    int target = 0;
+    float closest = 3.4e38f;
+    const float position[3] = {u->s.x, u->s.y, u->s.z};
+    for (int j = 0; j < us->n; j++) {
+        const unit *v = &us->u[j];
+        if (v->cb.dead || !v->placed || v->side == u->side) continue;
+        float distance = cov_d2(position, v->s.x, v->s.y, v->s.z);
+        if (distance < closest) { closest = distance; target = 0x200 | j; }
+    }
+    return target;
+}
+
+/* 0x1000f2b0: attack and defend accept a structure. Flank requires a vehicle. */
+int units_squad_order(units *us, const world *w, int mate, int order, int target, int nav)
+{
+    unit *u = &us->u[mate];
+    const unit *vehicle = target >= 0 && target < us->n && us->u[target].placed && !us->u[target].cb.dead
+                        ? &us->u[target] : NULL;
+    int structure = target - STRUCT_ID;
+    int code = vehicle ? 0x200 | target : 0;
+    if (structure >= 0 && structure < 0x100 && !ai_structure_done(us, structure))
+        code = 0x400 | structure;
+
+    int reply;
+    switch (order) {
+    case UNIT_ORDER_ATTACK:
+        if (!code) return -1;
+        if (vehicle && (vehicle == u || vehicle->side == u->side)) return 8;
+        reply = 2;
+        break;
+    case UNIT_ORDER_FLANK:
+        if (!vehicle || vehicle->player) return 8;
+        reply = 4;
+        break;
+    case UNIT_ORDER_DEFEND:
+        if (!code || vehicle == u) return 8;
+        reply = 3;
+        break;
+    case UNIT_ORDER_SCOUT:
+        if (nav < 0 || nav >= world_mission(w)->nnav || nav >= 0xff) return 8;
+        code = 0x100 | nav;
+        reply = 1;
+        break;
+    case UNIT_ORDER_COVER:
+        cover_load(us, w);
+        if (!cover_near(us, u, 30000.0f)) return 9;
+        code = squad_cover_target(us, u, vehicle);
+        reply = 4;
+        break;
+    case UNIT_ORDER_FORM:
+        code = 0;
+        reply = 7;
+        break;
+    default:
+        return -1;
+    }
+
+    u->order = order;
+    u->order_target = code;
+    u->order_n++;
+    return reply;
+}
+
 /* 0x100abba2 -> 0x100ab93f: of the free points within range (0x100279a3, nearest first), kind 1 the nearest to the
  * threat (0x100aba26), kind 2 the farthest (0x100abae4); none within range: the nearest free point (0x10027865) */
 static int cover_fold(units *us, const unit *u, const unit *t, float range, int kind)
@@ -2668,11 +2733,9 @@ static void ai_controls(units *us, world *w, const units_goal goal[16], int i)
      * (0x10010412), then the rules (0x1000a988), else the mode's function (0x10107d90) */
     int ruled = 0;
     if (u->mode != 0xc) {
-        if (u->order_n != u->order_done_n || u->order != u->order_last || u->order_target != u->order_last_tgt ||
-            u->order_x != u->order_last_x) {
-            u->order_done_n = u->order_n; u->order_last = u->order; u->order_last_tgt = u->order_target;
-            u->order_last_x = u->order_x;
-            if (u->order != UNIT_ORDER_NONE) ai_order(us, w, gl, i);
+        if (u->order_n != u->order_done_n) {
+            u->order_done_n = u->order_n;
+            ai_order(us, w, gl, i);
         }
         if (units_leader(us, g) == i) ai_group_tick(us, w, gl, g);
         ruled = ai_rules(us, w, gl, i);
@@ -3003,7 +3066,6 @@ int units_add_mate(units *us, world *w, hg_archive *a, const char *gdf, int slot
     u->skill = 5;
     u->side = m->group_side[0];
     u->target = -1;
-    u->order_target = -1;
     u->ai_state = u->ai_prev = u->ai_next = -1;
     u->cover = u->ai_got = -1;
     u->start_at = 0x43e + rand() % 0x16a;

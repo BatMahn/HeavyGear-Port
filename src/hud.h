@@ -111,5 +111,8 @@ void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact,
 void hud_inset_rect(int canvas_w, int original, int compact, float rect[4]);
 /* a state with nothing but the heading and the speed (the viewer) */
 void hud_state_simple(hud_state *st, float heading, float kph);
+/* Choose the retail reticle for a weapon's readiness, guidance and current target. */
+int hud_reticle_shape(int weapon, int ready, int seeker_locked, int has_target, float distance,
+                      float yaw_error, float pitch_error);
 
 #endif

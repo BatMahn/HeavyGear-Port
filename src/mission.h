@@ -29,6 +29,16 @@ typedef struct {
     float m[9];          /* world rotation, rows (model -> world: m v + position) */
     float lpos[3];       /* the OBJ's own offset and turn (children: relative to their parent) */
     float lm[9];
+    float spin[3];       /* TSK type 0, degrees per simulation tick */
+    float spin_turn[4];  /* accumulated local rotation (quaternion) */
+    int   animated;      /* this object or a parent has a transform task */
+    int   colour_period; /* TSK type 1, ticks per step */
+    int   colour_count;
+    uint8_t colour_cycle[16];
+    int   path;          /* TSK type 5, PTBL slot plus one, zero when absent */
+    int   path_mode, path_face;
+    int   path_done;
+    float path_start;
     int   ground;        /* 1: a ground tile */
     int   in_block;      /* 1: placed inside a BLK block (by the block's matrix) */
     unsigned flags;      /* OBJ +0x2c (the sim's object +2, 0x100c058b): 0x800 its hits splash (0x100191d7) */
@@ -136,11 +146,25 @@ typedef struct {
     float x[8], z[8], heading[8];
 } mission_form;
 
+enum { MISSION_PATH_LOOP, MISSION_PATH_REPEAT, MISSION_PATH_ONCE };
+
+typedef struct {
+    float pos[3], turn[3];
+    int ticks;
+} mission_path_key;
+
+typedef struct {
+    char name[65];
+    int count, duration;
+    mission_path_key key[64];
+} mission_path;
+
 typedef struct {
     char         name[16];
     char         scn[24];          /* the scene record, e.g. m01_scn1 (SKYGND.PAR keys on its first 4 letters) */
     mission_obj *obj;
     int          nobj;
+    mission_path *path; int npath;
     material_set mat;
     char         music[16];
     char         palette[17];      /* the palette in use: PALG's name for the starting time of day (mission_palette) */
@@ -183,6 +207,7 @@ int  mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t
 int  mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blocks, char *err, size_t errlen);
 /* the engine's turn matrix (0x10051fb0, order 0): pitch ax, yaw ay, roll az in degrees -> Ry Rx Rz, rows */
 void mission_rot(float ax, float ay, float az, float r[9]);
+void mission_rot_mul(const float a[9], const float b[9], float out[9]);
 void mission_free(mission *m);
 /* the start of a group; the player's squad is group 0 (the shell writes the player's GPS with group 0) */
 mission_start mission_group_start(const mission *m, int group);

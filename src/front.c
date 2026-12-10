@@ -203,7 +203,7 @@ static const struct { int state; const char *stem; action act[8]; } buttons[] = 
     {0x2f, "B47ABRT", {{OP_MP, 7}}},
     {0x2f, "B47PREV", {{OP_MP, 15, -1}}},
     {0x2f, "B47NEXT", {{OP_MP, 15, 1}}},
-    {0x27, "B39CONT", {{OP_GOTO, 0x24}}},
+    {0x27, "B39CONT", {{OP_MP, 17}}},
     {0x27, "B39ABRT", {{OP_SETVAR, 0x29, 2}, {OP_GOTO, 0x01}}},
     {0x01, "B01ACCT", {{OP_SELECT_GAME}, {OP_SETVAR, 0x15, -2}, {OP_TOUR_ROUTE, 2, 9, -1}}},
     {0x01, "B01NEW_", {{OP_SETVAR, 1, 1}, {OP_GOTO, 0x08}}},
@@ -584,7 +584,8 @@ static void enter(front *f, int state)
     if (f->state == 0x41) controls_screen_close(&f->controls);
     if (f->g_details) garage_details_close(f, 0);
     if (state == 0x3a) state = 0x24;   /* B58 (FUN_1015e872): the session layer opened, then B36 */
-    if (f->state == 0x27 && state != 0x27 && state != 0x24) mps_leave(f->mp);
+    if (f->state == 0x27 && state != 0x27 && state != 0x24 && state != 0x2e && state != 0x2f)
+        mps_leave(f->mp);
     if (state == 0x15 && f->state == 0x01 && f->mp && !mps_net(f->mp)) {
         mps_close(f->mp);
         f->mp = NULL;

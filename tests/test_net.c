@@ -37,7 +37,7 @@ int main(void)
     CHECK(n[1] && n[2], "join: %s", err);
     spin(n, 3, 300);
     CHECK(net_players(n[0], NULL) == 3, "host roster %d", net_players(n[0], NULL));
-    net_start(n[0]);
+    net_start(n[0], 1);
     spin(n, 3, 300);
     net_player pl[NET_MAX_PLAYERS];
     CHECK(net_started(n[1]) == 1 && net_players(n[1], pl) == 3, "joiner roster");
@@ -88,6 +88,16 @@ int main(void)
     CHECK(net_players(n[0], NULL) == 2, "left: %d", net_players(n[0], NULL));
     CHECK(net_round_players(n[0], pl) == 3 && pl[2].id == 3, "host keeps the round's original slots");
     CHECK(net_round_players(n[1], pl) == 3 && pl[2].id == 3, "joiner keeps the round's original slots");
+    CHECK(net_round_number(n[1]) == 1 && net_next_round(n[1]) < 0, "only the host can advance the series");
+    CHECK(!net_next_round(n[0]), "host reopens the lobby");
+    spin(n, 2, 300);
+    CHECK(!net_started(n[1]) && net_round_number(n[1]) == 2 && net_round_players(n[1], pl) == 2,
+          "the second briefing receives the revised roster");
+    net_start(n[0], 2);
+    spin(n, 2, 300);
+    CHECK(net_started(n[1]) == 1 && net_round_number(n[1]) == 2 && net_round_players(n[1], pl) == 2 &&
+          pl[1].id == net_me(n[1]), "the same connection retains its player ID in the next round");
+
     /* the lobby's search (net_find): the host answers with its session's name, players and most; once started, not */
     net *h2 = net_host(47791, "Gamma", err, sizeof err);
     net_set_session(h2, "Test Game", 4);

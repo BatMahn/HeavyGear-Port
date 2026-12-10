@@ -20,6 +20,7 @@
 #define NET_MAX_PLAYERS 10      /* the sim's vehicle table loops run to 10 for the players (0x10031a86) */
 #define NET_MAX_MSG 0x100       /* the sim's receive buffer (0x107caa78, 0x100 bytes) */
 #define NET_DEFAULT_PORT 47624  /* the port's choice */
+#define NET_MAX_ROUNDS 10       /* B49's total missions spinner */
 
 typedef struct net net;
 
@@ -43,13 +44,16 @@ int  net_me(const net *n);
 int  net_is_host(const net *n);
 int  net_players(const net *n, net_player *out);   /* returns the count */
 int  net_round_players(const net *n, net_player *out); /* stable vehicle slots after the round starts */
-/* the host stops taking joins and tells everyone the final roster (the game starts) */
-void net_start(net *n);
+/* Finalize the roster for a mission. Round zero keeps the single-mission wire format. */
+void net_start(net *n, int round_number);
+/* The host reopens the lobby for the next mission in a series. */
+int  net_next_round(net *n);
+int  net_round_number(const net *n);
 int  net_started(const net *n);
 /* A lobby host removes a connected guest. The round roster stays fixed after launch. */
 int  net_remove_player(net *n, int id);
 int  net_removed(const net *n);
-/* the session's name and the most players it takes (B49: the game's name and count), the host's */
+/* The host's session name and player capacity. */
 void net_set_session(net *n, const char *name, int max);
 const char *net_session_name(const net *n);
 

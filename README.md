@@ -243,7 +243,9 @@ The arrow keys also work in the in-mission menu. Up and Down select an item, Lef
 In a LAN mission, F1 opens chat for everyone and F2–F7 address other players in lobby order. Press Enter to send
 or Esc to cancel. The mission continues while you type. Team missions alternate players between the two groups in
 lobby order. Each group starts at its own waypoint and has its own objectives. In Free For All the last surviving
-player wins.
+player wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
+to briefing between missions, where everyone can change loadouts before the host launches again. All players need
+a port version that supports mission series when the total is greater than one.
 
 In the gear editor, select a torso, head, arm or leg on the model and open Details to change its internals.
 Accept applies the edits to the design. Accept again on the editor screen to save the design and select it

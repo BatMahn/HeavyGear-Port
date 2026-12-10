@@ -1850,6 +1850,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 
 ## LAN lobby setup
 
+- B49 supplies the total mission count, initially 1 with bounds 1–10 (0x1015db16). The shell stores it in the session
+  at +0x1051 (0x100d2bfa / 0x10122b6e). B39 Continue consults the remaining count (0x10152e44 / 0x100d33a6 /
+  0x100d3461 / 0x10122aec) to reopen B46 or B47 for another mission or return to B36. The port retains peer IDs and
+  includes the mission number in series traffic so late datagrams from an earlier mission cannot change the new one.
 - The host now shares the mission preview's seed and type before launch. The same generation choices fill
   the briefing without writing scenario assets or advancing Tour history. The host and guests stage the
   required records before replacing the generated assets. The scenario file is published last.

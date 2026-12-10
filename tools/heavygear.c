@@ -3116,7 +3116,7 @@ int main(int argc, char **argv)
             Uint64 t0 = SDL_GetTicks();
             while (!net_started(netg) && SDL_GetTicks() - t0 < 60000) {
                 net_poll(netg);
-                if (net_is_host(netg) && net_players(netg, NULL) >= want) net_start(netg);
+                if (net_is_host(netg) && net_players(netg, NULL) >= want) net_start(netg, 0);
                 SDL_Delay(10);
             }
             if (net_started(netg) <= 0) { fprintf(stderr, "net: no session\n"); exit_code = 1; goto done; }

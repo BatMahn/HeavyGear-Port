@@ -61,6 +61,7 @@ struct mp {
     mpv v[UNITS_MAX];                  /* by wire index */
     int local;                         /* the local player's wire index */
     int me_slot, nplayers;
+    int round_number;
     int groups;                       /* authored multiplayer objective groups, 0 for legacy rounds */
     objectives *goals;
     const obj_world *goal_ops;
@@ -85,6 +86,16 @@ struct mp {
     char msg[96];
     int have_msg;
 };
+
+/* Delayed traffic from the previous mission must never affect a later one. */
+static int mp_send(mp *m, int to, int reliable, const unsigned char *buf, int len)
+{
+    if (!m->round_number) return net_send(m->n, to, reliable, buf, len);
+    unsigned char scoped[NET_MAX_MSG] = {'@', (unsigned char)m->round_number};
+    if (len > NET_MAX_MSG - 2) return -1;
+    memcpy(scoped + 2, buf, (size_t)len);
+    return net_send(m->n, to, reliable, scoped, len + 2);
+}
 
 static void p16(unsigned char *p, int v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
 static void p32(unsigned char *p, int v) { p16(p, v & 0xffff); p16(p + 2, (int)((unsigned)v >> 16)); }
@@ -221,7 +232,7 @@ int mp_chat(mp *m, int slot, const char *message)
     unsigned char b[CHAT_BYTES + 3] = {'C', 'H'};
     memcpy(b + 2, message, len + 1);
     int to = slot >= 0 ? m->pl[slot].id : 0;
-    if (net_send(m->n, to, 1, b, (int)len + 3)) return -1;
+    if (mp_send(m, to, 1, b, (int)len + 3)) return -1;
     if (slot < 0) chat_line(m, m->pl[m->me_slot].name, message);
     else {
         char name[17];
@@ -236,6 +247,7 @@ mp *mp_open(net *n, units *us, world *w, hg_archive *a, int base, const unsigned
     mp *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->n = n;
+    m->round_number = net_round_number(n);
     m->us = us;
     m->w = w;
     m->a = a;
@@ -505,7 +517,7 @@ static void send_da(mp *m, int wi, int clock, const sim_control *player)
     p32(b + 0x2e, fx(u->s.speed)); p32(b + 0x32, fx(u->s.thr.cur)); p32(b + 0x36, fx(u->s.turn_rate));
     p32(b + 0x3a, fx(u->s.twist.cur)); p32(b + 0x3e, fx(u->s.tilt.cur));
     if (v->aim_valid) put_aim(b + DA_BASE, v->aim);
-    net_send(m->n, 0, 0, b, v->aim_valid ? sizeof b : DA_BASE);
+    mp_send(m, 0, 0, b, v->aim_valid ? sizeof b : DA_BASE);
 }
 
 static void send_we(mp *m, int wi)
@@ -521,7 +533,7 @@ static void send_we(mp *m, int wi)
     }
     v->we = 0;
     if (v->aim_valid) put_aim(b + WE_BASE, v->aim);
-    net_send(m->n, 0, 0, b, !v->aim_valid ? WE_BASE : have_lock ? sizeof b : WE_BASE + AIM_BYTES);
+    mp_send(m, 0, 0, b, !v->aim_valid ? WE_BASE : have_lock ? sizeof b : WE_BASE + AIM_BYTES);
 }
 
 static void send_dm(mp *m, int wi)
@@ -543,7 +555,7 @@ static void send_dm(mp *m, int wi)
         b[5 + z] = x;
         if (x != v->dm[z]) changed = 1;
     }
-    if (changed && !net_send(m->n, 0, 1, b, sizeof b)) memcpy(v->dm, b + 5, GEAR_ZONES);
+    if (changed && !mp_send(m, 0, 1, b, sizeof b)) memcpy(v->dm, b + 5, GEAR_ZONES);
 }
 
 static void send_ki(mp *m)
@@ -553,7 +565,7 @@ static void send_ki(mp *m)
     memset(b, 0, sizeof b);
     b[0] = 'K'; b[1] = 'I';
     for (int k = 0; k < m->nplayers && k < 10; k++) b[2 + k] = (unsigned char)m->d[k][m->me_slot];
-    m->ki_pending = net_send(m->n, 0, 1, b, sizeof b) != 0;
+    m->ki_pending = mp_send(m, 0, 1, b, sizeof b) != 0;
 }
 
 static void send_mine_contacts(mp *m)
@@ -563,7 +575,7 @@ static void send_mine_contacts(mp *m)
         if (!m->mine_contact[i]) continue;
         unsigned char b[4] = {'M', 'C'};
         p16(b + 2, i);
-        if (net_send(m->n, 1, 1, b, sizeof b)) return;
+        if (mp_send(m, 1, 1, b, sizeof b)) return;
         m->mine_contact[i] = 0;
     }
 }
@@ -577,12 +589,12 @@ static void send_goals(mp *m)
         unsigned char b[5] = {'S', 'X'};
         p16(b + 2, i);
         b[4] = m->mine_contact[i];
-        if (!net_send(m->n, 0, 1, b, b[4] ? 5 : 4)) m->sent_wrecks[i] = 1;
+        if (!mp_send(m, 0, 1, b, b[4] ? 5 : 4)) m->sent_wrecks[i] = 1;
     }
     for (int g = 0; g < m->groups; g++) {
         if (!(o->network_groups & (1u << g))) continue;
         int n = o->m->mtbl[g].nobj;
-        if (n > NET_MAX_MSG - GOALS_HEADER) continue;
+        if (n > NET_MAX_MSG - GOALS_HEADER - (m->round_number ? 2 : 0)) continue;
         unsigned char b[NET_MAX_MSG] = {'M', 'O', (unsigned char)g};
         b[7] = (unsigned char)(m->goals_finished ? o->gstate[g] : GROUP_RUNNING);
         b[8] = (unsigned char)n;
@@ -590,7 +602,7 @@ static void send_goals(mp *m)
         int len = GOALS_HEADER + n;
         if (!memcmp(b + 7, m->sent_goals[g] + 7, (size_t)len - 7)) continue;
         p32(b + 3, (int)++m->goal_seq[g]);
-        if (!net_send(m->n, 0, 1, b, len)) memcpy(m->sent_goals[g] + 7, b + 7, (size_t)len - 7);
+        if (!mp_send(m, 0, 1, b, len)) memcpy(m->sent_goals[g] + 7, b + 7, (size_t)len - 7);
     }
 }
 
@@ -801,7 +813,12 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player)
     net_poll(m->n);
     unsigned char b[NET_MAX_MSG];
     int from, l;
-    while ((l = net_recv(m->n, &from, b, sizeof b)) >= 0) dispatch(m, from, b, l, clock_out);
+    while ((l = net_recv(m->n, &from, b, sizeof b)) >= 0) {
+        if (m->round_number) {
+            if (l < 2 || b[0] != '@' || b[1] != m->round_number) continue;
+            dispatch(m, from, b + 2, l - 2, clock_out);
+        } else dispatch(m, from, b, l, clock_out);
+    }
     if (net_started(m->n) < 0) m->ended = 1;
     unsigned now = net_ms();
     if (m->result_wait && (m->goals_finished || now - m->result_wait >= RESULT_WAIT_MS)) m->ended = 1;
@@ -827,11 +844,11 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player)
             }
             if (all) {
                 unsigned char g[2] = {'G', 'O'};
-                if (!net_send(m->n, 0, 1, g, 2)) m->started = 1;
+                if (!mp_send(m, 0, 1, g, 2)) m->started = 1;
             }
         } else if (now - m->last_go > 500) {
             unsigned char g[2] = {'G', 'O'};
-            net_send(m->n, 1, 1, g, 2);
+            mp_send(m, 1, 1, g, 2);
             m->last_go = now;
         }
         return;
@@ -931,7 +948,7 @@ void mp_end(mp *m)
     if (m->ended || (m->groups && !net_is_host(m->n))) return;
     send_goals(m);
     unsigned char g[3] = {'E', 'G', 'R'};
-    if (net_send(m->n, 0, 1, g, m->goals_finished ? 3 : 2)) return;
+    if (mp_send(m, 0, 1, g, m->goals_finished ? 3 : 2)) return;
     m->ended = 1;
     for (int i = 0; i < 20; i++) net_poll(m->n);   /* push it out */
 }

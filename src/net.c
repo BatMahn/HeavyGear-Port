@@ -46,6 +46,7 @@ typedef struct { int from, len; unsigned char d[NET_MAX_MSG]; } inmsg;
 struct net {
     SOCKET s;
     int host, me, started, next_id, removed;
+    int round_number;
     peer p[NET_MAX_PLAYERS + 1];      /* the host's: the joiners (p[0] unused); a joiner's: p[0] the host */
     net_player roster[NET_MAX_PLAYERS];
     int nroster;
@@ -59,7 +60,7 @@ struct net {
     int roster_dirty;
     char name[17];
     char sname[33];                   /* the session's (game's) name, the host's */
-    int  max;                         /* the most players the host takes (B49's count) */
+    int  max;                         /* the most players the host takes */
 };
 
 unsigned net_ms(void)
@@ -230,7 +231,8 @@ static void roster_send(net *n)
     const net_player *players = n->started ? n->round : n->roster;
     const int size = n->started ? n->nround : n->nroster;
     b[0] = (unsigned char)size;
-    b[1] = (unsigned char)n->started;
+    /* The low bit is the legacy started flag. Series use the remaining bits for the round. */
+    b[1] = (unsigned char)(n->round_number * 2 + n->started);
     for (int i = 0; i < size; i++) {
         put16(b + l, (unsigned)players[i].id);
         memcpy(b + l + 2, players[i].name, 16);
@@ -428,13 +430,17 @@ void net_poll(net *n)
             continue;
         }
         if (type == T_ROSTER) {
-            if (n->host || len < 2 || !pl[0] || pl[0] > NET_MAX_PLAYERS || pl[1] > 1 ||
-                len != 2 + pl[0] * 18 || n->started || !seq ||
+            if (n->host || len < 2 || !pl[0] || pl[0] > NET_MAX_PLAYERS ||
+                len != 2 + pl[0] * 18 || n->started < 0 || !seq ||
                 (n->roster_seq && (seq == n->roster_seq || seq - n->roster_seq >= 0x80000000u)))
                 continue;
+            int number = pl[1] >> 1;
+            if (number > NET_MAX_ROUNDS || number < n->round_number ||
+                (n->started && number == n->round_number)) continue;
             n->roster_seq = seq;
+            n->round_number = number;
             n->nroster = 0;
-            n->started = pl[1];
+            n->started = pl[1] & 1;
             for (int i = 0; i < pl[0]; i++) {
                 net_player *q = &n->roster[n->nroster];
                 q->id = (int)get16(pl + 2 + i * 18);
@@ -442,6 +448,8 @@ void net_poll(net *n)
                 q->name[16] = 0;
                 q->slot = n->nroster++;
             }
+            n->nround = n->started ? n->nroster : 0;
+            if (n->nround) memcpy(n->round, n->roster, (size_t)n->nround * sizeof n->round[0]);
             continue;
         }
     }
@@ -497,14 +505,29 @@ int net_round_players(const net *n, net_player *out)
     return n->nround;
 }
 
-void net_start(net *n)
+void net_start(net *n, int round_number)
 {
     if (!n || !n->host || n->started) return;
+    if (round_number != n->round_number && !(round_number == 1 && n->round_number == 0)) return;
     roster_build(n);
     n->nround = net_players(n, n->round);
+    n->round_number = round_number;
     n->started = 1;
     roster_send(n);
 }
+
+int net_next_round(net *n)
+{
+    if (!n || !n->host || n->started != 1 || n->round_number < 1 || n->round_number >= NET_MAX_ROUNDS) return -1;
+    n->round_number++;
+    n->started = 0;
+    n->nround = 0;
+    roster_build(n);
+    roster_send(n);
+    return 0;
+}
+
+int net_round_number(const net *n) { return n ? n->round_number : 0; }
 
 int net_started(const net *n) { return n && (n->me || n->started < 0) ? n->started : 0; }
 int net_removed(const net *n) { return n && n->removed; }

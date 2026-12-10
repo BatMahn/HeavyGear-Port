@@ -9,9 +9,11 @@
 #include <string.h>
 
 /* the lobby's own messages, before the sim takes the session over (the port's; ANET's lobby traffic isn't traced):
- * "CH" + text, "MV" + type/seed/revision (preview), "MS" + type/seed/roster (launch), "RD" + optional gear choice. */
+ * CH carries chat, MV carries a preview or asks for it, MS launches a single mission, and RD marks a guest ready.
+ * MR announces the series length and mission number. Series use ML for launch and include the mission number in RD. */
 #define MS_TYPES 11
 #define MP_GEAR_CHOICES 32
+#define MP_LAN_CAPACITY 8
 
 typedef struct {
     int id, ready, format, gear;
@@ -26,7 +28,7 @@ struct mps {
     net *n;
     unsigned join_since;
     char game[33];
-    int count;                 /* B49's player count */
+    int count, mission_number; /* B49's total and the current mission */
     int type_i;                /* B46's mission type (index into types[]) */
     int ms_type;               /* the mission the host sent */
     unsigned ms_seed;
@@ -74,7 +76,7 @@ mps *mps_open(hg_archive *a, const char *player)
     if (!m) return NULL;
     m->a = a;
     snprintf(m->player, sizeof m->player, "%s", player && player[0] ? player : "Player");
-    m->count = 4;
+    m->count = m->mission_number = 1;
     m->sel = 0;
     gear_choices(m);
     return m;
@@ -86,6 +88,7 @@ void mps_leave(mps *m)
     if (m->n) net_close(m->n);
     m->n = NULL;
     m->have_ms = m->ready = m->launched = 0;
+    m->count = m->mission_number = 1;
     memset(m->guest, 0, sizeof m->guest);
     memset(m->round_gears, 0, sizeof m->round_gears);
     m->round_count = m->reject_id = m->round_rules = 0;
@@ -154,6 +157,19 @@ static void chat_text(const mps *m, char *out, size_t n)
     for (int i = 0; i < m->nchat; i++) { size_t l = strlen(out); snprintf(out + l, n - l, "%s\n", m->chat[i]); }
 }
 
+static int can_ready(const mps *m)
+{
+    return net_me(m->n) && !m->ready && (m->mission_number == 1 ||
+           (net_round_number(m->n) == m->mission_number && net_started(m->n) == 0));
+}
+
+static void send_ready(mps *m)
+{
+    unsigned char ready[5] = {'R', 'D', (unsigned char)m->gear_choice, 1, (unsigned char)m->mission_number};
+    if (!net_send(m->n, 1, 1, ready, m->count > 1 ? 5 : 4)) m->ready = 1;
+    else chat_add(m, "The session is busy. Try Ready again.");
+}
+
 static void show(mps *m, shell *sh, int state)
 {
     char t[1024];
@@ -175,8 +191,9 @@ static void show(mps *m, shell *sh, int state)
         shell_area_set(sh, 2, 65, 357, 495, 440, 0xfe, t);
         break;
     case 0x31:   /* B49 at LOCXY (192, 116): COUNT's inner (37, 1)-(145, 22) at (33, 149) */
-        snprintf(t, sizeof t, "%d players", m->count);
-        shell_area_set(sh, 0, 192 + 33 + 37, 116 + 149 + 3, 192 + 33 + 145, 116 + 149 + 22, 0xfe, t);
+        snprintf(t, sizeof t, "%d", m->count);
+        shell_area_set(sh, 0, 316 - (m->count < 10 ? 4 : 8), 116 + 149 + 3,
+                       192 + 33 + 145, 116 + 149 + 22, 0xfe, t);
         break;
     case 0x2e: case 0x2f: {   /* B46 / B47: ENEMY (29, 40), FREND (292 / 269, 40), MISSN (144, 178), _DESC (33, 207) */
         roster_text(m, t, sizeof t, 1);
@@ -187,12 +204,17 @@ static void show(mps *m, shell *sh, int state)
         shell_area_set(sh, 2, 144 + 4, 178 + 2, 325, 202, 0xfe, ty >= 0 ? type_name(ty) : "Waiting for the host");
         const char *brief = m->preview[0] ? m->preview :
                             !net_me(m->n) ? "Joining game..." : "Waiting for the mission briefing.";
+        if (m->count > 1) {
+            snprintf(t, sizeof t, "Mission %d of %d\n%.*s", m->mission_number, m->count,
+                     (int)sizeof t - 40, brief);
+            brief = t;
+        }
         shell_area_set(sh, 3, 33 + 4, 207 + 4, 435, 332, 0xfe, brief);
         chat_text(m, t, sizeof t);
         shell_area_set(sh, 4, 65 + 1, 357 + 1, 65 + 430, 357 + 84, 0xfe, t);
         shell_tbox_set(sh, 0, 496, 316, 597, 337, m->gear_names[m->gear_choice]);
         if (state == 0x2e) shell_disable(sh, "B46RJCT", !m->reject_id);
-        else shell_disable(sh, "B47REDY", !net_me(m->n) || m->ready);
+        else shell_disable(sh, "B47REDY", !can_ready(m));
         break;
     }
     case 0x27:   /* B39: STTUS (56, 47), AFTER (360, 53) */
@@ -234,11 +256,20 @@ static void send_preview(mps *m, int who)
     net_send(m->n, who, 1, msg, n);
 }
 
+static void send_briefing(mps *m, int who)
+{
+    if (m->count > 1) {
+        unsigned char series[4] = {'M', 'R', (unsigned char)m->count, (unsigned char)m->mission_number};
+        net_send(m->n, who, 1, series, sizeof series);
+    }
+    send_preview(m, who);
+}
+
 static void change_mission(mps *m)
 {
     m->ms_seed = net_ms() ^ (0x5a17u + ++m->preview_rev * 3571u);
     mission_briefing(m, types[m->type_i], m->ms_seed, 0);
-    send_preview(m, 0);
+    send_briefing(m, 0);
 }
 
 static void sync_guests(mps *m)
@@ -261,7 +292,7 @@ static void sync_guests(mps *m)
         int slot = guest_index(m, 0);
         if (slot >= 0) {
             m->guest[slot].id = id;
-            send_preview(m, id);
+            send_briefing(m, id);
         }
     }
 }
@@ -373,7 +404,20 @@ int mps_tick(mps *m, shell *sh, int state)
             m->preview_rev = rd_u32(b + 7);
             m->ms_type = b[2];
             mission_briefing(m, m->ms_type, rd_u32(b + 3), 0);
-        } else if (state == 0x2f && from == 1 && l >= 7 && b[0] == 'M' && b[1] == 'S') {
+        } else if (state == 0x2f && from == 1 && l == 4 && b[0] == 'M' && b[1] == 'R') {
+            if (b[2] < 2 || b[2] > NET_MAX_ROUNDS || b[3] < m->mission_number || b[3] > b[2]) continue;
+            const int resend_ready = m->ready && m->count == 1;
+            m->count = b[2];
+            m->mission_number = b[3];
+            if (resend_ready) {
+                m->ready = 0;
+                if (can_ready(m)) send_ready(m);
+            }
+        } else if (state == 0x2f && from == 1 && l >= 7 && b[0] == 'M' && (b[1] == 'S' || b[1] == 'L')) {
+            if (b[1] == 'L') {
+                if (m->count <= 1 || b[l - 1] != m->mission_number) continue;
+                l--;
+            } else if (m->count > 1) continue;
             m->ms_type = b[2];
             m->ms_seed = rd_u32(b + 3);
             if (!load_round_gears(m, b, l)) {
@@ -381,14 +425,19 @@ int mps_tick(mps *m, shell *sh, int state)
                 return 0x24;
             }
             m->have_ms = 1;
-        } else if (state == 0x2e && l >= 2 && l <= 4 && b[0] == 'R' && b[1] == 'D') {
+        } else if (state == 0x2e && l == 2 && b[0] == 'M' && b[1] == 'V') {
+            if (guest_index(m, from) >= 0) send_briefing(m, from);
+        } else if (state == 0x2e && l >= 2 && l <= 5 && b[0] == 'R' && b[1] == 'D') {
             int i = guest_index(m, from), gear = l >= 3 ? b[2] : 0;
-            if (i >= 0 && gear < m->gear_count && m->gear_names[gear][0])
-                m->guest[i] = (lobby_player){.id = from, .ready = 1, .format = l == 4 && b[3] != 1 ? 3 : l, .gear = gear};
+            if (i < 0 || gear >= m->gear_count || !m->gear_names[gear][0]) continue;
+            if (l == 5 && (b[3] != 1 || b[4] != m->mission_number)) continue;
+            if (l < 5 && m->mission_number > 1) continue;
+            m->guest[i] = (lobby_player){.id = from, .ready = 1, .format = l == 4 && b[3] != 1 ? 3 : l, .gear = gear};
         }
     }
     show(m, sh, state);
-    if (state == 0x2f && net_started(m->n) > 0 && m->have_ms) {
+    if (state == 0x2f && net_started(m->n) > 0 && m->have_ms &&
+        net_round_number(m->n) == (m->count > 1 ? m->mission_number : 0)) {
         if (!gear_roster_matches(m) || !mission_briefing(m, m->ms_type, m->ms_seed, 1)) {
             snprintf(m->lobby_error, sizeof m->lobby_error, "The mission couldn't be generated.");
             return 0x24;
@@ -435,7 +484,7 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
         snprintf(m->game, sizeof m->game, "%s", text && text[0] ? text : m->player);
         m->n = net_host(NET_DEFAULT_PORT, m->player, err, sizeof err);
         if (!m->n) { snprintf(m->lobby_error, sizeof m->lobby_error, "%s", err); return 0x24; }
-        net_set_session(m->n, m->game, m->count);
+        net_set_session(m->n, m->game, MP_LAN_CAPACITY);
         change_mission(m);
         return 0x2e;
     }
@@ -452,6 +501,11 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
                 show(m, sh, 0x2e);
                 return -1;
             }
+            if (m->count > 1 && m->guest[j].format < 5) {
+                chat_add(m, "All players need the current port for a mission series.");
+                show(m, sh, 0x2e);
+                return -1;
+            }
             if (m->guest[j].format < 3) all_current = 0;
             if (m->guest[j].format < 4) all_rules = 0;
         }
@@ -461,8 +515,9 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
             show(m, sh, 0x2e);
             return -1;
         }
-        unsigned char b[9 + NET_MAX_PLAYERS * 3];
-        int bytes = mission_wire(b, 'S', ty, m->ms_seed);
+        const int series = m->count > 1;
+        unsigned char b[10 + NET_MAX_PLAYERS * 3];
+        int bytes = mission_wire(b, series ? 'L' : 'S', ty, m->ms_seed);
         if (all_current) {
             b[bytes++] = (unsigned char)count;
             for (int i = 0; i < count; i++) {
@@ -474,22 +529,21 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
             if (all_rules) b[bytes++] = 1;
         }
         load_round_gears(m, b, bytes);
+        if (series) b[bytes++] = (unsigned char)m->mission_number;
         if (net_send(m->n, 0, 1, b, bytes)) {
             chat_add(m, "The session is busy. Try Launch again.");
             show(m, sh, 0x2e);
             return -1;
         }
-        net_start(m->n);
+        net_start(m->n, series ? m->mission_number : 0);
         for (int i = 0; i < 20; i++) net_poll(m->n);
         m->launched = 1;
         return -2;
     }
     case 7: mps_leave(m); return 0x24;
     case 8:                /* B47 ready */
-        if (m->n && net_me(m->n) && !m->ready) {
-            unsigned char ready[4] = {'R', 'D', (unsigned char)m->gear_choice, 1};
-            if (!net_send(m->n, 1, 1, ready, sizeof ready)) m->ready = 1;
-            else chat_add(m, "The session is busy. Try Ready again.");
+        if (can_ready(m)) {
+            send_ready(m);
             show(m, sh, 0x2f);
         }
         return -1;
@@ -501,8 +555,8 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
         return -1;
     case 12:
         m->count += dir;
-        if (m->count < 2) m->count = 2;
-        if (m->count > 8) m->count = 8;   /* the templates' eight start navs */
+        if (m->count < 1) m->count = 1;
+        if (m->count > NET_MAX_ROUNDS) m->count = NET_MAX_ROUNDS;
         show(m, sh, 0x31);
         return -1;
     case 13:
@@ -538,6 +592,22 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
             show(m, sh, 0x2e);
         }
         return -1;
+    case 17: {             /* B39 Continue */
+        if (!m->n || net_started(m->n) < 0 || m->mission_number >= m->count) return 0x24;
+        const int host = net_is_host(m->n);
+        if (host && net_next_round(m->n)) return 0x24;
+        m->mission_number++;
+        m->have_ms = m->ready = m->launched = m->round_count = m->round_rules = 0;
+        if (host) {
+            for (int i = 0; i < NET_MAX_PLAYERS; i++) m->guest[i].ready = 0;
+            change_mission(m);
+        } else {
+            const unsigned char request[2] = {'M', 'V'};
+            m->preview[0] = 0;
+            net_send(m->n, 1, 1, request, sizeof request);
+        }
+        return host ? 0x2e : 0x2f;
+    }
     }
     return -1;
 }

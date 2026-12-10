@@ -11,18 +11,20 @@
 /* the lobby's own messages, before the sim takes the session over (the port's; ANET's lobby traffic isn't traced):
  * CH carries chat, MV carries a preview or asks for it, MS launches a single mission, and RD marks a guest ready.
  * MR announces the series length and mission number. Series use ML for launch and include the mission number in RD.
- * RC advertises regeneration support independently of the Ready format understood by earlier ports. */
+ * RC advertises regeneration support and the pilot's faction. RF carries the host's faction roster. */
 #define MS_TYPES 11
 #define MP_GEAR_CHOICES 32
 #define MP_LAN_CAPACITY 8
 
 typedef struct {
-    int id, ready, format, gear, regeneration;
+    int id, ready, format, gear, regeneration, southern;
 } lobby_player;
 
 struct mps {
     hg_archive *a;
     char player[17];
+    int southern, factions_dirty;
+    unsigned faction_revision;
     net_find *find;
     net_session ses[NET_MAX_SESSIONS];
     int nses, sel;
@@ -71,11 +73,12 @@ static void gear_choices(mps *m)
     }
 }
 
-mps *mps_open(hg_archive *a, const char *player)
+mps *mps_open(hg_archive *a, const char *player, int southern)
 {
     mps *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->a = a;
+    m->southern = southern;
     snprintf(m->player, sizeof m->player, "%s", player && player[0] ? player : "Player");
     m->count = m->mission_number = 1;
     m->sel = 0;
@@ -93,7 +96,8 @@ void mps_leave(mps *m)
     memset(m->guest, 0, sizeof m->guest);
     memset(m->round_gears, 0, sizeof m->round_gears);
     m->round_count = m->reject_id = m->round_rules = 0;
-    m->preview_rev = 0;
+    m->preview_rev = m->faction_revision = 0;
+    m->factions_dirty = 0;
     m->preview[0] = 0;
     m->nchat = 0;
 }
@@ -124,19 +128,30 @@ static int guest_index(const mps *m, int id)
     return -1;
 }
 
-static int roster_ally(const mps *m, const net_player *pl, int count, int index)
+/* Unknown factions fall back to the previous port's roster rules. */
+static int roster_faction(const mps *m, int id)
 {
-    int me = -1, teams;
-    if (net_is_host(m->n)) {
-        teams = types[m->type_i] != 0xd;
-        for (int i = 0; i < NET_MAX_PLAYERS; i++)
-            if (m->guest[i].ready && m->guest[i].format < 4) teams = 0;
-    } else teams = m->preview_rev && m->ms_type != 0xd;
-    for (int i = 0; i < count; i++) if (pl[i].id == net_me(m->n)) { me = i; break; }
-    return me >= 0 && (teams ? (me % 2 == index % 2) : me == index);
+    if (id == net_me(m->n)) return m->southern;
+    int j = guest_index(m, id);
+    return j >= 0 && m->guest[j].regeneration ? m->guest[j].southern : -1;
 }
 
-/* Team missions balance the two groups in roster order. Free for all has only the local player on the right. */
+static int roster_ally(const mps *m, const net_player *pl, int count, int index)
+{
+    int host = net_is_host(m->n);
+    int team_game = host ? types[m->type_i] != 0xd : m->preview_rev && m->ms_type != 0xd;
+    int me = -1, all_factions = 1, stock = 1;
+    for (int i = 0; i < count; i++) {
+        if (pl[i].id == net_me(m->n)) me = i;
+        if (roster_faction(m, pl[i].id) < 0) all_factions = 0;
+        int j = host ? guest_index(m, pl[i].id) : -1;
+        if (j >= 0 && m->guest[j].ready && m->guest[j].format < 4) stock = 0;
+    }
+    if (me < 0) return 0;
+    if (all_factions) return !team_game || roster_faction(m, pl[index].id) == m->southern;
+    return stock && team_game ? me % 2 == index % 2 : me == index;
+}
+
 static void roster_text(const mps *m, char *out, size_t n, int allies)
 {
     net_player pl[NET_MAX_PLAYERS];
@@ -150,6 +165,9 @@ static void roster_text(const mps *m, char *out, size_t n, int allies)
         snprintf(out + l, n - l, "%s%s%s%s\n", pl[i].id == m->reject_id ? "> " : "",
                  pl[i].name, pl[i].id == 1 ? " (host)" : "", rd ? " - ready" : "");
     }
+    int team_game = net_is_host(m->n) ? types[m->type_i] != 0xd : m->preview_rev && m->ms_type != 0xd;
+    if (!allies && !out[0] && team_game && k > 0)
+        snprintf(out, n, "Computer Opponent\n");
 }
 
 static void chat_text(const mps *m, char *out, size_t n)
@@ -283,6 +301,7 @@ static void sync_guests(mps *m)
         int j = 0;
         while (j < count && players[j].id != id) j++;
         if (j == count) {
+            m->factions_dirty = 1;
             m->guest[i] = (lobby_player){0};
             if (m->reject_id == id) m->reject_id = 0;
         }
@@ -293,8 +312,43 @@ static void sync_guests(mps *m)
         int slot = guest_index(m, 0);
         if (slot >= 0) {
             m->guest[slot].id = id;
+            m->factions_dirty = 1;
             send_briefing(m, id);
         }
+    }
+}
+
+static void send_factions(mps *m)
+{
+    if (!m->factions_dirty) return;
+    net_player players[NET_MAX_PLAYERS];
+    int count = net_players(m->n, players);
+    unsigned char message[6 + 3 * NET_MAX_PLAYERS] = {'R', 'F'};
+    unsigned revision = m->faction_revision + 1;
+    for (int i = 0; i < 4; i++) message[2 + i] = (unsigned char)(revision >> (8 * i));
+    for (int i = 0; i < count; i++) {
+        int id = players[i].id, faction = roster_faction(m, id);
+        message[6 + i * 3] = (unsigned char)id;
+        message[7 + i * 3] = (unsigned char)(id >> 8);
+        message[8 + i * 3] = faction < 0 ? 0xff : (unsigned char)faction;
+    }
+    if (net_send(m->n, 0, 1, message, 6 + 3 * count)) return;
+    m->faction_revision = revision;
+    m->factions_dirty = 0;
+}
+
+static void receive_factions(mps *m, const unsigned char *message, int size)
+{
+    unsigned revision = rd_u32(message + 2);
+    int count = (size - 6) / 3;
+    if (revision <= m->faction_revision || count > NET_MAX_PLAYERS || size != 6 + count * 3) return;
+    m->faction_revision = revision;
+    memset(m->guest, 0, sizeof m->guest);
+    for (int i = 0; i < count; i++) {
+        int faction = message[8 + i * 3];
+        m->guest[i].id = rd_u16(message + 6 + i * 3);
+        m->guest[i].regeneration = faction <= 1;
+        m->guest[i].southern = faction == 1;
     }
 }
 
@@ -345,14 +399,15 @@ static int load_round_gears(mps *m, const unsigned char *msg, int size)
     int end = 8 + 3 * n;
     if (n < 1 || n > NET_MAX_PLAYERS || (size != end &&
         (size != end + 1 || (msg[end] != NET_RULES_STOCK && msg[end] != NET_RULES_REGENERATION)))) return 0;
+    if (size > end) m->round_rules = msg[end];
     for (int i = 0; i < n; i++) {
-        int id = rd_u16(msg + 8 + i * 3), gear = msg[10 + i * 3];
+        int id = rd_u16(msg + 8 + i * 3), encoded = msg[10 + i * 3];
+        int gear = m->round_rules == NET_RULES_REGENERATION ? encoded & NET_GEAR_INDEX_MASK : encoded;
         if (!id || gear >= m->gear_count || !m->gear_names[gear][0]) return 0;
         m->round_ids[i] = id;
-        m->round_gears[i] = gear;
+        m->round_gears[i] = (unsigned char)encoded;
     }
     m->round_count = n;
-    if (size > end) m->round_rules = msg[end];
     return 1;
 }
 
@@ -396,7 +451,7 @@ int mps_tick(mps *m, shell *sh, int state)
     }
     if (state == 0x2e) sync_guests(m);
     else if (net_me(m->n) && !m->sent_capabilities) {
-        const unsigned char capabilities[2] = {'R', 'C'};
+        const unsigned char capabilities[3] = {'R', 'C', (unsigned char)m->southern};
         if (!net_send(m->n, 1, 1, capabilities, sizeof capabilities)) m->sent_capabilities = 1;
     }
     unsigned char b[NET_MAX_MSG];
@@ -433,9 +488,15 @@ int mps_tick(mps *m, shell *sh, int state)
             m->have_ms = 1;
         } else if (state == 0x2e && l == 2 && b[0] == 'M' && b[1] == 'V') {
             if (guest_index(m, from) >= 0) send_briefing(m, from);
-        } else if (state == 0x2e && l == 2 && b[0] == 'R' && b[1] == 'C') {
+        } else if (state == 0x2f && l >= 6 && from == 1 && b[0] == 'R' && b[1] == 'F') {
+            receive_factions(m, b, l);
+        } else if (state == 0x2e && l == 3 && b[0] == 'R' && b[1] == 'C' && b[2] <= 1) {
             int i = guest_index(m, from);
-            if (i >= 0) m->guest[i].regeneration = 1;
+            if (i >= 0) {
+                m->guest[i].regeneration = 1;
+                m->guest[i].southern = b[2];
+                m->factions_dirty = 1;
+            }
         } else if (state == 0x2e && l >= 2 && l <= 5 && b[0] == 'R' && b[1] == 'D') {
             int i = guest_index(m, from), gear = l >= 3 ? b[2] : 0;
             if (i < 0 || gear >= m->gear_count || !m->gear_names[gear][0]) continue;
@@ -446,6 +507,7 @@ int mps_tick(mps *m, shell *sh, int state)
             m->guest[i].gear = gear;
         }
     }
+    if (state == 0x2e) send_factions(m);
     show(m, sh, state);
     if (state == 0x2f && net_started(m->n) > 0 && m->have_ms &&
         net_round_number(m->n) == (m->count > 1 ? m->mission_number : 0)) {
@@ -536,7 +598,9 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
                 int id = pl[i].id, j = guest_index(m, id);
                 b[bytes++] = (unsigned char)id;
                 b[bytes++] = (unsigned char)(id >> 8);
-                b[bytes++] = j >= 0 ? m->guest[j].gear : m->gear_choice;
+                int gear = j >= 0 ? m->guest[j].gear : m->gear_choice;
+                if (all_rules && all_regenerate && roster_faction(m, id) == 1) gear |= NET_GEAR_SOUTH;
+                b[bytes++] = (unsigned char)gear;
             }
             if (all_rules) b[bytes++] = all_regenerate ? NET_RULES_REGENERATION : NET_RULES_STOCK;
         }

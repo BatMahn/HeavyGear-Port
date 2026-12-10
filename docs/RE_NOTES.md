@@ -1861,6 +1861,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - B46 and B47 select stock gear by the existing GDF catalog. The launch message carries player IDs and
   catalog indices in the finalized roster order. The guest checks those IDs against its round roster before
   building the mission. Older port clients participate using the mission's default gear.
+- The retail briefing puts pilots of the same faction on the same team. Two Southern players saw the computer as
+  their opponent and shared one replacement counter. A Northern guest and Southern host started at different navs
+  and used separate counters. Free For All lists everybody under allies in briefing and gives each pilot a separate
+  in-mission group. The port negotiates the faction data before launch and uses it for teams, scores and replacements.
 - In multiplayer, 0x10039602 selects High and clears invulnerability after loading hgnet.cfg. The vehicle
   initialization at 0x1004e608 doubles each network vehicle's internal points, including mission AI vehicles.
 - DISPLAY_OBJECTIVES (0x1003c5d4) cycles window 13 from hidden to objectives to scores in multiplayer. At 0x100b25c1

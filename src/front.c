@@ -579,6 +579,12 @@ static void tour_b08(front *f);
 
 static int mp_state(int st) { return st == 0x15 || st == 0x24 || st == 0x31 || st == 0x2e || st == 0x2f || st == 0x27; }
 
+static mps *open_lobby(const front *f)
+{
+    const career_char *pilot = f->cur >= 0 && f->cur < f->k.count ? &f->k.c[f->cur] : NULL;
+    return mps_open(f->a, pilot ? pilot->name : "Player", pilot && tour_faction(pilot->type) == 0);
+}
+
 static void enter(front *f, int state)
 {
     if (f->state == 0x41) controls_screen_close(&f->controls);
@@ -591,7 +597,7 @@ static void enter(front *f, int state)
         f->mp = NULL;
     }
     if (mp_state(state) && !f->mp)
-        f->mp = mps_open(f->a, f->cur >= 0 && f->cur < f->k.count ? f->k.c[f->cur].name : "Player");
+        f->mp = open_lobby(f);
     if (f->narr_on) narration_stop(f);
     if (!is_popup(state)) play_loop(f, screen_sound(state == 0x0e ? f->var[2] : state));
     if (is_popup(state)) {
@@ -989,7 +995,7 @@ static void run(front *f, const action *act)
             if (!f->t_ok) return;
             break;
         case OP_MP: {
-            if (!f->mp) f->mp = mps_open(f->a, f->cur >= 0 && f->cur < f->k.count ? f->k.c[f->cur].name : "Player");
+            if (!f->mp) f->mp = open_lobby(f);
             int to = mps_action(f->mp, f->sh, x->a, x->b, shell_edit_text(f->sh));
             if (to == -2) f->request = FRONT_LAUNCH;
             else if (to >= 0) {

@@ -26,7 +26,7 @@
 
 typedef struct mps mps;
 
-mps  *mps_open(hg_archive *a, const char *player);
+mps  *mps_open(hg_archive *a, const char *player, int southern);
 void  mps_close(mps *m);
 void  mps_leave(mps *m);
 /* the screen just entered: its areas filled */

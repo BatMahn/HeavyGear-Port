@@ -299,7 +299,7 @@ mp *mp_open(net *n, units *us, world *w, hg_archive *a, int base, const unsigned
         mpv *v = &m->v[base + k];
         v->unit = -1;
         v->slot = k;
-        v->formation_slot = m->groups ? k / m->groups : 0;
+        v->formation_slot = 0;
         v->remote = k != m->me_slot;
         v->attacker = -1;
     }
@@ -314,7 +314,19 @@ void mp_close(mp *m) { free(m); }
 int  mp_slot(const mp *m) { return m->me_slot; }
 int  mp_count(const mp *m) { return m->nplayers; }
 int  mp_template_groups(const mp *m) { return m->groups; }
-int  mp_group(const mp *m, int slot) { return m->groups ? slot % m->groups : 15 - slot; }
+int mp_group(const mp *m, int slot)
+{
+    if (m->regeneration && m->groups == 2)
+        return !!((m->stock_gears[slot] ^ m->stock_gears[0]) & NET_GEAR_SOUTH);
+    return m->groups ? slot % m->groups : 15 - slot;
+}
+
+static int formation_place(const mp *m, int slot)
+{
+    int group = mp_group(m, slot), place = 0;
+    for (int i = 0; i < slot; i++) if (mp_group(m, i) == group) place++;
+    return place;
+}
 
 void mp_bind_goals(mp *m, objectives *o, const obj_world *ops, structures *st)
 {
@@ -327,7 +339,8 @@ void mp_bind_goals(mp *m, objectives *o, const obj_world *ops, structures *st)
         if (id < 0) continue;
         unit *u = &m->us->u[id];
         u->gps = -4 - slot;
-        u->slot = slot / m->groups;
+        u->slot = formation_place(m, slot);
+        m->v[m->base + slot].formation_slot = u->slot;
         int g = mp_group(m, slot);
         if (!u->slot) m->us->lead[g] = id;
         objectives_add_network_player(o, g, u->gps);
@@ -408,7 +421,8 @@ int mp_goals_tick(mp *m, int clock)
 
 const char *mp_stock_gear(const mp *m, int slot)
 {
-    return m && slot >= 0 && slot < m->nplayers ? squad_stock_gear(m->stock_gears[slot] - 1) : NULL;
+    return m && slot >= 0 && slot < m->nplayers ?
+           squad_stock_gear((m->stock_gears[slot] & NET_GEAR_INDEX_MASK) - 1) : NULL;
 }
 
 /* the multiplayer templates' player places: M99MSCN1 includes start00 .. start07, a nav each (the record's name
@@ -442,7 +456,7 @@ void mp_start_pos(const mp *m, int slot, float *x, float *z, float *heading)
         mission_start start = mission_group_start(scene, group);
         if (start.found) {
             *x = start.x; *z = start.z; *heading = start.heading;
-            int place = slot / m->groups;
+            int place = formation_place(m, slot);
             if (!place) return;
             for (int i = 0; i < scene->nform; i++) {
                 const mission_form *f = &scene->form[i];

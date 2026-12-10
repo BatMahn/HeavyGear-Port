@@ -23,6 +23,7 @@
 #define NET_MAX_ROUNDS 10       /* B49's total missions spinner */
 
 enum { NET_RULES_STOCK = 1, NET_RULES_REGENERATION = 2 };
+enum { NET_GEAR_INDEX_MASK = 0x7f, NET_GEAR_SOUTH = 0x80 };
 
 typedef struct net net;
 

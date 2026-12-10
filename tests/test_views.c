@@ -153,6 +153,14 @@ static void check_infrared(world *w, const char *game)
     }
     CHECK(shaded > 1000, "infrared tints nearby terrain before compositing");
     CHECK(view.fog_rgb == fog && fogged > 100, "distant terrain still blends with the original fog colour");
+    int upper_blue = 0, lower_blue = 0;
+    const int x0 = 68, x1 = 88;
+    for (int x = x0; x < x1; x++) {
+        upper_blue += view.color[HEIGHT / 3 * WIDTH + x] & 255;
+        lower_blue += view.color[(HEIGHT / 2 - 3) * WIDTH + x] & 255;
+    }
+    CHECK(upper_blue > 95 * (x1 - x0) && lower_blue > upper_blue + 20 * (x1 - x0),
+          "Direct3D infrared retains the sky fog and its stronger blend near the horizon");
 
     world_infrared(w, 0, 181);
     world_draw(w, &view, &eye);

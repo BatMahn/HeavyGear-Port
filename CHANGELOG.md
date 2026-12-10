@@ -13,7 +13,7 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
   laser scanners.
 - Release crouch when the player lets go of the crouch or weapon pickup control.
 - Match the Software look’s 6-bit palette conversion.
-- Apply Direct3D infrared to scene materials before distance fog, leaving the HUD and fog colour intact.
+- Apply Direct3D infrared to scene materials before distance fog and restore the cloud layer’s fog gradient.
 - Use the retail transparent instrument panels at 4:3.
 
 ## v1.4.6 (2026-12-03)

@@ -304,7 +304,11 @@ Drawn first each frame, for both looks:
     relative to the eye (snapped to whole periods), so the layer moves with the viewer.
   - It drifts along u and v by `skyspeed` / 46336 per tick (0x101035c4), wrapping at 256. A tick is 5 ms
     (0x1001fe62 sets the period, 0x1001fd80 counts timeGetTime in it).
-  - Drawn without fog (DAT_1011fa3c cleared around it); `skycolor[1]` is its alpha.
+  - The sim clears ordinary scene fog while preparing the cloud polygon. Its draw callback at 0x1008d663 supplies
+    full visibility on the near edge and full fog on the far edge. DX5DRAW clips the projected polygon to the
+    viewport and interpolates the visibility byte at the new edge (0x10001600). The port shades cloud strips
+    along that curve. The original cloud pixels change with the fog RGB, including in infrared. Changing
+    the fourth `fogcolor` field had no measurable effect on the gradient in mission 1.
 
 ## Palettes and luma tables
 

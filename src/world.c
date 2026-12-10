@@ -1045,30 +1045,30 @@ static uint32_t infrared_color(uint32_t color)
     return (color & 0xff00ff00u) | r << 16 | b;
 }
 
-/* Draw a world-space polygon (the sky): view transform, near clip, raster. Unlit, unfogged. */
-static void draw_world_poly(const world *w, raster_target *t, const camera *cam, float f, const float (*pos)[3],
-                            const float (*uv)[2], int n, const raster_texture *tx)
+/* Project one part of the cloud plane with its per-vertex visibility. */
+static void draw_cloud_strip(raster_target *t, const camera *cam, float f,
+                             const float (*rel)[3], const float (*uv)[2], const float visibility[2],
+                             float tint, const raster_texture *tx)
 {
-    float tint = w->infrared ? infrared_tint : 1.0f;
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
-    vview pin[8], pout[16];
-    for (int k = 0; k < n; k++) {
-        float px = pos[k][0] - cam->x, py = pos[k][1] - cam->y, pz = pos[k][2] - cam->z;
+    vview pin[4], pout[8];
+    for (int k = 0; k < 4; k++) {
+        float px = rel[k][0], py = rel[k][1], pz = rel[k][2];
         float x1 = px * cy - pz * sy, z1 = px * sy + pz * cy;
-        vview v = { x1, py * cp - z1 * sp, py * sp + z1 * cp, uv[k][0], uv[k][1], 1, 1, 1, 1, 0, -1 };
+        vview v = {.x = x1, .y = py * cp - z1 * sp, .z = py * sp + z1 * cp,
+                   .u = uv[k][0], .v = uv[k][1], .f = visibility[k / 2]};
         world_view_roll(cam, &v.x, &v.y);
         pin[k] = v;
     }
-    int m = clip_near(pin, n, pout);
-    if (m < 3) return;
-    raster_vertex rv[16];
+    int m = clip_near(pin, 4, pout);
+    raster_vertex rv[8];
     for (int k = 0; k < m; k++) {
         float iz = 1.0f / pout[k].z;
         rv[k].x = (float)t->w * 0.5f + pout[k].x * f * iz;
         rv[k].y = (float)t->h * 0.5f - pout[k].y * f * iz;
         rv[k].iw = iz; rv[k].u = pout[k].u; rv[k].v = pout[k].v;
-        rv[k].r = rv[k].b = tint; rv[k].g = 1.0f; rv[k].fog = 1.0f; rv[k].lum = 0.0f;
+        rv[k].r = rv[k].b = tint; rv[k].g = 1.0f; rv[k].fog = pout[k].f; rv[k].lum = 0.0f;
     }
     for (int k = 1; k + 1 < m; k++) raster_triangle(t, &rv[0], &rv[k], &rv[k + 1], tx, 0xff000000u);
 }
@@ -1112,7 +1112,7 @@ static void draw_clouds(const world *w, raster_target *t, const camera *cam, flo
     float near_height = 500.0f;
     if (!isfinite(near) || near >= far - 1.0f) return;
 
-    /* Extend the original plane to the visible corners without stretching its texture. */
+    /* The retail cloud polygon starts above the viewport and ends just below its horizon. */
     float cx = (float)t->w * 0.5f, cy = (float)t->h * 0.5f;
     float top_ray = (fabsf(sin_roll) * cx + fabsf(cos_roll) * cy) / f;
     float side_ray = (fabsf(cos_roll) * cx + fabsf(sin_roll) * cy) / f;
@@ -1120,36 +1120,64 @@ static void draw_clouds(const world *w, raster_target *t, const camera *cam, flo
     float slope = (far_height - near_height) / (far - near);
     float ray_y = sp + cp * top_ray, ray_z = cp - sp * top_ray;
     float rise = ray_y - slope * ray_z;
+    float visible_near = near;
+    float near_visibility = 1.0f;
     if (rise > 0.0f) {
         float reach = (near_height - slope * near) * ray_z / rise;
         if (reach < near) {
             near_height += slope * (reach - near);
             near = reach;
+        } else if (reach < far) {
+            float z_near = near * cp + near_height * sp;
+            float z_far = far * cp + far_height * sp;
+            if (z_near > 0.0f && z_far > 0.0f) {
+                float near_ray = (near_height * cp - near * sp) / z_near;
+                float far_ray = (far_height * cp - far * sp) / z_far;
+                if (near_ray > top_ray && top_ray > far_ray) {
+                    /* 0x1008d663 sets fog to clear at the near edge and opaque at the far edge.
+                     * DX5DRAW clips the already projected polygon and interpolates its fog byte at the clip edge. */
+                    near_visibility = (top_ray - far_ray) / (near_ray - far_ray);
+                    visible_near = reach;
+                }
+            }
         }
     }
     float side = fmaxf(far, side_ray * fmaxf(near * cp + near_height * sp, far * cp + far_height * sp));
 
     float yaw = cam->yaw * PI_F / 180.0f, sh = sinf(yaw), ch = cosf(yaw);
-    float rel[4][3] = {
-        {near * sh - side * ch, near_height, near * ch + side * sh},
-        {near * sh + side * ch, near_height, near * ch - side * sh},
-        { far * sh + side * ch,  far_height,  far * ch - side * sh},
-        { far * sh - side * ch,  far_height,  far * ch + side * sh},
-    };
     int rate = s->skycolor[3] > 0x100 ? 0x100 : s->skycolor[3];
     float period = far / (float)(rate > 0 ? rate : 1);
     float scroll = fmodf(w->sky_ticks * s->skyspeed / 46336.0f, 256.0f);
-    float pos[4][3], uv[4][2];
-    for (int k = 0; k < 4; k++) {
-        pos[k][0] = rel[k][0] + cam->x;
-        pos[k][1] = rel[k][1] + cam->y;
-        pos[k][2] = rel[k][2] + cam->z;
-        uv[k][0] = rel[k][0] / period + scroll;
-        uv[k][1] = rel[k][2] / period + scroll;
-    }
+    float tint = w->infrared ? infrared_tint : 1.0f;
+    /* Subdivide in world space to keep the fog interpolation close to the original perspective curve in both
+     * rasterizers. The subdivisions grow toward the horizon, where many world units occupy only a few pixels. */
+    int strips = s->fogswitch ? 24 : 1;
+    float start = near, start_fog = near_visibility;
+    if (!s->fogswitch) start_fog = 1.0f;
     /* The CPU horizon fills color directly, leaving depth from the previous view. */
     if (!t->ops) raster_clear_depth(t);
-    draw_world_poly(w, t, cam, f, (const float (*)[3])pos, (const float (*)[2])uv, 4, texture);
+    for (int i = 1; i <= strips; i++) {
+        float u = (float)i / (float)strips;
+        float end = near + (far - near) * u * u;
+        float start_height = near_height + slope * (start - near);
+        float end_height = near_height + slope * (end - near);
+        float rel[4][3] = {
+            {start * sh - side * ch, start_height, start * ch + side * sh},
+            {start * sh + side * ch, start_height, start * ch - side * sh},
+            {end * sh + side * ch, end_height, end * ch - side * sh},
+            {end * sh - side * ch, end_height, end * ch + side * sh},
+        };
+        float uv[4][2];
+        for (int k = 0; k < 4; k++) {
+            uv[k][0] = rel[k][0] / period + scroll;
+            uv[k][1] = rel[k][2] / period + scroll;
+        }
+        float end_fog = s->fogswitch ? near_visibility * fminf(1.0f, (far - end) / (far - visible_near)) : 1.0f;
+        float visibility[2] = {start_fog, end_fog};
+        draw_cloud_strip(t, cam, f, (const float (*)[3])rel, (const float (*)[2])uv, visibility, tint, texture);
+        start = end;
+        start_fog = end_fog;
+    }
 }
 
 static void gpu_sky_band(raster_target *t, float top, float bottom, float extent, float cs, float sn,

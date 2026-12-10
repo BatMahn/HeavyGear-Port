@@ -26,9 +26,24 @@ The eyepoint in mission 1: (-26279, 489.6, 70641.7), heading 180, pitch 0. The p
 - Sampled in the running original (mission 1): flat ground at row 18 near the player, rising with the fog to row 31
   by 72,000 units, as the traced formula gives.
 
-## 3D look, mission 1 (dx5draw, Wine + Mesa)
+## Earlier 3D comparison, mission 1 (dx5draw, Wine + Mesa)
 
 - Captured during the gear's start-up (eye pitched 18 degrees up); compared at the same eye.
 - Ground 167,89,38 vs 171,92,44; the lit right hill 175,53,24 vs 176,57,30; the shaded left hill 132,68,30 vs
   172,87,43 (open).
-- Sky: the original's clouds reach the horizon; the port's layer fades into the fog colour (open).
+- The earlier capture also showed a sky difference. The comparison below covers the current cloud rendering.
+
+## December 2026 reference pass
+
+All 36 story missions reached a cockpit frame in retail Heavy Gear 1.2 under Wine and in the port. The stock game
+data tests also exercise the first mission’s wind turbine and radio mast wreckage, mission 18’s landing ship
+and mission 21’s cable sequence. The Direct3D comparison used the stock Jaguar to enable infrared.
+
+| Mission 1 infrared region at 640×480 | Retail DX5DRAW median RGB | Port CPU median RGB |
+|--------------------------------------|--------------------------|---------------------|
+| Mid-sky at (280, 180) | 74, 210, 123 | 78, 207, 122 |
+| Horizon at (290, 230) | 99, 210, 156 | 100, 208, 153 |
+| Near ground at (335, 403) | 49, 85, 8 | 45, 79, 9 |
+
+The samples are 11×11 pixel regions. Texture filtering and position account for some variation between captures.
+The Direct3D look’s infrared toggle also ran with Vulkan, the Wide HUD and 4× antialiasing at 1280×720.

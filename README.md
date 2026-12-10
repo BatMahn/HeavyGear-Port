@@ -241,12 +241,13 @@ Command-line options override the saved choices for that session.
 The arrow keys also work in the in-mission menu. Up and Down select an item, Left and Right adjust it, and Enter activates it.
 
 In a LAN mission, F1 opens chat for everyone and F2–F7 address other players in lobby order. Press Enter to send
-or Esc to cancel. The mission continues while you type. Team missions group pilots by faction. Each faction
+or Esc to cancel. The mission continues while you type. Team missions group pilots by faction. Pilots on the
+same faction play the original co-op missions against the computer. When both factions have players, each faction
 starts at its own waypoint and has its own objectives. In Free For All the last player
 still in the round wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
 to briefing between missions, where everyone can change loadouts before the host launches again. All players need
 a port version that supports mission series when the total is greater than one. F12 cycles through the current
-objectives, player scores and the normal cockpit view. After a Gear is destroyed, wait for the prompt and press Space
+objectives, scores for players and computer Gears, and the normal cockpit view. After a Gear is destroyed, wait for the prompt and press Space
 to regenerate. A team shares four replacements, and Free For All has unlimited replacements. Once they run out,
 Space cycles through surviving players. Ctrl+Q leaves the mission. Regeneration requires a compatible build for
 every player.

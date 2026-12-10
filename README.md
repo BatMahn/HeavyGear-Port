@@ -174,7 +174,7 @@ tracks in any one of these ways (it tries them in this order):
 
    FLAC rips (`track02.flac`) are read too. When a track has several files, WAV wins, then Ogg, then MP3. `wavmap.ini` paths may name Ogg and MP3 files too.
 3. **An image of disc 2** in the game folder or a `cd` subfolder: an Alcohol 120% `.mds` + `.mdf` pair, or a
-   `.cue` + `.bin` (raw 2352-byte sectors, one BIN file). The port plays the audio tracks straight out of the image -
+   `.cue` with one or more `.bin` files (raw 2352-byte sectors). The port plays the audio tracks straight out of the image -
    and finds the cutscenes in it too. A plain `.iso` holds only the data track (no music).
 
 Without any of them the missions are silent apart from their sound effects.

@@ -14,6 +14,57 @@
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
+static void check_cd_cue(const char *dir)
+{
+    char subdir[256], cue_path[256], first[512], second[512];
+    snprintf(subdir, sizeof subdir, "%s/CD Audio", dir);
+    mkdir(subdir, 0755);
+    snprintf(first, sizeof first, "%s/Part One.bin", subdir);
+    snprintf(second, sizeof second, "%s/Part Two.BIN", subdir);
+    snprintf(cue_path, sizeof cue_path, "%s/Disc Two.cue", dir);
+    static const uint8_t sectors[4 * 2352];
+    const char *paths[2] = {first, second};
+    for (int i = 0; i < 2; i++) {
+        FILE *bin = fopen(paths[i], "wb");
+        CHECK(bin != NULL);
+        if (bin) {
+            CHECK(fwrite(sectors, 1, sizeof sectors, bin) == sizeof sectors);
+            fclose(bin);
+        }
+    }
+    FILE *cue = fopen(cue_path, "w");
+    CHECK(cue != NULL);
+    if (cue) {
+        fputs("FILE \"Absent data track.BIN\" BINARY\n"
+              "  TRACK 01 MODE1/2352\n"
+              "    INDEX 01 00:00:00\n"
+              "file \"cd audio\\PART ONE.BIN\" binary\n"
+              "  track 02 audio\n"
+              "    index 01 00:00:01\n"
+              "  TRACK 03 AUDIO\n"
+              "    INDEX 01 00:00:02\n"
+              "FILE \"CD Audio/Part Two.bin\" BINARY\n"
+              "  TRACK 04 AUDIO\n"
+              "    INDEX 01 00:00:00\n"
+              "  TRACK 05 AUDIO\n"
+              "    INDEX 01 00:00:03\n"
+              "  TRACK 06 AUDIO\n"
+              "    INDEX 01 00:00:04\n", cue);
+        fclose(cue);
+        CHECK(audio_music_track(dir, 1) != 0);
+        CHECK(audio_music_track(dir, 2) == 0);
+        CHECK(audio_music_track(dir, 3) == 0);
+        CHECK(audio_music_track(dir, 4) == 0);
+        CHECK(audio_music_track(dir, 5) == 0);
+        CHECK(audio_music_track(dir, 6) != 0);
+        audio_music_stop();
+    }
+    remove(cue_path);
+    remove(first);
+    remove(second);
+    rmdir(subdir);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -93,10 +144,11 @@ int main(int argc, char **argv)
     rmdir(p);
     snprintf(p, sizeof p, "%s/hgsnd.cfg", dir);
     remove(p);
-    rmdir(dir);
 
     SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     CHECK(!audio_open());
+    check_cd_cue(dir);
+    rmdir(dir);
     int16_t samples[] = {-100, 100};
     hg_wave loop = {.pcm = samples, .frames = 2, .channels = 1, .rate = 192000};
     int voice = audio_play_ex(&loop, 1.0f, 1500, 20, 1);

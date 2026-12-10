@@ -27,7 +27,7 @@ The simplest way: copy everything in disc 1's `INSTALL\DATA\` (113 MB) into the 
 disc 2. The extra files that come along (HG.EXE, the DLLs, CFGS\, PLUGIN\ ...) are the original's Windows programs;
 the port ignores them.
 
-Instead of `music\` and `VIDEO\`, an image of disc 2 works: an `.mds` + `.mdf` or `.cue` + `.bin` pair in the game folder
+Instead of `music\` and `VIDEO\`, an image of disc 2 works: an `.mds` + `.mdf` pair or a `.cue` and its `.bin` files in the game folder
 or a `cd\` subfolder gives both the music and the cutscenes (an `.iso` only the cutscenes: it has no audio tracks).
 
 Patch 1.2's data files come with the port (`gamedata/patch12/`); keep that folder next to the port's program.

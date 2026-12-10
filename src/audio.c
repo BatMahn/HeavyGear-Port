@@ -5,6 +5,7 @@
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -410,6 +411,26 @@ static void trim(char *s)
     while (n && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' ' || s[n - 1] == '\t')) s[--n] = 0;
 }
 
+/* A media path in a cue sheet or WAVMap uses the game data's original filename casing. */
+static int media_path(const char *dir, const char *relative, char *path, size_t cap)
+{
+    char copy[1200];
+    if (snprintf(copy, sizeof copy, "%s", relative) >= (int)sizeof copy) return -1;
+    char *part = copy;
+    if (part[0] && part[1] == ':') part += 2;
+    else if (part[0] == ':') part++;
+    for (char *p = part; *p; p++) if (*p == '\\') *p = '/';
+    if (snprintf(path, cap, "%s", dir) >= (int)cap) return -1;
+    char *name = strtok(part, "/");
+    if (!name) return -1;
+    for (; name; name = strtok(NULL, "/")) {
+        char child[1200];
+        if (fs_find_ci(path, name, child, sizeof child) || strlen(child) >= cap) return -1;
+        snprintf(path, cap, "%s", child);
+    }
+    return 0;
+}
+
 /* wavmap.ini: [WAVMap] Track<n>=<path>; a path starting ":" is on the DVD drive (DVDDrive=), here the game folder */
 static int from_wavmap(const char *dir, int track, music_src *m)
 {
@@ -429,19 +450,8 @@ static int from_wavmap(const char *dir, int track, music_src *m)
         if (SDL_strcasecmp(line, key)) continue;
         char *v = eq + 1;
         while (*v == ' ') v++;
-        if (v[0] && v[1] == ':') v += 2;            /* drive letter */
-        else if (v[0] == ':') v++;
-        for (char *c = v; *c; c++) if (*c == '\\') *c = '/';
-        while (*v == '/') v++;
-        /* relative to the game folder, matched case-insensitively component by component */
         char q[1200];
-        snprintf(q, sizeof q, "%s", dir);
-        for (char *t = strtok(v, "/"); t; t = strtok(NULL, "/")) {
-            char nq[1200];
-            if (fs_find_ci(q, t, nq, sizeof nq)) { q[0] = 0; break; }
-            snprintf(q, sizeof q, "%s", nq);
-        }
-        if (q[0] && !open_music_file(q, m)) ok = 0;
+        if (!media_path(dir, v, q, sizeof q) && !open_music_file(q, m)) ok = 0;
         break;
     }
     fclose(f);
@@ -461,6 +471,28 @@ static int from_music_dir(const char *dir, int track, music_src *m)
         if (!fs_find_ci(md, name, p, sizeof p) && !open_music_file(p, m)) return 0;
     }
     return -1;
+}
+
+/* Opens raw CD audio and bounds the selected range to its own image file. */
+static int open_cd_track(const char *path, uint64_t start, int sector, uint64_t sectors, music_src *m)
+{
+    if (start > LONG_MAX || sector < 2352) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    if (size <= (long)start) {
+        fclose(f);
+        return -1;
+    }
+    uint64_t available = (uint64_t)(size - (long)start) / (unsigned)sector;
+    if (!sectors) sectors = available;
+    if (!sectors || sectors > available || sectors > LONG_MAX / 588) {
+        fclose(f);
+        return -1;
+    }
+    *m = (music_src){.f = f, .start = (long)start, .sector = sector, .nsec = (long)sectors,
+                     .frames = (long)sectors * 588};
+    return 0;
 }
 
 /* an Alcohol 120% image: the .mds descriptor's track table, the .mdf data */
@@ -498,62 +530,74 @@ static int from_mds(const char *mds, int track, music_src *m)
             size_t L = strlen(p);
             if (L < 4) return -1;
             memcpy(p + L - 3, isupper((unsigned char)p[L - 3]) ? "MDF" : "mdf", 3);
-            FILE *g = fopen(p, "rb");
-            if (!g) { memcpy(p + L - 3, isupper((unsigned char)p[L - 3]) ? "mdf" : "MDF", 3); g = fopen(p, "rb"); }
-            if (!g) return -1;
-            memset(m, 0, sizeof *m);
-            m->f = g; m->start = (long)start; m->sector = secsize; m->nsec = (long)(end - ssec);
-            m->frames = m->nsec * 588;
-            return 0;
+            if (end <= ssec) return -1;
+            if (!open_cd_track(p, start, secsize, end - ssec, m)) return 0;
+            memcpy(p + L - 3, isupper((unsigned char)p[L - 3]) ? "mdf" : "MDF", 3);
+            return open_cd_track(p, start, secsize, end - ssec, m);
         }
     }
     return -1;
 }
 
-/* a .cue sheet with one BIN file (MODE1/2352 + AUDIO tracks, INDEX 01 positions) */
+/* The INDEX timestamps in each BINARY FILE are relative to that file. */
 static int from_cue(const char *cue, int track, music_src *m)
 {
     FILE *f = fopen(cue, "r");
     if (!f) return -1;
     char line[512], bin[512] = "";
-    int cur = 0, found = 0, audio = 0;
-    long start = -1, next = -1;
+    int cur = 0, audio = 0;
+    int64_t start = -1, next = -1;
     while (fgets(line, sizeof line, f)) {
-        char *l = line;
-        while (*l == ' ' || *l == '\t') l++;
-        trim(l);
-        if (!SDL_strncasecmp(l, "FILE", 4)) {
-            char *a = strchr(l, '"'), *b = a ? strchr(a + 1, '"') : NULL;
-            if (a && b && !bin[0]) { *b = 0; snprintf(bin, sizeof bin, "%s", a + 1); }
-        } else if (!SDL_strncasecmp(l, "TRACK", 5)) {
-            cur = atoi(l + 5);
-            audio = strstr(l, "AUDIO") != NULL;
-        } else if (!SDL_strncasecmp(l, "INDEX 01", 8)) {
-            int mm, ss, ff;
-            if (sscanf(l + 8, "%d:%d:%d", &mm, &ss, &ff) != 3) continue;
-            long sec = ((long)mm * 60 + ss) * 75 + ff;
-            if (found && next < 0) next = sec;
-            if (cur == track && audio) { start = sec; found = 1; }
+        trim(line);
+        char *arg = line + strspn(line, " \t");
+        char *command = arg;
+        arg += strcspn(arg, " \t");
+        if (*arg) *arg++ = 0;
+        arg += strspn(arg, " \t");
+        if (!SDL_strcasecmp(command, "FILE")) {
+            if (start >= 0) break;
+            cur = audio = 0;
+            bin[0] = 0;
+            char *end;
+            if (*arg == '"') end = strchr(++arg, '"');
+            else end = arg + strcspn(arg, " \t");
+            if (end && *end) {
+                *end++ = 0;
+                end += strspn(end, " \t");
+                if (!*end || !SDL_strcasecmp(end, "BINARY")) snprintf(bin, sizeof bin, "%s", arg);
+            }
+        } else if (!SDL_strcasecmp(command, "TRACK")) {
+            char mode[16];
+            cur = 0;
+            audio = sscanf(arg, "%2d %15s", &cur, mode) == 2 && !SDL_strcasecmp(mode, "AUDIO");
+        } else if (!SDL_strcasecmp(command, "INDEX") && bin[0]) {
+            int ix, mm, ss, ff;
+            if (sscanf(arg, "%2d %8d:%2d:%2d", &ix, &mm, &ss, &ff) != 4 ||
+                ix != 1 || mm < 0 || ss < 0 || ss >= 60 || ff < 0 || ff >= 75) continue;
+            int64_t sector = ((int64_t)mm * 60 + ss) * 75 + ff;
+            if (start >= 0 && cur != track) {
+                next = sector;
+                break;
+            }
+            if (cur == track && audio) start = sector;
         }
     }
     fclose(f);
-    if (!found || !bin[0]) return -1;
-    char dir[1700], p[1700];
+    if (start < 0 || !bin[0] || (next >= 0 && next <= start)) return -1;
+
+    char dir[1700], path[1700];
     snprintf(dir, sizeof dir, "%s", cue);
-    char *sl = strrchr(dir, '/');
-    if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
-    for (char *c = bin; *c; c++) if (*c == '\\') *c = '/';
-    const char *bn = strrchr(bin, '/') ? strrchr(bin, '/') + 1 : bin;
-    if (fs_find_ci(dir, bn, p, sizeof p)) return -1;
-    FILE *g = fopen(p, "rb");
-    if (!g) return -1;
-    fseek(g, 0, SEEK_END);
-    long size = ftell(g);
-    memset(m, 0, sizeof *m);
-    m->f = g; m->sector = 2352; m->start = start * 2352;
-    m->nsec = (next > start ? next : size / 2352) - start;
-    m->frames = m->nsec * 588;
-    return 0;
+    for (char *p = dir; *p; p++) if (*p == '\\') *p = '/';
+    char *slash = strrchr(dir, '/');
+    if (slash) slash[1] = 0;
+    else snprintf(dir, sizeof dir, ".");
+    if (media_path(dir, bin, path, sizeof path)) {
+        /* A moved rip may still have the original directory in its FILE entry. */
+        for (char *p = bin; *p; p++) if (*p == '\\') *p = '/';
+        const char *name = strrchr(bin, '/');
+        if (fs_find_ci(dir, name ? name + 1 : bin, path, sizeof path)) return -1;
+    }
+    return open_cd_track(path, (uint64_t)start * 2352, 2352, next < 0 ? 0 : (uint64_t)(next - start), m);
 }
 
 static int from_image(const char *dir, int track, music_src *m)

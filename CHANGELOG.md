@@ -6,6 +6,7 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
 - Restore the mission palette and vertex lighting used by Textures Off on both graphics looks.
 - Restore movement collision with the bounding boxes of scenery such as cargo ships.
+- Play CD music from cue sheets with separate BIN files for the audio tracks.
 
 - Squad mates accept Attack My Target and Defend My Target orders for buildings. Scout uses the selected waypoint, and
   Get to Cover checks for a free position before accepting.

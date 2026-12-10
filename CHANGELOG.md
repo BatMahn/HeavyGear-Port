@@ -22,7 +22,8 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 - Restore the story wind turbines, mission 18’s landing ship, mission 21’s cable sequence, and mission 30’s rotating
   laser scanners.
 - Release crouch when the player lets go of the crouch or weapon pickup control.
-- Match the Software look’s 6-bit palette conversion and the Direct3D look’s 4-bit mission texture channels.
+- Match the Software look’s 6-bit palette conversion and lighting table indices, and the Direct3D look’s
+  4-bit mission texture channels.
 - Apply Direct3D infrared to scene materials before distance fog and restore the cloud layer’s fog gradient.
 - Use the retail transparent instrument panels at 4:3.
 

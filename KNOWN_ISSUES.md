@@ -45,8 +45,8 @@ with the original binaries. This file tracks remaining gaps and differences.
 
 ## Rendering
 
-- The SOFTWARE look's intensity is one table row lighter than the traced path (| 7, calibrated on mission 1's ground):
-  the traced path gives one row darker than the original's frame and the difference isn't found.
+- The Software look uses the retail luma table indices. Lighting gradients and texture sampling can still differ,
+  particularly on mission 10's slopes.
 - The Direct3D look can differ from retail in ground texture colours and filtering. The shaded hill in mission 1
   has similar brightness in the current 640×480 comparison at normal cockpit pitch.
 - Detached parts use the original damage light adjustment in the software and Direct3D looks. Other object flags

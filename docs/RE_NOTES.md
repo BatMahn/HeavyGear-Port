@@ -273,9 +273,9 @@ software renderer's) and an RGB colour (the 3D renderers').
   polygon, the high byte picking the row. The sim hands that table over upside down (0x1000103f), so the TBL row
   reached is 31 - the index. The intensity's low three bits: the software branch of 0x100012c5 (0x1014a5e8 == 0)
   hands over row << 3 with them clear (the 3D branch: << 3 | 7), and I76DRAW's mode-2 rasterizer (0x10002650) rounds
-  (1 - i / 255) * 7936 to nearest (the 1.5 x 2^52 trick, 0x1000f0d8) and takes the high byte of the 8.8 value - so
-  row 18 reaches table row 18. The original's frame showed mission 1's flat ground (row 18 by the port's sums) at row
-  19, which | 7 reproduces; the port keeps | 7, calibrated, until the difference is found.
+  (1 - i / 255) * 7936 to nearest (the 1.5 x 2^52 trick, 0x1000f0d8) and takes the high byte of the 8.8 value, so
+  row 18 reaches table row 18. A labelled table in an isolated retail mission confirmed that row 18 is used on
+  mission 1's flat ground. The port now leaves the low bits clear in the Software look.
 - I76DRAW's rasterizers skip texel index 255 (the colour key, e.g. 0x10002db5).
 - Checked in the running original: flat ground in mission 1 has row 18 near the player and climbs with the fog to 31
   by 72,000 units; in mission 10 the ground beyond shadedist is at row 4.

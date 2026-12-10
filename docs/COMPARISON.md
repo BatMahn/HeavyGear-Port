@@ -14,11 +14,11 @@ player's state is read from the running game with `tools/ref/origstate.py`.
 
 The eyepoint in mission 1: (-26279, 489.6, 70641.7), heading 180, pitch 0. The port's: (-26279, 490, 70642).
 
-## SOFTWARE look, missions 1, 2, 5, 10 (8-bit, i76draw)
+## Earlier Software comparison, missions 1, 2, 5, 10 (I76DRAW)
 
 - Geometry lines up in all four: hills, valley and horizon in the same places.
-- Mission 1: the far right hill 117,45,27 (original) vs 111,59,42 (port). Near ground 115,60,29 vs 97,55,26: both at
-  luma row 19, but the original's texels there are redder (KNOWN_ISSUES).
+- In mission 1 the far right hill read (117, 45, 27) in retail and (111, 59, 42) in the earlier port.
+  The near ground read (115, 60, 29) and (97, 55, 26).
 - Mission 2: both hills black in shadow, as in the original (left hill 63,37,18 vs 69,37,20).
 - Mission 5: the hills black; ground 87,83,56 vs 88,83,56. The trees on the ridge differ in placement (KNOWN_ISSUES).
 - Mission 10: the ground beyond shadedist (15,000) darkens to row 4 in both; near ground 193,203,213 vs 207,220,231.
@@ -34,6 +34,11 @@ The eyepoint in mission 1: (-26279, 489.6, 70641.7), heading 180, pitch 0. The p
 - The earlier capture also showed a sky difference. The comparison below covers the current cloud rendering.
 
 ## December 2026 reference pass
+
+A temporary luma table encoded each row with its own colour in the retail Software renderer and the port. At
+640×480, the port now matches the original's row 18 on all 23,100 sampled pixels of mission 1's foreground patch.
+Across the lower-left comparison region the match went from 8,247 to 122,654 of 124,132 pixels. In mission 10
+the corresponding region went from 520 to 67,948 of 124,404 pixels, with remaining differences across slopes.
 
 The 32 campaign and four training missions reached a cockpit frame in retail Heavy Gear 1.2 under Wine and in the
 port. Scripted wins exercised all 32 campaign transitions through the final cutscene request. The stock game

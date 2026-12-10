@@ -1425,12 +1425,8 @@ static int software_L(const world *w, const instance *in, const wtb_vertex *v, f
 
 static float software_luma(int row)
 {
-    /* The intensity's low three bits. Traced: the software branch of 0x100012c5 (0x1014a5e8 == 0) hands I76DRAW
-     * row << 3 with them clear (the 3D branch sets them: << 3 | 7), and I76DRAW's mode-2 rasterizer (0x10002650)
-     * rounds (1 - i / 255) * 7936 to nearest and takes the high byte - so row 18 gives index 13, table row 18. But the
-     * original's frame showed mission 1's flat ground (row 18) at table row 19, which | 7 reproduces; the port keeps
-     * | 7 (CALIBRATED against that frame; something between the two isn't traced yet - KNOWN_ISSUES). */
-    float f = (float)(row << 3 | 7) / 255.0f;
+    /* I76DRAW receives row << 3 (0x100012c5) and indexes the reversed 32-row table. */
+    float f = (float)(row << 3) / 255.0f;
     return (1.0f - f) * 31.0f;
 }
 

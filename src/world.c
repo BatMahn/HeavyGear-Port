@@ -62,6 +62,8 @@ typedef struct {
 
 #define MAX_LOD 10
 
+enum { MOTION_NONE, MOTION_POLYGONS, MOTION_BOX };
+
 typedef struct {
     int   mesh;
     int   lod_mesh[MAX_LOD];   /* SDF detail levels (mesh index or -1); lod_mesh[0] = mesh */
@@ -76,7 +78,7 @@ typedef struct {
     float fx_age;      /* ticks since the effect started */
     int   fx_seq;      /* its sequence: 1 looping, 2 one pass then frame 0, 0 stopped (frame 0) */
     int   solid;       /* a mission object that stops shells (world_ray) */
-    int   blocks_motion; /* scenery used by the movement query, independent of the shell hit test */
+    int   motion_shape;   /* scenery used by the movement query, independent of the shell hit test */
     const mission_obj *colour_task;
     uint8_t map_colour;  /* 0x10089416: palette index of the object's satellite outlines */
     uint8_t vision_colour;   /* 0x10026788: palette index of its low-light surfaces */
@@ -337,6 +339,28 @@ static void ground_vertex(const instance *in, const wtb_vertex *v, float out[3])
     out[2] += in->z;
 }
 
+/* 0x10024135 computes the extrema of the posed vertices in world coordinates. */
+static void object_world_bounds(const instance *in, const mesh *ms, float lo[3], float hi[3])
+{
+    if (!in->has_m && in->rs == 0 && in->rc == 1) {
+        const float pos[3] = {in->x, in->y, in->z};
+        for (int k = 0; k < 3; k++) {
+            lo[k] = ms->min[k] + pos[k];
+            hi[k] = ms->max[k] + pos[k];
+        }
+        return;
+    }
+    for (int k = 0; k < 3; k++) { lo[k] = INFINITY; hi[k] = -INFINITY; }
+    for (int i = 0; i < ms->nverts; i++) {
+        float point[3];
+        ground_vertex(in, &ms->v[i], point);
+        for (int k = 0; k < 3; k++) {
+            lo[k] = fminf(lo[k], point[k]);
+            hi[k] = fmaxf(hi[k], point[k]);
+        }
+    }
+}
+
 static void ground_bounds(const instance *in, const mesh *ms, float lo[3], float hi[3])
 {
     const float offset[3] = {in->x, in->y, in->z};
@@ -495,7 +519,8 @@ static int load_wreck_parts(world *w, int id, const char *model, const float sca
     uint8_t *d = hga_load(w->a, model, "SDF", &len, NULL);
     if (!d) return 0;
     instance pose = w->inst[id];
-    pose.nlod = pose.solid = pose.blocks_motion = 0;
+    pose.nlod = pose.solid = 0;
+    pose.motion_shape = MOTION_NONE;
     for (int n = 1; n < MAX_LOD && len >= 0x0c + (n + 1) * 0x20u; n++) {
         char name[33];
         memcpy(name, d + 0x0c + n * 0x20, 32);
@@ -618,7 +643,8 @@ world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks
             if (o->colour_count) in->colour_task = o;
             in->ground = o->ground;
             in->solid = !o->ground && !wreck_parts;
-            in->blocks_motion = in->solid && o->kind != 6 && !(o->flags & 0x100) && (o->flags & 0xf0) != 0x50;
+            if (in->solid && o->kind != 6 && !(o->flags & 0x100) && (o->flags & 0xf0) != 0x50)
+                in->motion_shape = o->kind == 0 || o->kind == 1 ? MOTION_BOX : MOTION_POLYGONS;
             in->map_colour = 1;
             if (o->ground) {
                 w->nground++;
@@ -2342,23 +2368,11 @@ int world_cover_boxes(const world *w, float (*box)[6], int max)
         if (id < 0 || id >= w->ninst) continue;
         const instance *in = &w->inst[id];
         const mesh *ms = &w->meshes[in->mesh];
-        float *b = box[n];
-        b[0] = b[2] = b[4] = 3.4e38f;
-        b[1] = b[3] = b[5] = -3.4e38f;
-        for (int i = 0; i < ms->nverts; i++) {
-            float x = ms->v[i].x, y = ms->v[i].y, z = ms->v[i].z, q[3];
-            if (in->has_m) {
-                q[0] = in->m[0] * x + in->m[1] * y + in->m[2] * z;
-                q[1] = in->m[3] * x + in->m[4] * y + in->m[5] * z;
-                q[2] = in->m[6] * x + in->m[7] * y + in->m[8] * z;
-            } else {
-                q[0] = x * in->rc + z * in->rs; q[1] = y; q[2] = -x * in->rs + z * in->rc;
-            }
-            q[0] += in->x; q[1] += in->y; q[2] += in->z;
-            for (int k = 0; k < 3; k++) {
-                if (q[k] < b[2 * k]) b[2 * k] = q[k];
-                if (q[k] > b[2 * k + 1]) b[2 * k + 1] = q[k];
-            }
+        float lo[3], hi[3];
+        object_world_bounds(in, ms, lo, hi);
+        for (int k = 0; k < 3; k++) {
+            box[n][2 * k] = lo[k];
+            box[n][2 * k + 1] = hi[k];
         }
         n++;
     }
@@ -2431,21 +2445,38 @@ static int ray_tri(const float o[3], const float d[3], const float *a, const flo
 }
 
 /* Local-space bounds reject a segment before walking the mesh's polygons. */
+static int box_segment(const float lo[3], const float hi[3], const float from[3], const float d[3],
+                       float limit, float *distance, float normal[3])
+{
+    float enter = -INFINITY, leave = fminf(1.0f, limit);
+    int axis = -1;
+    for (int k = 0; k < 3; k++) {
+        if (fabsf(d[k]) < 1e-6f) {
+            if (from[k] < lo[k] || from[k] > hi[k]) return 0;
+            continue;
+        }
+        float a = (lo[k] - from[k]) / d[k], b = (hi[k] - from[k]) / d[k];
+        float next = fminf(a, b);
+        if (next > enter) {
+            enter = next;
+            axis = k;
+        }
+        leave = fminf(leave, fmaxf(a, b));
+        if (fmaxf(enter, 0.0f) > leave) return 0;
+    }
+    if (distance) *distance = fmaxf(enter, 0.0f);
+    if (normal) {
+        normal[0] = normal[1] = normal[2] = 0.0f;
+        if (axis >= 0) normal[axis] = d[axis] > 0.0f ? -1.0f : 1.0f;
+    }
+    return 1;
+}
+
 static int mesh_segment(const mesh *ms, const float from[3], const float to[3], float *nearest,
                         float normal[3], int geometry_normal)
 {
     float d[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
-    float enter = 0.0f, leave = fminf(1.0f, *nearest);
-    for (int k = 0; k < 3; k++) {
-        if (fabsf(d[k]) < 1e-6f) {
-            if (from[k] < ms->min[k] || from[k] > ms->max[k]) return 0;
-            continue;
-        }
-        float a = (ms->min[k] - from[k]) / d[k], b = (ms->max[k] - from[k]) / d[k];
-        enter = fmaxf(enter, fminf(a, b));
-        leave = fminf(leave, fmaxf(a, b));
-        if (enter > leave) return 0;
-    }
+    if (!box_segment(ms->min, ms->max, from, d, *nearest, NULL, NULL)) return 0;
     int hit = 0;
     for (int j = 0; j < ms->npolys; j++) {
         const mesh_poly *pq = &ms->p[j];
@@ -2516,7 +2547,7 @@ static int world_trace(const world *w, const float p0[3], const float p1[3], flo
     const float l2 = segment[0] * segment[0] + segment[1] * segment[1] + segment[2] * segment[2];
     for (int i = 0; i < w->ninst; i++) {
         const instance *in = &w->inst[i];
-        if (!(motion ? in->blocks_motion : in->solid) || in->hidden || in->fx || in->mesh < 0) continue;
+        if (!(motion ? in->motion_shape : in->solid) || in->hidden || in->fx || in->mesh < 0) continue;
         const mesh *ms = &w->meshes[in->mesh];
         /* A quick reject on the model's reach about its origin. */
         float u = l2 > 0.0f ? ((in->x - p0[0]) * segment[0] + (in->y - p0[1]) * segment[1] +
@@ -2525,6 +2556,17 @@ static int world_trace(const world *w, const float p0[3], const float p1[3], flo
         float dx = p0[0] + segment[0] * u - in->x, dy = p0[1] + segment[1] * u - in->y;
         float dz = p0[2] + segment[2] * u - in->z;
         if (dx * dx + dy * dy + dz * dz > ms->ray_extent2) continue;
+        /* Kind 0 and 1 movements use the posed world box (0x10023199 -> 0x10021d83). */
+        if (motion && in->motion_shape == MOTION_BOX) {
+            float lo[3], hi[3], at, n[3];
+            object_world_bounds(in, ms, lo, hi);
+            if (box_segment(lo, hi, p0, segment, bt, &at, normal ? n : NULL) && at < bt) {
+                best = i;
+                bt = at;
+                if (normal) memcpy(bn, n, sizeof bn);
+            }
+            continue;
+        }
         float a[3], b[3], n[3];
         model_point(in, p0, a);
         model_point(in, p1, b);

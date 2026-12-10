@@ -1705,8 +1705,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 
 - 0x1005d75c calls 0x10056c90 for the player or vehicles in state 2 or 4. It tests vehicles (0x100571d7) before
   scenery (0x10057e1e / 0x10022f92). The port sweeps against the other vehicle's +0x53c radius and removes inward
-  velocity at vehicle contact. A scene polygon contact reflects the direction about the polygon normal and quarters
-  the speed and residual travel (0x10057060). The remaining original branches handle movable objects and vehicle classes.
+  velocity at vehicle contact. For kinds 0 and 1 the movement callback tests the world-space box of the posed
+  vertices (0x10023199 -> 0x10021d83 -> 0x10024135). A scenery contact reflects the direction about the hit normal
+  and quarters the speed and residual travel (0x10057060). The remaining original branches handle movable objects
+  and vehicle classes.
 - 0x1005815c / 0x100589ad handle impact reactions. Above 1/3 unit per tick they use bands of relative vehicle speed
   (own speed against scenery) times six, at 31, 51, 71 and 101. The port uses the original damage bands, collision
   knockdown chances and the collision damage option at hgdif.cfg +3. It counts a continuous contact once.

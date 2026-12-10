@@ -10,7 +10,7 @@ with the original binaries. This file tracks remaining gaps and differences.
   test.
 - A gear at zero throttle creeps at top / 512 when turning or aligning its feet to the torso. Shift + arrows
   play the side-step animations. The original's movement code does not translate that pose into lateral motion.
-- Movement collisions use swept vehicle radii and rebound from scene polygons. Hard impacts can damage or knock down
+- Movement collisions use swept vehicle radii and rebound from scenery boxes or polygons. Hard impacts can damage or knock down
   gears. Mine contacts apply the original rebound and leg damage. Gear and vehicle impacts can kill infantry.
   Other special-object collision cases remain incomplete.
 - Shots and the targeting reticle test the posed polygons of vehicles and structures. Detached parts tumble and

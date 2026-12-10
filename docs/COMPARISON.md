@@ -53,3 +53,11 @@ With Textures Off, the Direct3D look takes its terrain palette from PALG slot 19
 lighting settings. At (320, 345), mission 1's ground reads (90, 117, 140) in retail versus (96, 120, 144) on the
 port's CPU renderer. Mission 10 reads (222, 231, 247) versus (223, 231, 243). The retail capture uses a 16-bit
 display surface. Mission 1's Software look uses the same palette with the original Software lighting.
+
+In a generated Tour of Duty mission, the original Hunter stopped at Z 76,639.71 when driven straight toward the
+cargo ship. Its world box starts at Z 76,885, and the Hunter's 245.27-unit movement radius gives a stop at
+Z 76,639.73. Both builds now stop at the front of the ship on the same approach. A separate stock tent test
+checks that projectiles pass through the empty space above the sloped roof.
+
+A generated Free for All round ran through the native LAN menus with two players. After one player
+self-destructed, the host completed the round and the guest failed it. Both debriefs showed scores of 0 and −1.

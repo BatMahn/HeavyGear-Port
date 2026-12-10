@@ -57,6 +57,28 @@ static void check_structure_wreck(world *w)
     CHECK(0, "mission 1 contains the destructible radio mast");
 }
 
+static void check_scenery_contact(world *w)
+{
+    const mission *m = world_mission(w);
+    for (int i = 0; i < m->nobj; i++) {
+        const mission_obj *obj = &m->obj[i];
+        if (obj->kind != 0 || strcmp(obj->model, "o_1tents") != 0) continue;
+        int id = world_obj_instance(w, i);
+        float lo[3], hi[3];
+        if (world_object_bounds(w, id, lo, hi) != 0) continue;
+        /* This corner beside the tent's peaked roof is inside the collision box. */
+        float from[3] = {obj->x + hi[0] - 1.0f, obj->y + hi[1] - 1.0f, obj->z + lo[2] - 40.0f};
+        float to[3] = {from[0], from[1], from[2] + 80.0f};
+        float distance = 1.0f, normal[3];
+        CHECK(!world_object_segment(w, id, from, to, &distance), "the shot ray passes beside the tent roof");
+        CHECK(world_motion_ray(w, from, to, &distance, normal) == id &&
+              fabsf(distance - 0.5f) < 0.001f && normal[2] == -1.0f,
+              "the same ray meets the tent's movement box with the correct normal");
+        return;
+    }
+    CHECK(0, "mission 1 contains an intact tent");
+}
+
 static void check_wind_turbine(world *w)
 {
     const mission *m = world_mission(w);
@@ -230,6 +252,7 @@ static void check_stock_mission_scenes(const char *game)
             CHECK(rise > 2300 && rise < 2500, "the Orca is partway to cruise altitude after half a second, rose %.2f", rise);
         }
         check_infrared(w, game);
+        check_scenery_contact(w);
         check_structure_wreck(w);
         check_wind_turbine(w);
         world_free(w);

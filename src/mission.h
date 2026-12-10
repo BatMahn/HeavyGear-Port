@@ -204,7 +204,8 @@ typedef struct {
 
 int  mission_load(mission *m, hg_archive *a, const char *name, char *err, size_t errlen);
 /* local_blocks matches the per-record transform scope of older LAN clients. */
-int  mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blocks, char *err, size_t errlen);
+enum { MISSION_LOCAL_BLOCKS = 1, MISSION_NETWORK_USERSTAR = 2 };
+int  mission_load_mode(mission *m, hg_archive *a, const char *name, int flags, char *err, size_t errlen);
 /* the engine's turn matrix (0x10051fb0, order 0): pitch ax, yaw ay, roll az in degrees -> Ry Rx Rz, rows */
 void mission_rot(float ax, float ay, float az, float r[9]);
 void mission_rot_mul(const float a[9], const float b[9], float out[9]);

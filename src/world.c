@@ -571,14 +571,14 @@ static int load_palette(hg_archive *a, const char *name, uint8_t dst[256][3])
     return valid;
 }
 
-world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks, char *err, size_t errlen)
+world *world_load_mode(hg_archive *a, const char *mission_name, int flags, char *err, size_t errlen)
 {
     world *w = calloc(1, sizeof *w);
     if (!w) { snprintf(err, errlen, "Could not allocate mission state"); return NULL; }
     w->d3d_grey = 1;
     w->dyn_lights = 1;
     w->a = a;
-    if (mission_load_mode(&w->m, a, mission_name, local_blocks, err, errlen)) { free(w); return NULL; }
+    if (mission_load_mode(&w->m, a, mission_name, flags, err, errlen)) { free(w); return NULL; }
     for (int k = 0; k < 3; k++) { w->gmin[k] = 1e30f; w->gmax[k] = -1e30f; }
     w->inst_capacity = w->m.nobj ? w->m.nobj : 1;
     w->inst = malloc((size_t)w->inst_capacity * sizeof *w->inst);

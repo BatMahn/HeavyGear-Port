@@ -245,9 +245,20 @@ static void show(mps *m, shell *sh, int state)
     }
 }
 
-static int mission_briefing(mps *m, int type, unsigned seed, int launch)
+static int cooperative_roster(const mps *m, int type)
 {
-    rmg r = {.mode = 2, .type = type, .seed = seed}; /* 0x1006540f: the multiplayer 'M' templates. */
+    if (type == 0xd || !m->n) return 0;
+    net_player players[NET_MAX_PLAYERS];
+    int count = net_players(m->n, players);
+    for (int i = 0; i < count; i++)
+        if (roster_faction(m, players[i].id) != m->southern) return 0;
+    return count > 0;
+}
+
+static int mission_briefing(mps *m, int type, unsigned seed, int cooperative, int launch)
+{
+    /* Retail's same-faction LAN rounds use the 'C' templates with USERSTAR and COMPUT01. */
+    rmg r = {.mode = cooperative ? 1 : 2, .type = type, .seed = seed, .p5 = cooperative && m->southern};
     int ok = launch ? rmg_generate(&r, m->a) : rmg_preview(&r, m->a);
     snprintf(m->preview, sizeof m->preview, "%s", ok ? r.brf.summary : "No briefing is available.");
     if (ok && launch) {
@@ -287,7 +298,8 @@ static void send_briefing(mps *m, int who)
 static void change_mission(mps *m)
 {
     m->ms_seed = net_ms() ^ (0x5a17u + ++m->preview_rev * 3571u);
-    mission_briefing(m, types[m->type_i], m->ms_seed, 0);
+    int type = types[m->type_i];
+    mission_briefing(m, type, m->ms_seed, cooperative_roster(m, type), 0);
     send_briefing(m, 0);
 }
 
@@ -335,6 +347,8 @@ static void send_factions(mps *m)
     if (net_send(m->n, 0, 1, message, 6 + 3 * count)) return;
     m->faction_revision = revision;
     m->factions_dirty = 0;
+    int type = types[m->type_i];
+    mission_briefing(m, type, m->ms_seed, cooperative_roster(m, type), 0);
 }
 
 static void receive_factions(mps *m, const unsigned char *message, int size)
@@ -350,6 +364,8 @@ static void receive_factions(mps *m, const unsigned char *message, int size)
         m->guest[i].regeneration = faction <= 1;
         m->guest[i].southern = faction == 1;
     }
+    if (m->preview_rev && !m->have_ms)
+        mission_briefing(m, m->ms_type, m->ms_seed, cooperative_roster(m, m->ms_type), 0);
 }
 
 static void pick_gear(mps *m, shell *sh, int step)
@@ -398,11 +414,11 @@ static int load_round_gears(mps *m, const unsigned char *msg, int size)
     int n = msg[7];
     int end = 8 + 3 * n;
     if (n < 1 || n > NET_MAX_PLAYERS || (size != end &&
-        (size != end + 1 || (msg[end] != NET_RULES_STOCK && msg[end] != NET_RULES_REGENERATION)))) return 0;
+        (size != end + 1 || msg[end] < NET_RULES_STOCK || msg[end] > NET_RULES_COOPERATIVE))) return 0;
     if (size > end) m->round_rules = msg[end];
     for (int i = 0; i < n; i++) {
         int id = rd_u16(msg + 8 + i * 3), encoded = msg[10 + i * 3];
-        int gear = m->round_rules == NET_RULES_REGENERATION ? encoded & NET_GEAR_INDEX_MASK : encoded;
+        int gear = m->round_rules >= NET_RULES_REGENERATION ? encoded & NET_GEAR_INDEX_MASK : encoded;
         if (!id || gear >= m->gear_count || !m->gear_names[gear][0]) return 0;
         m->round_ids[i] = id;
         m->round_gears[i] = (unsigned char)encoded;
@@ -464,7 +480,8 @@ int mps_tick(mps *m, shell *sh, int state)
                    rd_u32(b + 7) > m->preview_rev) {
             m->preview_rev = rd_u32(b + 7);
             m->ms_type = b[2];
-            mission_briefing(m, m->ms_type, rd_u32(b + 3), 0);
+            m->ms_seed = rd_u32(b + 3);
+            mission_briefing(m, m->ms_type, m->ms_seed, cooperative_roster(m, m->ms_type), 0);
         } else if (state == 0x2f && from == 1 && l == 4 && b[0] == 'M' && b[1] == 'R') {
             if (b[2] < 2 || b[2] > NET_MAX_ROUNDS || b[3] < m->mission_number || b[3] > b[2]) continue;
             const int resend_ready = m->ready && m->count == 1;
@@ -511,7 +528,8 @@ int mps_tick(mps *m, shell *sh, int state)
     show(m, sh, state);
     if (state == 0x2f && net_started(m->n) > 0 && m->have_ms &&
         net_round_number(m->n) == (m->count > 1 ? m->mission_number : 0)) {
-        if (!gear_roster_matches(m) || !mission_briefing(m, m->ms_type, m->ms_seed, 1)) {
+        int cooperative = m->round_rules == NET_RULES_COOPERATIVE;
+        if (!gear_roster_matches(m) || !mission_briefing(m, m->ms_type, m->ms_seed, cooperative, 1)) {
             snprintf(m->lobby_error, sizeof m->lobby_error, "The mission couldn't be generated.");
             return 0x24;
         }
@@ -584,7 +602,8 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
             if (!m->guest[j].regeneration) all_regenerate = 0;
         }
         int ty = types[m->type_i];
-        if (!mission_briefing(m, ty, m->ms_seed, 1)) {
+        int cooperative = all_rules && all_regenerate && cooperative_roster(m, ty);
+        if (!mission_briefing(m, ty, m->ms_seed, cooperative, 1)) {
             chat_add(m, "The mission couldn't be generated.");
             show(m, sh, 0x2e);
             return -1;
@@ -602,7 +621,8 @@ int mps_action(mps *m, shell *sh, int act, int dir, const char *text)
                 if (all_rules && all_regenerate && roster_faction(m, id) == 1) gear |= NET_GEAR_SOUTH;
                 b[bytes++] = (unsigned char)gear;
             }
-            if (all_rules) b[bytes++] = all_regenerate ? NET_RULES_REGENERATION : NET_RULES_STOCK;
+            if (all_rules)
+                b[bytes++] = cooperative ? NET_RULES_COOPERATIVE : all_regenerate ? NET_RULES_REGENERATION : NET_RULES_STOCK;
         }
         load_round_gears(m, b, bytes);
         if (series) b[bytes++] = (unsigned char)m->mission_number;

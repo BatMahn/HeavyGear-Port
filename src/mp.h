@@ -22,6 +22,8 @@
  *   internal is gone; the receiver (0x10033a8a) shows the level and destroys the zones flagged.
  * - "KI" (0xc, reliable, 0x10035088): +2 ten bytes, the sender's deaths by each vehicle (0x1028cc2c[killer][victim],
  *   shorts, 10 x 10); 0x10035105 scores each vehicle: its kills of vehicles of other groups less those of its own.
+ *   In current rounds KI names the victim at +2 and carries a u16 count for each vehicle starting at +3.
+ *   The machine simulating the victim submits its totals. The host sends totals for AI vehicles.
  *   In rounds with regeneration, the port's RP grant contains the spawn position and the shared team allowance.
  *   DA carries the current damage snapshot and a life number. WE carries the same life number at its end.
  * - "GO" (2): a joiner tells the master it is in (0x10035673); the master, once every player's is in, sends it to
@@ -86,7 +88,7 @@ void mp_tick(mp *m, combat_shots *s, const float player_aim[3]);
 int  mp_remote(const mp *m, int unit);
 /* Copy the remote unit's last received aim point, if it has one. */
 int  mp_remote_aim(const mp *m, int unit, float aim[3]);
-/* the local player's vehicle destroyed by `owner` (a unit, -1 none): counts the death, sends KI */
+/* Count a locally simulated vehicle's death by owner (a unit, -1 none) and send KI. */
 void mp_killed(mp *m, int victim, int owner);
 /* the mission is over here: tell the others (EG) */
 void mp_end(mp *m);
@@ -94,8 +96,9 @@ void mp_end(mp *m);
 int  mp_ended(const mp *m);
 /* the scores (0x10035105) by slot */
 int  mp_score(const mp *m, int slot);
-int  mp_enemy_kills(const mp *m, int slot);
-int  mp_score_visible(const mp *m, int slot);
+int  mp_enemy_kills(const mp *m, int slot, int local_ai_kills);
+int  mp_score_count(const mp *m);
+const char *mp_score_entry(const mp *m, int row, int *points);
 /* Return the next live player unit in roster order, or -1 if nobody remains. */
 int  mp_next_spectator_target(const mp *m, int unit);
 const char *mp_name(const mp *m, int slot);

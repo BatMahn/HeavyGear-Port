@@ -49,7 +49,7 @@ typedef struct {
     int  remote;          /* simulated elsewhere */
     int  last_clock;      /* the newest DA clock taken (0x107caba0) */
     unsigned last_ms;     /* when its last DA came (0x107cab60) */
-    int  dropped, dead_seen;
+    int  dropped, dead_seen, scores_pending;
     unsigned life;
     int  wants_replacement, formation_slot;
     unsigned pose_fall;    /* last transmitted fall phase */
@@ -77,7 +77,7 @@ struct mp {
     int me_slot, nplayers;
     int round_number;
     int groups;                       /* authored multiplayer objective groups, 0 for legacy rounds */
-    int regeneration, local_regenerated;
+    int cooperative, regeneration, local_regenerated;
     int replacements[16];             /* shared by each authored team */
     mp_initial_gear initial[NET_MAX_PLAYERS];
     objectives *goals;
@@ -97,8 +97,7 @@ struct mp {
     float lag;                         /* 0x107cb42c */
     int now_clock;                     /* this machine's sim clock as the frame began */
     int nwe;
-    int ki_pending;
-    short d[NET_MAX_PLAYERS][NET_MAX_PLAYERS];   /* 0x1028cc2c: deaths [killer][victim] */
+    unsigned short deaths[UNITS_MAX][UNITS_MAX];   /* 0x1028cc2c: [killer][victim], by wire index */
     char kill_text[KILL_TEXT_COUNT][48];
     char msg[96];
     int have_msg;
@@ -279,9 +278,11 @@ mp *mp_open(net *n, units *us, world *w, hg_archive *a, int base, const unsigned
     }
     load_kill_text(m);
     const mission *scene = world_mission(w);
+    m->cooperative = stock_rules == NET_RULES_COOPERATIVE;
     /* Alternate Strike, Pursue, Capture and Rear Area Raid templates use an ambush formation for team two. */
-    if (stock_rules && scene->ngroups >= 2 && !strcasecmp(scene->group_form[0], "multi") &&
-        (!strcasecmp(scene->group_form[1], "multi") || !strcasecmp(scene->group_form[1], "ambush"))) {
+    int network_template = scene->ngroups >= 2 && !strcasecmp(scene->group_form[0], "multi") &&
+        (!strcasecmp(scene->group_form[1], "multi") || !strcasecmp(scene->group_form[1], "ambush"));
+    if (stock_rules && (m->cooperative || network_template)) {
         m->groups = scene->ngroups;
         m->regeneration = stock_rules >= NET_RULES_REGENERATION;
         for (int g = 0; g < m->groups; g++) m->replacements[g] = TEAM_REPLACEMENTS;
@@ -316,6 +317,7 @@ int  mp_count(const mp *m) { return m->nplayers; }
 int  mp_template_groups(const mp *m) { return m->groups; }
 int mp_group(const mp *m, int slot)
 {
+    if (m->cooperative) return 0;
     if (m->regeneration && m->groups == 2)
         return !!((m->stock_gears[slot] ^ m->stock_gears[0]) & NET_GEAR_SOUTH);
     return m->groups ? slot % m->groups : 15 - slot;
@@ -343,7 +345,14 @@ void mp_bind_goals(mp *m, objectives *o, const obj_world *ops, structures *st)
         m->v[m->base + slot].formation_slot = u->slot;
         int g = mp_group(m, slot);
         if (!u->slot) m->us->lead[g] = id;
-        objectives_add_network_player(o, g, u->gps);
+        objectives_add_network_player(o, g, u->gps, m->cooperative);
+    }
+    if (m->cooperative) {
+        for (int i = 0; i < m->base; i++) {
+            const unit *u = &m->us->u[m->v[i].unit];
+            if (u->placed && o->m->mtbl[u->group].present)
+                o->network_groups |= 1u << u->group;
+        }
     }
 }
 
@@ -360,9 +369,11 @@ void mp_mine_contact(mp *m, int target, int mover)
         m->mine_contact[target] = (unsigned char)(wire < 0 ? 0xff : wire + 1);
 }
 
+static int free_for_all(const mp *m) { return !m->cooperative && m->groups > 2; }
+
 static int has_replacement(const mp *m, int slot)
 {
-    return m->regeneration && (m->groups > 2 || m->replacements[mp_group(m, slot)] > 0);
+    return m->regeneration && (free_for_all(m) || m->replacements[mp_group(m, slot)] > 0);
 }
 
 int mp_unit_out(const mp *m, int unit)
@@ -381,17 +392,20 @@ int mp_goals_tick(mp *m, int clock)
         int active[16] = {0};
         unsigned groups = o->network_groups;
         for (int g = 0; g < m->groups; g++) if (groups & (1u << g)) m->us->lead[g] = -1;
-        for (int slot = 0; slot < m->nplayers; slot++) {
-            int id = m->v[m->base + slot].unit;
+        for (int i = m->cooperative ? 0 : m->base; i < m->nv; i++) {
+            int id = m->v[i].unit;
             if (id < 0) continue;
             const unit *u = &m->us->u[id];
+            if (!(groups & (1u << u->group))) continue;
             if (!mp_unit_out(m, id)) active[u->group] = 1;
             if (u->placed && !u->cb.dead && m->us->lead[u->group] < 0) m->us->lead[u->group] = id;
         }
         objectives_tick(o, clock, m->goal_ops, m->us->pgroup);
+        /* Co-op uses the pilots' outcome. The computer's objectives still drive its actions. */
+        unsigned result_groups = m->cooperative ? groups & 1u : groups;
         int live_groups = 0, wins = 0;
         for (int g = 0; g < m->groups; g++) {
-            if (!(groups & (1u << g)) || !active[g]) continue;
+            if (!(result_groups & (1u << g)) || !active[g]) continue;
             int state = o->gstate[g];
             if (state == GROUP_RUNNING || state == GROUP_WON) {
                 live_groups++;
@@ -399,16 +413,16 @@ int mp_goals_tick(mp *m, int clock)
             }
         }
         /* In team missions a surviving squad still has to finish its authored goals. */
-        const int free_for_all = m->groups > 2;
-        if (wins || live_groups <= free_for_all) {
+        const int each_for_itself = free_for_all(m);
+        if (wins || live_groups <= each_for_itself) {
             m->goals_finished = 1;
             for (int g = 0; g < m->groups; g++) {
-                if (!(groups & (1u << g))) continue;
+                if (!(result_groups & (1u << g))) continue;
                 int state = o->gstate[g];
                 int win = active[g] && (state == GROUP_WON || (!wins && state == GROUP_RUNNING));
                 o->gstate[g] = win ? GROUP_WON : state == GROUP_TIMEOUT ? GROUP_TIMEOUT : GROUP_LOST;
                 o->gend[g] = o->now;
-                if (free_for_all && o->m->mtbl[g].nobj > 1 && objectives_type(o, g, 1) == 0x200) {
+                if (each_for_itself && o->m->mtbl[g].nobj > 1 && objectives_type(o, g, 1) == 0x200) {
                     o->st[g][1].state = win ? OBJ_DONE : OBJ_FAILED;
                     o->st[g][1].end = o->now;
                     if (m->goal_ops->announce) m->goal_ops->announce(m->goal_ops->ctx, g, 1, o->st[g][1].state);
@@ -661,7 +675,7 @@ static void grant_replacements(mp *m)
         int group = mp_group(m, slot);
         unsigned char b[REGEN_BYTES] = {'R', 'P', (unsigned char)slot};
         p32(b + 3, (int)(v->life + 1));
-        b[7] = m->groups > 2 ? 0xff : (unsigned char)(m->replacements[group] - 1);
+        b[7] = free_for_all(m) ? 0xff : (unsigned char)(m->replacements[group] - 1);
         for (int k = 0; k < 3; k++) p32(b + 8 + 4 * k, wire_int(roundf(at[k])));
         p16(b + 20, (int)(remainderf(yaw, 360.0f) * 64.0f));
         if (!mp_send(m, 0, 1, b, sizeof b)) {
@@ -778,14 +792,23 @@ static void send_dm(mp *m, int wi)
         memcpy(v->dm, b + 5, GEAR_ZONES);
 }
 
-static void send_ki(mp *m)
+static int send_ki(mp *m, int victim)
 {
-    if (m->me_slot < 0) return;
-    unsigned char b[0xc];
-    memset(b, 0, sizeof b);
-    b[0] = 'K'; b[1] = 'I';
-    for (int k = 0; k < m->nplayers && k < 10; k++) b[2 + k] = (unsigned char)m->d[k][m->me_slot];
-    m->ki_pending = mp_send(m, 0, 1, b, sizeof b) != 0;
+    if (m->regeneration) {
+        unsigned char b[3 + 2 * UNITS_MAX] = {'K', 'I', (unsigned char)victim};
+        for (int k = 0; k < m->nv; k++) p16(b + 3 + 2 * k, m->deaths[k][victim]);
+        return mp_send(m, 0, 1, b, 3 + 2 * m->nv);
+    }
+    unsigned char b[0xc] = {'K', 'I'};
+    for (int k = 0; k < m->nplayers; k++)
+        b[2 + k] = (unsigned char)m->deaths[m->base + k][victim];
+    return mp_send(m, 0, 1, b, sizeof b);
+}
+
+static void send_pending_scores(mp *m)
+{
+    for (int i = 0; i < m->nv; i++)
+        if (m->v[i].scores_pending && send_ki(m, i) == 0) m->v[i].scores_pending = 0;
 }
 
 static void send_mine_contacts(mp *m)
@@ -955,11 +978,24 @@ static void take_dm(mp *m, const unsigned char *b, int len, int from)
 
 static void take_ki(mp *m, const unsigned char *b, int len, int from)
 {
-    int s = slot_of_id(m, from);
-    if (len < 0xc || s < 0) return;
     /* A delayed snapshot cannot erase a kill from the victim's round totals. */
-    for (int k = 0; k < m->nplayers && k < 10; k++)
-        if (b[2 + k] > m->d[k][s]) m->d[k][s] = b[2 + k];
+    if (m->regeneration) {
+        if (len != 3 + 2 * m->nv) return;
+        int victim = b[2];
+        if (!owns_vehicle(m, victim, from)) return;
+        for (int k = 0; k < m->nv; k++) {
+            int deaths = g16(b + 3 + 2 * k);
+            if (deaths > m->deaths[k][victim]) m->deaths[k][victim] = (unsigned short)deaths;
+        }
+    } else {
+        int slot = slot_of_id(m, from);
+        if (len < 0xc || slot < 0) return;
+        int victim = m->base + slot;
+        for (int k = 0; k < m->nplayers; k++) {
+            unsigned short *deaths = &m->deaths[m->base + k][victim];
+            if (b[2 + k] > *deaths) *deaths = b[2 + k];
+        }
+    }
 }
 
 static void take_mine_contact(mp *m, int from, int index)
@@ -1104,7 +1140,7 @@ void mp_frame(mp *m, int sim_clock, int *clock_out, const sim_control *player)
         }
         send_goals(m);
         send_mine_contacts(m);
-        if (m->ki_pending) send_ki(m);
+        send_pending_scores(m);
         /* the silent ones (0x10031a86: 0x38e ms): hidden and dropped */
         for (int i = 0; i < m->nv; i++) {
             mpv *v = &m->v[i];
@@ -1171,11 +1207,12 @@ void mp_killed(mp *m, int victim, int owner)
     int wv = wire_of_unit(m, victim), wo = owner >= 0 ? wire_of_unit(m, owner) : -1;
     if (wv < 0 || m->v[wv].remote) return;
     m->v[wv].attacker = wo;
-    int vs = m->v[wv].slot, ks = wo >= 0 ? m->v[wo].slot : -1;
-    if (vs >= 0) {
-        if (ks < 0) ks = vs;   /* no player struck it: counted as its own */
-        m->d[ks][vs]++;        /* 0x10059e9d */
-        send_ki(m);
+    if (m->regeneration || wv >= m->base) {
+        int killer = wo < 0 || (!m->regeneration && wo < m->base) ? wv : wo;
+        unsigned short *deaths = &m->deaths[killer][wv];
+        unsigned limit = m->regeneration ? USHRT_MAX : UCHAR_MAX;
+        if (*deaths < limit) ++*deaths;
+        m->v[wv].scores_pending = send_ki(m, wv) != 0;
     }
     say_death(m, wv, wo);
 }
@@ -1183,6 +1220,7 @@ void mp_killed(mp *m, int victim, int owner)
 void mp_end(mp *m)
 {
     if (m->ended || (m->groups && !net_is_host(m->n))) return;
+    send_pending_scores(m);
     send_goals(m);
     unsigned char g[3] = {'E', 'G', 'R'};
     if (mp_send(m, 0, 1, g, m->goals_finished ? 3 : 2)) return;
@@ -1192,25 +1230,46 @@ void mp_end(mp *m)
 
 int mp_ended(const mp *m) { return m->ended; }
 
-int mp_score(const mp *m, int slot)
+static int score_group(const mp *m, int vehicle)
 {
-    /* 0x10035105: a vehicle's kills of the other groups' vehicles, less those of its own group's (itself too) */
-    int sc = 0;
-    for (int c = 0; c < m->nplayers; c++) sc += mp_group(m, c) == mp_group(m, slot) ? -m->d[slot][c] : m->d[slot][c];
-    return sc;
+    const mpv *v = &m->v[vehicle];
+    return v->slot >= 0 ? mp_group(m, v->slot) : m->us->u[v->unit].group;
 }
 
-int mp_enemy_kills(const mp *m, int slot)
+/* 0x10035105: kills of the other groups' vehicles less those of the shooter's own group. */
+static int vehicle_score(const mp *m, int vehicle)
 {
-    int group = mp_group(m, slot), kills = 0;
-    for (int i = 0; i < m->nplayers; i++)
-        if (mp_group(m, i) != group) kills += m->d[slot][i];
+    int group = score_group(m, vehicle), score = 0;
+    for (int i = m->regeneration ? 0 : m->base; i < m->nv; i++) {
+        if (m->v[i].unit < 0) continue;
+        int kills = m->deaths[vehicle][i];
+        score += score_group(m, i) == group ? -kills : kills;
+    }
+    return score;
+}
+
+int mp_score(const mp *m, int slot) { return vehicle_score(m, m->base + slot); }
+
+int mp_enemy_kills(const mp *m, int slot, int local_ai_kills)
+{
+    int group = mp_group(m, slot), kills = m->regeneration ? 0 : local_ai_kills;
+    for (int i = m->regeneration ? 0 : m->base; i < m->nv; i++)
+        if (m->v[i].unit >= 0 && score_group(m, i) != group) kills += m->deaths[m->base + slot][i];
     return kills;
 }
 
-int mp_score_visible(const mp *m, int slot)
+int mp_score_count(const mp *m) { return m->regeneration ? m->nv : m->nplayers; }
+
+const char *mp_score_entry(const mp *m, int row, int *points)
 {
-    return slot >= 0 && slot < m->nplayers && !m->v[m->base + slot].dropped;
+    if (row < 0 || row >= mp_score_count(m)) return NULL;
+    int vehicle = row < m->nplayers ? m->base + row : row - m->nplayers;
+    const mpv *v = &m->v[vehicle];
+    if (v->dropped || v->unit < 0) return NULL;
+    const unit *u = &m->us->u[v->unit];
+    if (!u->placed || (u->vflags & 0x4800)) return NULL;
+    *points = vehicle_score(m, vehicle);
+    return v->slot >= 0 ? m->pl[v->slot].name : "Gear";
 }
 
 int mp_next_spectator_target(const mp *m, int current)

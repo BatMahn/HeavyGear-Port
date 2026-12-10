@@ -69,7 +69,7 @@ int objectives_init(objectives *o, const mission *m, int player_gps, unsigned pl
      * targets) */
     int total = m->reg_seq + 1;
     for (int q = 0; q < total; q++) {
-        if (q == m->user_seq || (m->user_seq < 0 && q == m->reg_seq)) {
+        if (player_mask && (q == m->user_seq || (m->user_seq < 0 && q == m->reg_seq))) {
             /* the shell's USERSTAR (0x100ff1e6): the player's record, then a record per wingman, each +0x18 0x4006 */
             int sc = m->user_seq >= 0 ? m->user_seq + 1 : m->reg_seq;
             reg(o, "USERSTAR", sc, player_mask, OBJT_VEHICLE, player_gps);
@@ -82,13 +82,17 @@ int objectives_init(objectives *o, const mission *m, int player_gps, unsigned pl
     return 0;
 }
 
-void objectives_add_network_player(objectives *o, int group, int gps)
+void objectives_add_network_player(objectives *o, int group, int gps, int cooperative)
 {
     if (group < 0 || group >= 16 || !o->m->mtbl[group].present) return;
-    char tag[16];
-    snprintf(tag, sizeof tag, "EN%02dSTAR", group);
     o->network_groups |= 1u << group;
-    reg(o, tag, o->m->reg_seq + 1, 0x4007, OBJT_VEHICLE, gps);
+    if (cooperative) {
+        reg(o, "USERSTAR", o->m->user_seq + 1, 0x4007, OBJT_VEHICLE, gps);
+    } else {
+        char tag[16];
+        snprintf(tag, sizeof tag, "EN%02dSTAR", group);
+        reg(o, tag, o->m->reg_seq + 1, 0x4007, OBJT_VEHICLE, gps);
+    }
 }
 
 unsigned objectives_type(const objectives *o, int g, int k)

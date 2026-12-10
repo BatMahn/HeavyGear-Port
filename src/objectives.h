@@ -82,7 +82,7 @@ typedef struct {
  * 1, bit 1 slot 2; their records register after the player's with the same mask, as vehicle indices -2 / -3) */
 int  objectives_init(objectives *o, const mission *m, int player_gps, unsigned player_mask, int mates);
 /* Bind a LAN player to the authored ENnnSTAR target for its group. */
-void objectives_add_network_player(objectives *o, int group, int gps);
+void objectives_add_network_player(objectives *o, int group, int gps, int cooperative);
 void objectives_free(objectives *o);
 /* once a sim second; returns the player's group state (GROUP_*) */
 int  objectives_tick(objectives *o, int sim_ticks, const obj_world *w, int player_group);

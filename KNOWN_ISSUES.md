@@ -78,11 +78,11 @@ with the original binaries. This file tracks remaining gaps and differences.
 
 - LAN play over the port's own UDP transport: ANET2's wire format isn't traced, so the port can't play against the
   original, and only "LAN (UDP/IP)" is offered (no IPX, Internet lobby, modem or null modem).
-- Generated multiplayer rounds bind the players to the stock EN00STAR through EN07STAR objective tags in memory.
+- Generated multiplayer rounds bind the players to the stock EN00STAR through EN07STAR tags. Co-op uses USERSTAR.
   Earlier builds still use their roster-order teams when they join a mixed-version round. The port's host
   synchronizes objective progress, destroyed structures and contact-triggered mine detonations. Some special
-  networked objective cases still need coverage. The in-mission scoreboard uses the player roster and signed
-  scores from network player defeats. Retail can also list computer-controlled gears and credit local AI kills.
+  networked objective cases still need coverage. The in-mission scoreboard lists players and computer-controlled
+  Gears in current sessions. Mixed-version sessions retain their player-only score exchange.
 - The LAN lobby uses stock gear selections shared with the host at launch. Mixed-version sessions use the
   mission's default loadout. B49's password, encrypted chat, B60's channels and the death movies (state 0x4b)
   remain open. Mixed-version LAN matches use the earlier rules without regeneration.

@@ -1865,12 +1865,19 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   their opponent and shared one replacement counter. A Northern guest and Southern host started at different navs
   and used separate counters. Free For All lists everybody under allies in briefing and gives each pilot a separate
   in-mission group. The port negotiates the faction data before launch and uses it for teams, scores and replacements.
+  The two-player retail co-op Search and Destroy round loaded a 'C' template with USERSTAR and COMPUT01 rather than
+  EN00STAR and EN01STAR. The two pilots went into group 0 and two computer Gears from COMPUT01 went into group 1.
+  The port generates the 'C' template for co-op, binds all pilots to USERSTAR in memory and runs the scenario's AI objectives.
 - In multiplayer, 0x10039602 selects High and clears invulnerability after loading hgnet.cfg. The vehicle
   initialization at 0x1004e608 doubles each network vehicle's internal points, including mission AI vehicles.
 - DISPLAY_OBJECTIVES (0x1003c5d4) cycles window 13 from hidden to objectives to scores in multiplayer. At 0x100b25c1
   the score list starts one font row below the window's text origin and formats the participant name followed by the
   signed score (0x107caa60). Window 25 shows the local kill count when window 13 is hidden (0x100b3099). Both
-  local player names and the kill counter match the retail Software font pixels at 640×480.
+  local player names and the kill counter match the retail Software font pixels at 640×480. The original
+  skips flags 0x4800 and reads every remaining vehicle's name at +0x120. The original team mission showed
+  two rows named Gear after the two pilots. 0x10035105 scores a kill against another group as +1 and a kill
+  within the same group as -1. In current port sessions, each vehicle's simulation owner sends the cumulative
+  KI column by vehicle index, including the host's computer-controlled vehicles.
 - After a LAN player's destruction, 0x1003ae35 sets a delay of 0x43e ticks. Space regenerates the Gear while the
   shared team counter at vehicle +0x164 is positive (0x1003b1f8). Retail Search and Destroy began with four on each
   side, and both allies saw the same counter decrease. Free For All leaves the counter at 0xff and does not spend

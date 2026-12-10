@@ -36,7 +36,7 @@ static inline void world_view_roll(const camera *cam, float *x, float *y)
 typedef struct world world;
 
 world *world_load(hg_archive *a, const char *mission_name, char *err, size_t errlen);
-world *world_load_mode(hg_archive *a, const char *mission_name, int local_blocks, char *err, size_t errlen);
+world *world_load_mode(hg_archive *a, const char *mission_name, int flags, char *err, size_t errlen);
 void   world_free(world *w);
 /* the mission's SKYGND.PAR line (sky, lights, fog); returns 0 if found */
 int    world_set_skygnd(world *w, const char *path);

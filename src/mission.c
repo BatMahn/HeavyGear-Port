@@ -193,7 +193,8 @@ static void load_scene_task(mission *m, const bwd_chunk *chunk, const int *idxma
     }
 }
 
-static int load_rec(mission *m, hg_archive *a, const char *name, int depth, block_state *shared, char *err, size_t errlen)
+static int load_rec(mission *m, hg_archive *a, const char *name, int depth, block_state *shared, int flags,
+                    char *err, size_t errlen)
 {
     if (depth > MAX_DEPTH) return 0;
     size_t len;
@@ -230,8 +231,11 @@ static int load_rec(mission *m, hg_archive *a, const char *name, int depth, bloc
             char inc[16];
             chunk_string(inc, sizeof inc, &cc[i], 2, 10);
             for (char *p = inc; *p; p++) *p = (char)tolower((unsigned char)*p);
-            if (!strcmp(inc, "userstar") && m->user_seq < 0) m->user_seq = m->reg_seq++;
-            if (load_rec(m, a, inc, depth + 1, shared, err, errlen) < 0) goto done;
+            if (!strcmp(inc, "userstar")) {
+                if (m->user_seq < 0) m->user_seq = m->reg_seq++;
+                if (flags & MISSION_NETWORK_USERSTAR) continue;
+            }
+            if (load_rec(m, a, inc, depth + 1, shared, flags, err, errlen) < 0) goto done;
         } else if (!strcmp(t, "BLKX") && cc[i].size >= 36) {
             for (int k = 0; k < 3; k++) {
                 blocks->turn[k] = rd_i32(cc[i].data + 0x0c + k * 4);
@@ -458,7 +462,7 @@ done:
     return status;
 }
 
-int mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blocks, char *err, size_t errlen)
+int mission_load_mode(mission *m, hg_archive *a, const char *name, int flags, char *err, size_t errlen)
 {
     memset(m, 0, sizeof *m);
     m->user_seq = -1;
@@ -470,7 +474,8 @@ int mission_load_mode(mission *m, hg_archive *a, const char *name, int local_blo
     else snprintf(scn, sizeof scn, "%.*s_scn1", (int)strcspn(m->name, "_"), m->name);
     snprintf(m->scn, sizeof m->scn, "%s", scn);
     block_state blocks = {0};
-    if (load_rec(m, a, scn, 0, local_blocks ? NULL : &blocks, err, errlen) < 0) { mission_free(m); return -1; }
+    block_state *shared = flags & MISSION_LOCAL_BLOCKS ? NULL : &blocks;
+    if (load_rec(m, a, scn, 0, shared, flags, err, errlen) < 0) { mission_free(m); return -1; }
     /* The palette for the starting time of day: 0x10030611 fades to the slot of 0x10110060[time of day] (dawn 4,
      * day 0, dusk 4, night 8) - from black (slot 16, 0x100b96b7) over 0x16a ticks at the start. The time of day
      * moves on with the mission clock (0x100304f4: hours of day_length / 24; dawn from 5, day 7, dusk 17, night 19),

@@ -12,8 +12,8 @@ Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
   own result time on the objectives display.
 - Apply retail multiplayer durability and turn off invulnerability in LAN matches.
 - Host a LAN series of one to ten missions. Continue returns the same players to briefing until the series is complete.
-- Restore the LAN kill counter and cycle through objectives and player scores with F12.
-- Group LAN pilots by their faction in team missions and restore the computer-opponent entry for co-op briefings.
+- Restore the LAN kill counter and cycle through objectives and scores with F12. The scoreboard counts computer-controlled Gears and their kills.
+- Group LAN pilots by faction and use the original co-op missions and computer opponents when all pilots share a faction.
 - Regenerate destroyed Gears with Space in LAN matches. Teams have four replacements and Free For All
   has unlimited replacements. When they run out, Space follows surviving players. Ctrl+Q exits to debrief.
 - Squad mates accept Attack My Target and Defend My Target orders for buildings. Scout uses the selected waypoint, and

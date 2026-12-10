@@ -1220,13 +1220,16 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     hg_controller controller = {.profile = &keys.stick};
     SDL_Window *win = SDL_GetRenderWindow(ren);
     char err[256];
-    world *w = world_load_mode(a, scene, netg && !stock_rules, err, sizeof err);
+    int cooperative = stock_rules == NET_RULES_COOPERATIVE;
+    int load_flags = cooperative ? MISSION_NETWORK_USERSTAR : netg && !stock_rules ? MISSION_LOCAL_BLOCKS : 0;
+    world *w = world_load_mode(a, scene, load_flags, err, sizeof err);
     if (!w) { fprintf(stderr, "%s\n", err); return MISSION_ERROR; }
     /* the objectives; the player's GPS record would be USERSTAR's, flags 0x4006 (the shell's, 0x100ff1e6) */
     objectives obj;
     int mates = 0;   /* the wingmen the launch writes into USERSTAR (registered there as targets, 0x100ff1e6) */
     for (int i = 0; sq && i < 2; i++) if (sq->pilot[i] >= 0 && sq->gear[i][0]) mates |= 1 << i;
-    if (objectives_init(&obj, world_mission(w), -1, 0x4007, mates)) {
+    unsigned player_mask = cooperative ? 0 : 0x4007;
+    if (objectives_init(&obj, world_mission(w), -1, player_mask, mates)) {
         fprintf(stderr, "Could not allocate mission objectives.\n");
         world_free(w);
         return MISSION_ERROR;
@@ -2598,10 +2601,12 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             }
             if (mpg && !menu && mp_started(mpg)) {
                 if (show_obj == 2) {
-                    for (int i = 0; i < mp_count(mpg) && hs.nscores < HUD_MAX_SCORES; i++) {
-                        if (!mp_score_visible(mpg, i)) continue;
-                        hs.scores[hs.nscores].name = mp_name(mpg, i);
-                        hs.scores[hs.nscores++].points = mp_score(mpg, i);
+                    for (int i = 0; i < mp_score_count(mpg) && hs.nscores < HUD_MAX_SCORES; i++) {
+                        int points;
+                        const char *name = mp_score_entry(mpg, i, &points);
+                        if (!name) continue;
+                        hs.scores[hs.nscores].name = name;
+                        hs.scores[hs.nscores++].points = points;
                     }
                 } else if (!show_obj && !pcp->dead) {
                     hs.show_kills = 1;
@@ -2895,7 +2900,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     if (mpg) {   /* the scores (0x10035105) */
         mp_end(mpg);
         mp_outcome = outcome;
-        mission_stats.kills += mp_enemy_kills(mpg, mp_slot(mpg));
+        mission_stats.kills = mp_enemy_kills(mpg, mp_slot(mpg), mission_stats.kills);
         mp_results[0] = 0;
         for (int k = 0; k < mp_count(mpg); k++) {
             printf("mp score %d %s %d\n", k, mp_name(mpg, k), mp_score(mpg, k));

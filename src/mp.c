@@ -971,6 +971,11 @@ int mp_enemy_kills(const mp *m, int slot)
     return kills;
 }
 
+int mp_score_visible(const mp *m, int slot)
+{
+    return slot >= 0 && slot < m->nplayers && !m->v[m->base + slot].dropped;
+}
+
 const char *mp_name(const mp *m, int slot) { return slot >= 0 && slot < m->nplayers ? m->pl[slot].name : ""; }
 
 const char *mp_message(mp *m)

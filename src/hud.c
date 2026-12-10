@@ -785,6 +785,23 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     if (st->objlist) {
         screen_window(h, center);
         objectives_list(h, st);
+    } else if (st->nscores) {
+        /* Window 13 begins the score list one font row below its text origin (0x100b25c1). */
+        screen_window(h, left);
+        const int *r = h->wr[13];
+        window(h, r[0], r[1], r[2], r[3]);
+        int x = r[0] + h->hot[13][0], y = r[1] + h->hot[13][1];
+        for (int i = 0; i < st->nscores; i++) {
+            y += h->font.height;
+            snprintf(buf, sizeof buf, "%s: %d", st->scores[i].name, st->scores[i].points);
+            text(h, x, y, buf, 0x0c);
+        }
+    } else if (st->show_kills) {
+        screen_window(h, left);
+        const int *r = h->wr[25];
+        window(h, r[0], r[1], r[2], r[3]);
+        snprintf(buf, sizeof buf, "Kills: %d", st->kills);
+        text(h, r[0] + h->hot[25][0], r[1] + h->hot[25][1], buf, 0x09);
     }
     screen_window(h, 0);
 

@@ -245,7 +245,8 @@ or Esc to cancel. The mission continues while you type. Team missions alternate 
 lobby order. Each group starts at its own waypoint and has its own objectives. In Free For All the last surviving
 player wins. When hosting, set **Total Missions** to play up to ten missions in one session. **Continue** returns
 to briefing between missions, where everyone can change loadouts before the host launches again. All players need
-a port version that supports mission series when the total is greater than one.
+a port version that supports mission series when the total is greater than one. F12 cycles through the current
+objectives, player scores and the normal cockpit view.
 
 In the gear editor, select a torso, head, arm or leg on the model and open Details to change its internals.
 Accept applies the edits to the design. Accept again on the editor screen to save the design and select it

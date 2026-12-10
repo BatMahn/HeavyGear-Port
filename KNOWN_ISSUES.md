@@ -81,7 +81,8 @@ with the original binaries. This file tracks remaining gaps and differences.
 - Generated multiplayer rounds bind the players to the stock EN00STAR through EN07STAR objective tags in memory.
   Team missions assign the two groups in lobby order. Mixed versions retain the older round rules. The port's host
   synchronizes objective progress, destroyed structures and contact-triggered mine detonations. Some special
-  networked objective cases still need coverage.
+  networked objective cases still need coverage. The in-mission scoreboard uses the player roster and signed
+  scores from network player defeats. Retail can also list computer-controlled gears and credit local AI kills.
 - The LAN lobby uses stock gear selections shared with the host at launch. Mixed-version sessions use the
   mission's default loadout. B49's password, encrypted chat, B60's channels and the death movies (state 0x4b)
   remain open. Lobby chat uses the port's own tags. Mission chat uses CH for public and direct messages. The sim's

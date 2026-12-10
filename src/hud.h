@@ -21,6 +21,7 @@ enum { HUD_RADAR_FRIEND, HUD_RADAR_ENEMY, HUD_RADAR_NEUTRAL, HUD_RADAR_NAV, HUD_
 
 #define HUD_MAX_CONTACTS 96
 #define HUD_MAX_OBJECTIVES 64
+#define HUD_MAX_SCORES 10
 #define HUD_MENU_MAX 9
 enum { HUD_MENU_ITEM = 5, HUD_MENU_SPACER = 3, HUD_MENU_EXIT = 6 };
 enum { HUD_MENU_SLIDER = 1, HUD_MENU_CHOICE = 2 };
@@ -98,6 +99,10 @@ typedef struct {
     int   nobjl;
     struct { int order; const char *text; int state; } objl[HUD_MAX_OBJECTIVES];
     const char *time_line;
+    /* The multiplayer score list shares window 13. The personal kill count uses window 25. */
+    int   nscores;
+    struct { const char *name; int points; } scores[HUD_MAX_SCORES];
+    int   show_kills, kills;
 } hud_state;
 
 /* faction 0 North (the HN... shapes), 1 South (HS...) */

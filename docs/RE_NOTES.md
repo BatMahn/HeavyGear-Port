@@ -1862,6 +1862,10 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   building the mission. Older port clients participate using the mission's default gear.
 - In multiplayer, 0x10039602 selects High and clears invulnerability after loading hgnet.cfg. The vehicle
   initialization at 0x1004e608 doubles each network vehicle's internal points, including mission AI vehicles.
+- DISPLAY_OBJECTIVES (0x1003c5d4) cycles window 13 from hidden to objectives to scores in multiplayer. At 0x100b25c1
+  the score list starts one font row below the window's text origin and formats the participant name followed by the
+  signed score (0x107caa60). Window 25 shows the local kill count when window 13 is hidden (0x100b3099). Both
+  local player names and the kill counter match the retail Software font pixels at 640×480.
 - The objective end check (0x1006932f) distinguishes a group winning from all groups being decided. The network
   end check at 0x10032570 also ends the round once all vehicles are out. A surviving team still has its outstanding
   objectives to complete.

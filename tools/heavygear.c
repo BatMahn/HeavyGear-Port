@@ -8,7 +8,7 @@
  *   HG_MISSION=m01_scn1 / HG_MOVIE=ZL_CUT01   straight into a mission / play a cutscene first
  * In a mission: the player's gear (1-9 / 0 throttle, Left / Right turn, W skates, S stands, mouse drag looks; Ctrl+`
  * free camera, Ctrl+L renderer, F11 HUD). GAMEKEY.MAP's F1 is the mission channel, F2-F7 select squad mates and
- * F12 shows objectives. Esc opens the sim's main menu
+ * F12 shows objectives or multiplayer scores. Esc opens the sim's main menu
  * (src/escmenu.h: abort, flee), Ctrl+F12 a success (the mission ends by itself when its objectives decide it).
  */
 #include "../src/escmenu.h"
@@ -1756,8 +1756,11 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     menu = 0;
                     continue;
                 }
-                /* F12 DISPLAY_OBJECTIVES (0x1003b3ba command 0x59) toggles the objectives display (window 13) */
-                if (action == KEY_OBJECTIVES) { show_obj = !show_obj; continue; }
+                /* DISPLAY_OBJECTIVES cycles through a score list in multiplayer (0x1003c5d4). */
+                if (action == KEY_OBJECTIVES) {
+                    if (!repeat && show_hud && rdr.hud) show_obj = (show_obj + 1) % (mpg ? 3 : 2);
+                    continue;
+                }
                 if (kc == SDLK_F12 && ctrl) { run = 0; result = 1; }
                 if (kc == SDLK_L && ctrl && !repeat) sw = world_set_software(w, !sw);
                 if ((action == KEY_INFRARED || action == KEY_LOW_LIGHT) && !repeat && !free_cam && started == 2 && !pcp->dead) {
@@ -2509,7 +2512,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 hs.menu[6].type = HUD_MENU_EXIT;
                 hs.menu[6].text = "(Esc to exit)";
             }
-            if (show_obj && has_mtbl && !menu) {
+            if (show_obj == 1 && has_mtbl && !menu) {
                 hs.objlist = 1;
                 hs.nobjl = 0;
                 for (int k = 0; k < msn->mtbl[objective_group].nobj && hs.nobjl < HUD_MAX_OBJECTIVES; k++) {
@@ -2538,6 +2541,18 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                              "Out of time at ", e / 3600, e % 3600 / 60, e % 60);
                 }
                 hs.time_line = tl;
+            }
+            if (mpg && !menu && mp_started(mpg)) {
+                if (show_obj == 2) {
+                    for (int i = 0; i < mp_count(mpg) && hs.nscores < HUD_MAX_SCORES; i++) {
+                        if (!mp_score_visible(mpg, i)) continue;
+                        hs.scores[hs.nscores].name = mp_name(mpg, i);
+                        hs.scores[hs.nscores++].points = mp_score(mpg, i);
+                    }
+                } else if (!show_obj && !pcp->dead) {
+                    hs.show_kills = 1;
+                    hs.kills = mp_score(mpg, mp_slot(mpg));
+                }
             }
             /* the reticle at the aim point (0x10055de4), its shape by the selected weapon (0x1005413c) */
             float sx = 0, sy = 0;

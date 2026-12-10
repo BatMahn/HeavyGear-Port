@@ -63,7 +63,10 @@ A generated Free for All round ran through the native LAN menus with two players
 self-destructed, the host completed the round and the guest failed it. Both debriefs showed scores of 0 and −1.
 
 At the mission 1 cockpit's normal pitch, a 70×16 region of the shaded left hill at (100, 218) reads (132, 77, 41)
-in retail Direct3D versus (129, 71, 48) in the port. There are still ground texture and filtering differences.
+in retail Direct3D versus (129, 71, 48) in the earlier port capture. The Direct3D texture conversion now packs
+the original 4-bit colour and alpha channels before filtering. On the right hill at (420, 218) in a 31×11 region,
+the median in retail is (173, 53, 25) versus (172, 54, 26) with the 4-bit textures and (170, 57, 33)
+with the earlier 8-bit textures. The port readings use a still camera at the same cockpit position.
 
 The satellite map label matches the original green glyphs pixel-for-pixel at 640×480 in missions 1 (180.0)
 and 24 (128.0). For a negative engine heading, retail mission 2 reads 309.0.

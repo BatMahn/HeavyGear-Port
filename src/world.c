@@ -129,12 +129,10 @@ struct world {
     int         shot_loaded;
 };
 
-/* TEX -> ARGB. HG's Direct3D plugin turns a TEX (handed over with its own palette, 0x10002391, and the 16-bit flag
- * +0x18 set in the hardware path, 0x100012c5) into a 4444 surface (DX5DRAW 0x10005690): alpha = 15 - the stored
- * alpha's top four bits, the colours' top four bits each; the port keeps the full colours, alpha as 4 bits x 17. (Every
- * type 0 TEX in the game has stored alpha 0 on its texels: opaque.) */
 static int load_anim(world *w, const mlt_entry *me);
 
+/* DX5DRAW (0x10005a29) packs the TEX palette into ARGB4444 before texture filtering.
+ * Replicate the nibbles for the CPU and GPU renderers' 8-bit channels. */
 static int load_texture(world *w, const char *name)
 {
     for (int i = 0; i < w->ntexs; i++)
@@ -152,11 +150,16 @@ static int load_texture(world *w, const char *name)
         size_t count = (size_t)t.w * t.h;
         e->px = malloc(count * sizeof *e->px);
         if (e->px) {
-            for (size_t i = 0; i < count; i++) {
-                const uint8_t *p = t.pal[t.idx[i]];
-                uint32_t al = (15u - (p[3] >> 4)) * 17u;
-                e->px[i] = (al << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
+            uint32_t palette[256];
+            for (int i = 0; i < 256; i++) {
+                const uint8_t *p = t.pal[i];
+                uint32_t alpha = (15u - (p[3] >> 4)) * 17u;
+                uint32_t red = (p[2] >> 4) * 17u;
+                uint32_t green = (p[1] >> 4) * 17u;
+                uint32_t blue = (p[0] >> 4) * 17u;
+                palette[i] = alpha << 24 | red << 16 | green << 8 | blue;
             }
+            for (size_t i = 0; i < count; i++) e->px[i] = palette[t.idx[i]];
             e->rt.w = t.w; e->rt.h = t.h; e->rt.texels = e->px;
         }
         tex_free(&t);

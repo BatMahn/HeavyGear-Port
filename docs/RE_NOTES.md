@@ -105,8 +105,9 @@ Parser: 0x100c5e73, called through 0x100c5e01.
 - TEX (hardware renderers): "1.22", u16 type, u16 w, u16 h, u16 n, n x 4-byte palette (B, G, R, A), w*h indices. All 2,255
   files check, archive and patch alike. Sizes: 64x64 (1,651), 256x256 (305), 128x128 (189, mostly patch 1.2 upgrades) and
   32x32. Types: 0 (1,936), 3 (317), 1 (2). This is the Titanium edition's format. DX5DRAW makes a 4444 surface of it
-  when `+0x18` is 1 (hardware): alpha = 15 - (A >> 4); render mode 8 blends SRCALPHA / INVSRCALPHA. Every type-0
-  file's A is 0 (opaque).
+  when the texture's `+0x18` is 1 (hardware): alpha = 15 - (A >> 4) and each colour is its high nibble
+  (0x10005a29). Render mode 8 blends SRCALPHA / INVSRCALPHA. Every type-0 file's A is 0 (opaque).
+  The port expands the four channels to 8-bit before filtering the same texels on CPU and GPU.
 - XEL (software renderer): u16 w, u16 h, w*h palette indices. The DOS-style CEL.
 - PCX: RLE shell art, mostly indexed with some three-plane RGB records including the base B20UNDER.
 

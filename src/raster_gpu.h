@@ -21,7 +21,7 @@ bool raster_gpu_make_view(raster_gpu *gpu, raster_gpu_view *view, raster_target 
 void raster_gpu_free_view(raster_gpu *gpu, raster_gpu_view *view);
 void raster_gpu_begin(raster_gpu *gpu);
 bool raster_gpu_end(raster_gpu *gpu, const raster_gpu_view *view, const raster_target *target);
-SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int h, const uint8_t *lut, bool infrared);
+SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int h, const uint8_t *lut);
 SDL_Surface *raster_gpu_read(SDL_Renderer *renderer, SDL_Texture *texture);
 
 #endif

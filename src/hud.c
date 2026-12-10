@@ -690,7 +690,7 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     int right_x = st->hud_original ? middle_x : h->canvas_w;
     int flight_x = h->faction ? right_x : left_x;
     int weapon_x = h->faction ? left_x : right_x;
-    bool wide_instruments = !st->hud_original && (h->canvas_w > 640 || h->overlay);
+    bool wide_instruments = !st->hud_original && h->canvas_w > 640;
     screen_window(h, 0);
     /* the windows draw before the nav marker (0x10021519: the windows' +0x13c, then 0x100538b0 -> 0x10054ae9); window
      * 12's (0x100acc00) keeps the target's projection, in or out of view, whenever it has a target; without one the

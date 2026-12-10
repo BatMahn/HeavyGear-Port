@@ -486,7 +486,7 @@ bool raster_gpu_end(raster_gpu *gpu, const raster_gpu_view *view, const raster_t
     return SDL_SubmitGPUCommandBuffer(cmd);
 }
 
-SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int h, const uint8_t *lut, bool infrared)
+SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int h, const uint8_t *lut)
 {
     if (!view->tone || view->tone_w != w || view->tone_h != h) {
         if (view->tone) SDL_DestroyTexture(view->tone);
@@ -518,8 +518,7 @@ SDL_Texture *raster_gpu_tone(raster_gpu *gpu, raster_gpu_view *view, int w, int 
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu->device);
     if (!cmd) return NULL;
     record_vertices(gpu, cmd, sizeof triangle);
-    float tint = infrared ? 75.0f / 255.0f : 1.0f;
-    const SDL_FColor mod = {tint, 1, tint, 1};
+    const SDL_FColor mod = {1, 1, 1, 1};
     SDL_PushGPUFragmentUniformData(cmd, 0, &mod, sizeof mod);
     SDL_GPUColorTargetInfo color = {.texture = dest, .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &color, 1, NULL);

@@ -104,7 +104,7 @@ struct world {
     float       gmin[3], gmax[3];
     skygnd      sky;
     uint8_t     pal[256][3], normal_pal[256][3], ir_pal[256][3];
-    int         ir_loaded, ir_blend;
+    int         ir_loaded, ir_blend, infrared;
     int         d3d_grey;         /* 3D look: DX5DRAW's grey vertex shade (d3d_shade); 0: the coloured light sums (3DFX / PowerVR) */
     int         horizon_tex;      /* tex_entry index or -1 */
     int         sw_horizon_tex;   /* SOFTWARE look: horizontexture */
@@ -685,6 +685,7 @@ const uint8_t (*world_palette(const world *w))[3]
 void world_infrared(world *w, int on, int ticks)
 {
     enum { FADE = 181 };
+    w->infrared = on;
     if (!w->ir_loaded || ticks <= 0) return;
     int blend = w->ir_blend + (on ? ticks : -ticks);
     if (blend < 0) blend = 0;
@@ -1033,11 +1034,22 @@ static int light_row(int intensity, unsigned scale)
     return row;
 }
 
+/* 0x100306f3: Direct3D uses the view's tint as the polygon's vertex colour.
+ * Fog uses the mission colour independently of that modulation. */
+static const float infrared_tint = 75.0f / 255.0f;
+
+static uint32_t infrared_color(uint32_t color)
+{
+    uint32_t r = (color >> 16 & 255u) * 75u / 255u;
+    uint32_t b = (color & 255u) * 75u / 255u;
+    return (color & 0xff00ff00u) | r << 16 | b;
+}
+
 /* Draw a world-space polygon (the sky): view transform, near clip, raster. Unlit, unfogged. */
 static void draw_world_poly(const world *w, raster_target *t, const camera *cam, float f, const float (*pos)[3],
                             const float (*uv)[2], int n, const raster_texture *tx)
 {
-    (void)w;
+    float tint = w->infrared ? infrared_tint : 1.0f;
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     vview pin[8], pout[16];
@@ -1056,7 +1068,7 @@ static void draw_world_poly(const world *w, raster_target *t, const camera *cam,
         rv[k].x = (float)t->w * 0.5f + pout[k].x * f * iz;
         rv[k].y = (float)t->h * 0.5f - pout[k].y * f * iz;
         rv[k].iw = iz; rv[k].u = pout[k].u; rv[k].v = pout[k].v;
-        rv[k].r = rv[k].g = rv[k].b = 1.0f; rv[k].fog = 1.0f; rv[k].lum = 0.0f;
+        rv[k].r = rv[k].b = tint; rv[k].g = 1.0f; rv[k].fog = 1.0f; rv[k].lum = 0.0f;
     }
     for (int k = 1; k + 1 < m; k++) raster_triangle(t, &rv[0], &rv[k], &rv[k + 1], tx, 0xff000000u);
 }
@@ -1085,7 +1097,8 @@ static uint32_t horizon_sample(const world *w, const raster_texture *tx, float u
         return 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
     }
     uint32_t color = tx->texels[index];
-    return (color >> 24) ? color : sky;
+    if (!(color >> 24)) return sky;
+    return w->infrared ? infrared_color(color) : color;
 }
 
 static void draw_clouds(const world *w, raster_target *t, const camera *cam, float f, float cos_roll, float sin_roll)
@@ -1140,7 +1153,7 @@ static void draw_clouds(const world *w, raster_target *t, const camera *cam, flo
 }
 
 static void gpu_sky_band(raster_target *t, float top, float bottom, float extent, float cs, float sn,
-                         float left, float base_w, float u0, float tile, const raster_texture *tex, uint32_t color)
+                         float left, float base_w, float u0, float tile, const raster_texture *tex, uint32_t color, float tint)
 {
     if (top >= bottom) return;
     float cx = t->w * 0.5f, cy = t->h * 0.5f;
@@ -1150,7 +1163,7 @@ static void gpu_sky_band(raster_target *t, float top, float bottom, float extent
         float y = (i < 2 ? top : bottom) - cy;
         v[i] = (raster_vertex){.x = cx + cs * x - sn * y, .y = cy + sn * x + cs * y,
                                .u = u0 + tile * (x + cx - left) / base_w, .v = i < 2 ? 0.01f : 0.99f,
-                               .r = 1, .g = 1, .b = 1, .fog = 1, .lum = 15};
+                               .r = tint, .g = 1, .b = tint, .fog = 1, .lum = 15};
     }
     unsigned flags = RASTER_NO_DEPTH | RASTER_NEAREST;
     t->ops->triangle(t, &v[0], &v[1], &v[2], tex, color, flags);
@@ -1169,6 +1182,11 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
         above = 0xff000000u | ((uint32_t)a[0] << 16) | ((uint32_t)a[1] << 8) | a[2];
         below = 0xff000000u | ((uint32_t)b[0] << 16) | ((uint32_t)b[1] << 8) | b[2];
     }
+    int infrared = !sw && w->infrared;
+    if (infrared) {
+        above = infrared_color(above);
+        below = infrared_color(below);
+    }
     float hy = (float)t->h * 0.5f - tanf(cam->pitch * PI_F / 180) * f;   /* the horizon's screen row */
     float band = 128.0f * (float)t->h / 480.0f;
     int ht = w->no_textures ? -1 : sw ? w->sw_horizon_tex : w->horizon_tex;
@@ -1186,10 +1204,10 @@ static void draw_horizon(const world *w, raster_target *t, const camera *cam, fl
     float cx = (float)t->w * 0.5f, cy = (float)t->h * 0.5f;
     if (t->ops) {
         float extent = (float)(t->w + t->h);
-        gpu_sky_band(t, cy - extent, fminf(hy, cy + extent), extent, cs, sn, left, base_w, u0, tile, NULL, above);
-        gpu_sky_band(t, fmaxf(hy, cy - extent), cy + extent, extent, cs, sn, left, base_w, u0, tile, NULL, below);
+        gpu_sky_band(t, cy - extent, fminf(hy, cy + extent), extent, cs, sn, left, base_w, u0, tile, NULL, above, 1.0f);
+        gpu_sky_band(t, fmaxf(hy, cy - extent), cy + extent, extent, cs, sn, left, base_w, u0, tile, NULL, below, 1.0f);
         if (tx && isfinite(hy) && hy > cy - extent && hy - band < cy + extent)
-            gpu_sky_band(t, hy - band, hy, extent, cs, sn, left, base_w, u0, tile, tx, above);
+            gpu_sky_band(t, hy - band, hy, extent, cs, sn, left, base_w, u0, tile, tx, above, infrared ? infrared_tint : 1.0f);
         draw_clouds(w, t, cam, f, cs, sn);
         raster_clear_depth(t);
         return;
@@ -1466,6 +1484,7 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
     t->bilinear = !w->software && !w->no_filter;   /* hgsnd +0x3c: the render state's 0x200 (0x1006fae1) */
     t->orthographic = 0;
     int sw_look = w->software;
+    int infrared = w->infrared && !sw_look;
     /* fog (0x1004b93a, called from 0x1004bad6 with the vertex's view depth, +8): visibility 1 up to density Z, falling
      * linearly to 0 at the far distance, times the height terms (fog_vis, fog_eye); only with fogswitch on */
     const skygnd *sg = &w->sky;
@@ -1742,6 +1761,10 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                 }
                 col = 0xff000000u | (uint32_t)w->pal[ix][0] << 16 | (uint32_t)w->pal[ix][1] << 8 | w->pal[ix][2];
                 for (int k = 0; k < m; k++) { rv[k].r = rv[k].g = rv[k].b = 1.0f; rv[k].fog = 1.0f; }
+            }
+            if (infrared) for (int k = 0; k < m; k++) {
+                rv[k].r *= infrared_tint;
+                rv[k].b *= infrared_tint;
             }
             for (int k = 1; k + 1 < m; k++) raster_triangle(t, &rv[0], &rv[k], &rv[k + 1], tx, col);
         }
@@ -2573,6 +2596,7 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
         if (in->hidden || in->mesh < 0) continue;
         const uint8_t *pc = w->pal[colour[i]];
         uint32_t argb = 0xff000000u | ((uint32_t)pc[0] << 16) | ((uint32_t)pc[1] << 8) | pc[2];
+        if (!w->software && w->infrared) argb = infrared_color(argb);
         const mesh *ms = &w->meshes[in->mesh];
         vview *vv = malloc((size_t)ms->nverts * sizeof *vv);
         if (!vv) continue;

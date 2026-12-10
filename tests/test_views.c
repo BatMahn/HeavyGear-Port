@@ -1,4 +1,5 @@
 /* the sim's analog controls (src/input.h), the radar / HUD state (src/radar.h) and the views' zoom (src/views.h) */
+#include "../src/fsutil.h"
 #include "../src/hud.h"
 #include "../src/input.h"
 #include "../src/radar.h"
@@ -124,6 +125,41 @@ static void check_scene_paths(hg_archive *archive)
     }
 }
 
+static void check_infrared(world *w, const char *game)
+{
+    char path[4096];
+    int loaded = world_set_skygnd(w, "gamedata/patch12/SKYGND.PAR");
+    if (loaded && !fs_find_ci(game, "SKYGND.PAR", path, sizeof path)) loaded = world_set_skygnd(w, path);
+    CHECK(loaded == 0, "load the original mission 1 sky and fog settings");
+    if (loaded) return;
+    enum { WIDTH = 160, HEIGHT = 120 };
+    raster_target view;
+    CHECK(raster_init(&view, WIDTH, HEIGHT) == 0, "allocate a view for infrared");
+    if (!view.color) return;
+    camera eye = {.x = -26279, .y = 490, .z = 70642, .yaw = 180, .fov = 90};
+    uint32_t normal[WIDTH * HEIGHT];
+    world_draw(w, &view, &eye);
+    memcpy(normal, view.color, sizeof normal);
+    uint32_t fog = view.fog_rgb;
+
+    world_infrared(w, 1, 181);
+    world_draw(w, &view, &eye);
+    int shaded = 0, fogged = 0;
+    for (int i = 0; i < WIDTH * HEIGHT; i++) {
+        if (view.depth[i] <= 0) continue;
+        int red = normal[i] >> 16 & 255, ir_red = view.color[i] >> 16 & 255;
+        if (red >= 96 && ir_red + 20 < red) shaded++;
+        if (ir_red > red * 75 / 255 + 15) fogged++;
+    }
+    CHECK(shaded > 1000, "infrared tints nearby terrain before compositing");
+    CHECK(view.fog_rgb == fog && fogged > 100, "distant terrain still blends with the original fog colour");
+
+    world_infrared(w, 0, 181);
+    world_draw(w, &view, &eye);
+    CHECK(memcmp(normal, view.color, sizeof normal) == 0, "turning off infrared restores the original view");
+    raster_free(&view);
+}
+
 static void check_stock_mission_scenes(const char *game)
 {
     char error[256];
@@ -155,6 +191,7 @@ static void check_stock_mission_scenes(const char *game)
             rise = orca->s.y - landed_y;
             CHECK(rise > 2300 && rise < 2500, "the Orca is partway to cruise altitude after half a second, rose %.2f", rise);
         }
+        check_infrared(w, game);
         check_structure_wreck(w);
         check_wind_turbine(w);
         world_free(w);

@@ -49,7 +49,7 @@ void   world_set_options(world *w, int textures, int sky, int filter);
 void   world_set_coloured_light(world *w, int on);
 /* the mission palette (PALG's first), 256 x RGB */
 const uint8_t (*world_palette(const world *w))[3];
-/* The software palette fades to the mission's infrared slot (0x100306a3). */
+/* Infrared fades the mission palette and tints Direct3D materials (0x100306a3). */
 void   world_infrared(world *w, int on, int ticks);
 /* Elapsed mission seconds for clouds, animated materials, and scene object tasks. */
 void   world_set_time(world *w, double seconds);

@@ -1746,10 +1746,13 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
 - Target indices in MTBL actions use all eight bits. Mission 8 gives Draco 40 city targets including structure 79.
   The shot and explosion paths record the last attacker group for the objective test at 0x100684db. The test
   consumes a matching hit. Reticle scanning (0x100b0bd8) opens target selection to objects missing from the radar list.
-- The software infrared change at 0x100306a3 blends toward the mission's PALG slot 12 across 181 ticks
-  (0x100b9670). Enhanced vision uses the outline path at 0x10026788. Mission terrain draws dark red and vehicle
-  parts draw blue in the reference scene. The port uses these colours for solid shaded low-light surfaces so terrain
-  and scenery occlude contacts. It models the Direct3D infrared effect with a green scene tint.
+- The infrared change at 0x100306a3 blends toward the mission's PALG slot 12 across 181 ticks (0x100b9670).
+  In Direct3D, the view colour switches from white to (75, 255, 75). The textured and animated polygon callbacks
+  use that colour at 0x100012c5 and 0x10001513, and the palette callback multiplies it into RGB at 0x1008bf40.
+  Effects drawn through those callbacks inherit the tint. The fog colour is set separately from the material.
+- Enhanced vision uses the outline path at 0x10026788. Mission terrain draws dark red and vehicle parts draw blue
+  in the reference scene. The port uses these colours for solid shaded low-light surfaces so terrain and scenery
+  occlude contacts.
 - Vehicle shadows are registered at 0x10096fca and follow the ground height plus 10 (0x10096db1).
   The polygon callback at 0x100987ad projects model polygons straight down. Infantry and distant gears use
   the square path at 0x100983f6. Software draws black and Direct3D uses black with alpha 128 for model shadows.
@@ -2185,7 +2188,8 @@ The original runs mission 1 in the 8-bit software renderer under Wine 9 (first f
    `(*0x107ee400)(7, 0)`).
 3. Disc 2 mounted as the first CD drive (Wine drive type `cdrom`).
 4. A copy of HG.EXE with the `FreeLibrary` loops at 0x40133e and 0x402615 NOPed (Wine never returns 0 there).
-5. `HG_TEST.EXE m01_scn1 /8bit` (or `/d3d` with `DLLFILE.INI` = `dx5draw.dll`; Xvfb with GLX, Mesa).
+5. `HG_TEST.EXE m01_scn1 /8bit`. For Direct3D, use `/d3d`, set `DLLFILE.INI` to `dx5draw.dll` and set
+   HKCU\Software\Wine\Direct3D `renderer` to `gl`. Xvfb with GLX and Mesa works with both renderers.
 6. Wine relocates HGSIM.DLL (to 0x1810000 or 0x1910000): take the base from `/proc/<pid>/maps`.
    `tools/ref/origstate.py <pid>` prints the player's position, heading and the eyepoint from the running game.
 7. The shell (`HG_TEST.EXE` without arguments) in a fresh Wine prefix: drive D: = disc 2's files, typed "cdrom"

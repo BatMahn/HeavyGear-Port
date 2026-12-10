@@ -2015,7 +2015,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (pcp->dead || (vision == VISION_IR && !(pcp->gr.head_flags & 1u)) ||
                 (vision == VISION_LOW_LIGHT && !(pcp->gr.head_flags & 2u)))
                 vision = VISION_NORMAL;
-            world_infrared(w, vision == VISION_IR, frame_ticks);
+            world_infrared(w, vision == VISION_IR && (sw || !free_cam), frame_ticks);
             /* the analog controls once a frame with its ticks (0x10048c58; INPUTW.MAP: zoom_factor Z / Shift+Z /
              * Ctrl+Z, track_distance Z / Shift+Z, pilot_tilt and track_height Ctrl+Up / Down, eyepoint_pan
              * Ctrl+Left / Right) */
@@ -2420,14 +2420,6 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             raster_resolve_4x(rt, video.resolved);
             pixels = video.resolved;
         }
-        bool ir_tint = !sw && vision == VISION_IR && rdr.mode != 4 && !free_cam;
-        if (pixels && ir_tint) {
-            /* 0x100306a3: the Direct3D scene modulates its red and blue by 75 / 255. */
-            for (int i = 0; i < video.scene_w * video.scene_h; i++) {
-                uint32_t c = pixels[i], r = ((c >> 16 & 255u) * 75u) / 255u, b = ((c & 255u) * 75u) / 255u;
-                pixels[i] = (c & 0xff00ff00u) | r << 16 | b;
-            }
-        }
         bool message_visible = hud_msg[0] && ((hud_msg_at && now - hud_msg_at < 5000) || sim_ticks < hud_msg_until);
         bool hud_visible = hd && (show_hud || menu < 0 || paused || typing || (mpg && message_visible));
         SDL_FRect mfd_rect = {0};
@@ -2742,16 +2734,16 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             /* Resolve supersampling at the scene size before scaling it to the display. */
             const uint8_t *gpu_lut = lut ? lut : gamma[0];
             if (lut || rt->sample_scale > 1) {
-                scene_texture = raster_gpu_tone(video.gpu, &video.gpu_view, video.scene_w, video.scene_h, gpu_lut, ir_tint);
+                scene_texture = raster_gpu_tone(video.gpu, &video.gpu_view, video.scene_w, video.scene_h, gpu_lut);
                 if (!scene_texture) {
                     fprintf(stderr, "Could not resolve the GPU scene: %s\n", SDL_GetError());
                     mission_error = 1;
                     break;
                 }
                 SDL_SetTextureScaleMode(scene_texture, video.scene_h == video.height ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
-            } else SDL_SetTextureColorMod(scene_texture, ir_tint ? 75 : 255, 255, ir_tint ? 75 : 255);
+            }
             if (mfd_rect.w > 0 && (lut || inset.scene.sample_scale > 1)) {
-                mfd_texture = raster_gpu_tone(video.gpu, &inset.view, inset.width, inset.height, gpu_lut, false);
+                mfd_texture = raster_gpu_tone(video.gpu, &inset.view, inset.width, inset.height, gpu_lut);
                 if (!mfd_texture) {
                     fprintf(stderr, "Could not resolve the GPU cockpit display: %s\n", SDL_GetError());
                     mission_error = 1;

@@ -2,6 +2,10 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.8 (2026-12-12)
+
+- Rebuild the Linux, macOS, and Windows packages with the same game code as v1.4.7.
+
 ## v1.4.7 (2026-12-10)
 
 - Restore the mission palette and vertex lighting used by Textures Off on both graphics looks.

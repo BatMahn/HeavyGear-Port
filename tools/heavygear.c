@@ -1680,8 +1680,12 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (menu < 0) {
                     int act = ESCMENU_NONE;
                     if (kc >= SDLK_0 && kc <= SDLK_9) act = escmenu_pick(menu, (int)(kc - SDLK_0), &ev);
-                    else if (kc == SDLK_UP || kc == SDLK_DOWN) escmenu_move(menu, kc == SDLK_UP ? -1 : 1, &ev);
-                    else if (kc == SDLK_LEFT || kc == SDLK_RIGHT) act = escmenu_adjust(menu, kc == SDLK_LEFT ? -1 : 1, &ev);
+                    else if (kc == SDLK_UP || kc == SDLK_DOWN) {
+                        int previous = ev.sel;
+                        escmenu_move(menu, kc == SDLK_UP ? -1 : 1, &ev);
+                        if (ev.sel != previous) sfx_flat("AFXHDWPS", 0, 0, 0x32);
+                        continue;
+                    } else if (kc == SDLK_LEFT || kc == SDLK_RIGHT) act = escmenu_adjust(menu, kc == SDLK_LEFT ? -1 : 1, &ev);
                     else if ((kc == SDLK_RETURN || kc == SDLK_KP_ENTER) && !repeat && !(mod & SDL_KMOD_ALT))
                         act = escmenu_activate(menu, &ev);
                     if (act == ESCMENU_NONE || act == ESCMENU_UNSUPPORTED) continue;
@@ -2490,6 +2494,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             hud_state_simple(&hs, free_cam ? cam.yaw : pg.heading, 0);
             /* the speed readout: |velocity| (units per tick) x 6 x 1.38, truncated, negative backward (0x100b336b) */
             hs.kph = (float)abs(sim_gear_kph(&pg));
+            hs.skating = pg.skating && !spectating;
             hs.backward = pg.speed < 0;
             hs.throttle = throttle;
             /* Advance the waypoint marker at 30 fps on the mission clock. */

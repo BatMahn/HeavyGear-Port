@@ -744,6 +744,10 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
         if (st->radar_mode == 2) screen_window(h, center);
         else screen_panel(h, flight_side, flight_x, 0);
         radar_panel(h, st, st->radar_mode == 2 ? big : h->wr[0], false);
+        if (st->radar_mode == 1 && st->skating) {
+            int x = (h->wr[0][0] + h->wr[0][2] + 1 - text_width(h, "WHEELS ON")) / 2;
+            text(h, x, h->wr[0][3] + 2, "WHEELS ON", 0x0c);
+        }
     }
 
     if (!st->hud_off) {

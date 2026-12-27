@@ -125,5 +125,21 @@ int main(void)
     ok = p.z < 70590.0f && p.vz < -0.5f && p.on_ground;
     printf("sim: low throttle at 200 frames/s moves %.0f units, vz %.3f %s\n", 70690.0f - p.z, p.vz, ok ? "ok" : "FAIL");
     bad += !ok;
+    /* Mission input sends one W pulse, then half throttle on SIM_EV_SKATE_ON. */
+    sim_gear_init(&p, 0, 318, 0, 0, SIM_HUNTER_TOP_SPEED, 245);
+    p.player = 1;
+    c = (sim_control){.skate = 1};
+    ok = (sim_gear_step(&p, &c, 1, 1, flat_start, NULL) & SIM_EV_SKATE_ENGAGE) != 0;
+    c.skate = 0;
+    for (int i = 0; i < p.skate_ticks; i++) sim_gear_step(&p, &c, 1, 1, flat_start, NULL);
+    ok &= p.skating;
+    c.throttle = 0.5f;
+    for (int i = 0; i < 400; i++) sim_gear_step(&p, &c, 1, 1, flat_start, NULL);
+    ok &= p.skating && p.vz > 0.9f * SIM_HUNTER_TOP_SPEED / 64;
+    c.throttle = 0;
+    ok &= (sim_gear_step(&p, &c, 1, 1, flat_start, NULL) & SIM_EV_SKATE_OFF) != 0;
+    ok &= !p.skating;
+    printf("sim: wheels from rest, cruise and stop %s\n", ok ? "ok" : "FAIL");
+    bad += !ok;
     return bad;
 }

@@ -2,6 +2,11 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.9 (2026-12-27)
+
+- Keep wheels deployed when starting from rest with W and show WHEELS ON below the cockpit radar (#6, #11).
+- Play the menu selection sound when Up or Down changes the highlighted item (#8).
+
 ## v1.4.8 (2026-12-12)
 
 - Rebuild the Linux, macOS, and Windows packages with the same game code as v1.4.7.

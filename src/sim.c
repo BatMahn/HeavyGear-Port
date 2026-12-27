@@ -211,7 +211,8 @@ static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_
     if (!g->skate_wait) {
         int want = c && c->skate && g->throttle * (1.0f / 64) <= 1.0f / 128 && g->vclass == 1;
         if (!want) {
-            if (g->skating && !(g->throttle > 0)) { g->skating = 0; ev |= SIM_EV_SKATE_OFF; }
+            /* Half throttle arrives one frame after SKATE_ON, before sim_control_step updates g->throttle. */
+            if (g->skating && !(c && c->throttle > 0)) { g->skating = 0; ev |= SIM_EV_SKATE_OFF; }
         } else if (!g->skating) {
             g->skate_wait = g->skate_ticks;
             ev |= SIM_EV_SKATE_ENGAGE;

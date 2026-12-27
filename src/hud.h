@@ -32,6 +32,7 @@ typedef struct { uint64_t rows[HUD_TILE_COUNT]; } hud_tiles;
 typedef struct {
     float heading;              /* the engine's degrees */
     float kph;                  /* the speed readout */
+    int   skating;
     int   backward;
     float throttle;             /* 0..1: the speed bar shows the throttle setting */
     /* the damage display: the player's zones (NULL: undamaged) */

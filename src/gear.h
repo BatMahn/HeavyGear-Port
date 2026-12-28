@@ -37,6 +37,7 @@ typedef struct {
 #define GEAR_ZONES 17
 
 typedef struct {
+    char        display_name[33];  /* GDF equipment header +4 */
     int         nweapons;
     gear_weapon weapon[GEAR_MAX_WEAPONS];
     /* damage zones 1..17 (index zone - 1): armor and internal points, as the builders set them (0x1004e6a0 for

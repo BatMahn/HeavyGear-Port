@@ -207,7 +207,7 @@ Then run `heavygear ~/HeavyGear` (on Windows `heavygear.exe C:\Games\HeavyGear`)
 heavygear <game folder>                  the front end and the game; in a mission (INPUTW.MAP / GAMEKEY.MAP keys):
                                          1-9 / 0 / = / - throttle, arrows turn the legs, Shift + arrows side-step,
                                          Ctrl + arrows glance; mouse / Comma / Period / Up / Down the torso, M feet to
-                                         torso, Keypad 5 reset; W skate, J jump jets, Tab crouch, S stand, Backspace
+                                         torso, Keypad 5 reset; W skate, J jump jets, hold Tab to crouch, S recover from a fall, Backspace
                                          reverse; Space or Mouse1 fire, Enter next weapon, hold P to drop or recover a
                                          handheld weapon in single player; Shift+1/2/3 assign weapon group,
                                          Semicolon fire current group, Num Lock / Keypad Divide / Keypad Multiply
@@ -310,6 +310,9 @@ joystick indices. The default throttle direction is full at the negative end and
 - Both graphics looks use the selected GPU backend (Vulkan on Linux, Metal on macOS). The Software look uses the
   original palette and lighting tables. The Direct3D look uses the original 3D textures, filtering, and alpha blending.
   You can force CPU rendering with `SDL_RENDER_DRIVER=software`.
+- When you select a target, the brackets close around it and the HUD shows its name. Press F9 to toggle the
+  damage wireframe. Green parts are intact, yellow parts are damaged, red parts are critical and blue parts
+  have no measured health. Press A for autopilot. It requires a compatible head and a navigation route.
 - The Wide HUD layout keeps the retail compass and throttle artwork and anchors the instruments toward the screen
   edges. **Original** keeps the retail placement. The system cursor is hidden during active flight.
 - **FMV Filter** sets the look of campaign cutscenes. **Original** is the default. **Smooth** uses

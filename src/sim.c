@@ -136,6 +136,19 @@ static int sim_move(sim_gear *g, const sim_control *c, int dt, int running, sim_
         if (g->skating) s *= 2;
         if (s < 1.0f / 2048 && s > -1.0f / 2048) s = 0;
         float tx = s * hx, tz = s * hz;
+        /* Port extension: step perpendicular to the chassis at reverse walking
+         * speed. Keep the ordinary acceleration, contact sweep and speed limit. */
+        if (running && g->player && c && g->vclass == 1 && !g->skating && !g->skate_wait && !c->skate &&
+            !g->crouched && !c->crouch && !g->legs_gone && !(g->body & ANIM_BUSY)) {
+            int side = (c->straffe_r != 0) - (c->straffe_l != 0);
+            if (side && g->speed_factor > 0 && g->top_speed > 0) {
+                float top = g->top_speed * g->speed_factor / 64.0f;
+                float lateral = side * top * 0.5f;
+                float scale = top / fmaxf(top, hypotf(s, lateral));
+                tx = (tx + hz * lateral) * scale;
+                tz = (tz - hx * lateral) * scale;
+            }
+        }
         if (dt < 45) { ax = (tx - vx) / 45.0f; az = (tz - vz) / 45.0f; }
         else if (dt > 0) { ax = (tx - vx) / (float)dt; az = (tz - vz) / (float)dt; }
     }

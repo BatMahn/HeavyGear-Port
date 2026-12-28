@@ -8,8 +8,9 @@ with the original binaries. This file tracks remaining gaps and differences.
 - The player uses the original ground-contact threshold for drive acceleration. A mission-one Hunter replay
   matches the original with its recorded frame timings. AI movement advances in single ticks and uses a simpler ground
   test.
-- A gear at zero throttle creeps at top / 512 when turning or aligning its feet to the torso. Shift + arrows
-  play the side-step animations. The original's movement code does not translate that pose into lateral motion.
+- A gear at zero throttle creeps at top / 512 when turning or aligning its feet to the torso. The port adds lateral
+  travel to the Shift + arrow animations at half forward speed. This speed is an estimate. The traced retail
+  movement code did not show how to translate the pose into travel.
 - Movement collisions use swept vehicle radii and rebound from scenery boxes or polygons. Hard impacts can damage or knock down
   gears. Mine contacts apply the original rebound and leg damage. Gear and vehicle impacts can kill infantry.
   Other special-object collision cases remain incomplete.

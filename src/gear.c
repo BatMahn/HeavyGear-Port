@@ -278,6 +278,8 @@ int gear_load(hg_archive *a, const char *name, gear *g)
             if (ver == 1 || ver == 2) {
                 int neq = rd_i32(d + o + 0x24);
                 g->version = (int)ver;
+                memcpy(g->display_name, d + o + 4, 32);
+                g->display_name[32] = 0;
                 size_t p = o + 0x3c;
                 ok = 0;
                 for (int k = 0; k < neq && p + (size_t)(k + 1) * 0x6c <= len; k++) {

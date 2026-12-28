@@ -2,6 +2,16 @@
 
 Heavy Gear native port by BatMahn - https://github.com/BatMahn/HeavyGear-Port
 
+## v1.4.10 (2026-12-27)
+
+- Shift + Left and Right now move a walking gear sideways, including from rest (#5).
+- Selecting a target brings in the brackets and shows its name. F9 overlays damage by part (#6).
+- Weapon flashes briefly illuminate nearby surfaces when Multiple Lights is enabled (#7).
+- Show the original Commencing Mission artwork during loading (#9).
+- Remove the gray instrument backgrounds and connect the objective panel to the damage grid on wide screens (#10).
+- Clear stale option text, show autopilot feedback and stop torso drift on right mouse release (#11).
+  Hold Tab to crouch. S starts recovery after a fall.
+
 ## v1.4.9 (2026-12-27)
 
 - Keep wheels deployed when starting from rest with W and show WHEELS ON below the cockpit radar (#6, #11).

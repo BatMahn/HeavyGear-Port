@@ -132,10 +132,10 @@ static int wrap_texel(int pixel, int size, int mask)
     return wrapped < 0 ? wrapped + size : wrapped;
 }
 
-void raster_triangle(raster_target *t, const raster_vertex *restrict a, const raster_vertex *restrict b, const raster_vertex *restrict c,
-                     const raster_texture *tex, uint32_t argb)
+static void triangle(raster_target *t, const raster_vertex *restrict a, const raster_vertex *restrict b, const raster_vertex *restrict c,
+                     const raster_texture *tex, uint32_t argb, unsigned flags)
 {
-    if (t->ops) { t->ops->triangle(t, a, b, c, tex, argb, 0); return; }
+    if (t->ops) { t->ops->triangle(t, a, b, c, tex, argb, flags); return; }
     float area = edge(a, b, c->x, c->y);
     if (!isfinite(area) || fabsf(area) < 1e-6f) return;
     float minx = fminf(a->x, fminf(b->x, c->x)), maxx = fmaxf(a->x, fmaxf(b->x, c->x));
@@ -226,7 +226,7 @@ void raster_triangle(raster_target *t, const raster_vertex *restrict a, const ra
                         uint8_t ix = tex->idx[sample];
                         if (ix == 0xff) continue;
                         const uint8_t *p = t->pal[t->luma ? t->luma[row * 256 + ix] : ix];
-                        depth[o] = iw;
+                        if (!(flags & RASTER_NO_WRITE)) depth[o] = iw;
                         color[o] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
                         continue;
                     }
@@ -237,7 +237,7 @@ void raster_triangle(raster_target *t, const raster_vertex *restrict a, const ra
             }
             uint32_t al = tex ? col >> 24 : 255;
             if (al == 0) continue;
-            depth[o] = iw;
+            if (!(flags & RASTER_NO_WRITE)) depth[o] = iw;
             uint32_t out = shade(col, w0 * a->r + w1 * b->r + w2 * c->r, w0 * a->g + w1 * b->g + w2 * c->g,
                                  w0 * a->b + w1 * b->b + w2 * c->b, w0 * a->fog + w1 * b->fog + w2 * c->fog, t->fog_rgb);
             if (al < 255) {
@@ -253,4 +253,16 @@ void raster_triangle(raster_target *t, const raster_vertex *restrict a, const ra
             color[o] = out;
         }
     }
+}
+
+void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                     const raster_texture *tex, uint32_t argb)
+{
+    triangle(t, a, b, c, tex, argb, 0);
+}
+
+void raster_overlay_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                             const raster_texture *tex)
+{
+    triangle(t, a, b, c, tex, 0xffffffffu, RASTER_NO_WRITE);
 }

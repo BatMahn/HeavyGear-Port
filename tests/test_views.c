@@ -152,13 +152,41 @@ static void check_scene_paths(hg_archive *archive)
     }
 }
 
-static void check_infrared(world *w, const char *game)
+static void check_weapon_lighting(world *w)
 {
-    char path[4096];
-    int loaded = world_set_skygnd(w, "gamedata/patch12/SKYGND.PAR");
-    if (loaded && !fs_find_ci(game, "SKYGND.PAR", path, sizeof path)) loaded = world_set_skygnd(w, path);
-    CHECK(loaded == 0, "load the original mission 1 sky and fog settings");
-    if (loaded) return;
+    camera cam;
+    world_start_camera(w, &cam);
+    raster_target rt = {0};
+    if (raster_init(&rt, 320, 240)) {
+        CHECK(0, "allocate lighting test framebuffer");
+    } else {
+        static uint32_t base[320 * 240];
+        float at[3] = {cam.x, cam.y, cam.z - 400};
+        for (int sw = 0; sw <= 1; sw++) {
+            CHECK(world_set_software(w, sw) == sw, "select graphics mode %d", sw);
+            world_set_dynamic_lights(w, 0);
+            world_draw(w, &rt, &cam);
+            memcpy(base, rt.color, sizeof base);
+            world_muzzle_flash(w, at, 36);
+            world_draw(w, &rt, &cam);
+            CHECK(!memcmp(base, rt.color, sizeof base), "multiple lights off, software=%d", sw);
+            world_set_dynamic_lights(w, 1);
+            world_muzzle_flash(w, at, 36);
+            world_draw(w, &rt, &cam);
+            int lit = 0;
+            for (int j = 0; j < 320 * 240; j++) lit += (rt.color[j] & 0xffffff) > (base[j] & 0xffffff);
+            CHECK(lit > 100, "muzzle lights nearby terrain, software=%d, lit=%d", sw, lit);
+            world_lights_tick(w, 36);
+            world_draw(w, &rt, &cam);
+            CHECK(!memcmp(base, rt.color, sizeof base), "flash expires, software=%d", sw);
+        }
+        world_set_software(w, 0);
+        raster_free(&rt);
+    }
+}
+
+static void check_infrared(world *w)
+{
     enum { WIDTH = 160, HEIGHT = 120 };
     raster_target view;
     CHECK(raster_init(&view, WIDTH, HEIGHT) == 0, "allocate a view for infrared");
@@ -255,7 +283,14 @@ static void check_stock_mission_scenes(const char *game)
             rise = orca->s.y - landed_y;
             CHECK(rise > 2300 && rise < 2500, "the Orca is partway to cruise altitude after half a second, rose %.2f", rise);
         }
-        check_infrared(w, game);
+        char path[4096];
+        int loaded = world_set_skygnd(w, "gamedata/patch12/SKYGND.PAR");
+        if (loaded && !fs_find_ci(game, "SKYGND.PAR", path, sizeof path)) loaded = world_set_skygnd(w, path);
+        CHECK(loaded == 0, "load the original mission 1 sky and fog settings");
+        if (!loaded) {
+            check_weapon_lighting(w);
+            check_infrared(w);
+        }
         check_scenery_contact(w);
         check_structure_wreck(w);
         check_wind_turbine(w);

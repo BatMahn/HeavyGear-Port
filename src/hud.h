@@ -55,6 +55,8 @@ typedef struct {
     /* the target (a vehicle): its box or an edge arrow, its compass marker */
     int   tgt;
     int   tgt_in_view;
+    const char *tgt_name;
+    float tgt_acquire;          /* 1 on selection, 0 when the brackets settle */
     float tgt_x, tgt_y, tgt_size;
     int   tgt_side;             /* 0 friend, 1 enemy, 2 neutral (0x10042b07) */
     float tgt_bearing;          /* degrees from the heading, clockwise */
@@ -113,7 +115,7 @@ hud *hud_load(hg_archive *a, int faction);
 void hud_set_gear(hud *h, hg_archive *a, const gear *g, int selected);
 void hud_free(hud *h);
 /* draw over color (w x h, 0xAARRGGBB) with the mission palette */
-void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact, int overlay,
+void hud_draw(hud *h, uint32_t *color, int w, int h_, int canvas_w, int compact,
               const uint8_t (*pal)[3], const hud_state *st, hud_tiles *tiles);
 void hud_inset_rect(int canvas_w, int original, int compact, float rect[4]);
 /* a state with nothing but the heading and the speed (the viewer) */

@@ -1800,7 +1800,11 @@ use tracks 2-9; the game CD has audio tracks 2-12. The shell itself plays no mus
   gear to state 7 and sets a deadline 362 ticks ahead. At 0x10061db5 the game destroys it after that deadline and
   opens the tracking camera for state 4. The port keeps the countdown on the mission clock so pausing freezes it.
 
-## The target display (F9; traced: HGSIM 0x100ad8cb, 0x10053140, 0x10026610 mode 4) - tools/heavygear.c, world_draw_flat
+## The target display (F9; traced: HGSIM 0x100ad8cb, 0x10053140, 0x10026610 mode 4)
+
+The following notes describe the retail draw path. From v1.4.10 the port uses `world_draw_wireframe` for F9,
+with damage colours from the scaled zone totals. The 60-tick bracket animation, the sidestep speed and
+the muzzle flash falloff are port choices. The weapon effect table supplies the flash lifetime.
 
 - GAMEKEY.MAP TOGGLE_TARGET_DISPLAY F9 -> command 0x12: 0x10123d60 ^= 1, AFXHDWPS (priority 7) when the player's
   vehicle record's +0x18 has 0x2000.

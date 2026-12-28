@@ -57,6 +57,7 @@ typedef struct {
 
 typedef struct {
     float x, y, z, u, v, lr, lg, lb, f, lum;
+    float flash;      /* local contribution cached per transformed vertex */
     int intensity;    /* unscaled lighting cached on the first polygon that visits this vertex */
 } vview;
 
@@ -91,6 +92,7 @@ typedef struct {
 } instance;
 
 #define WORLD_LIGHTS 0x100
+#define WORLD_FLASHES 32
 
 struct world {
     hg_archive *a;
@@ -117,6 +119,8 @@ struct world {
      * order they're taken): +0x14 the world position, +0x3c the radius, +0x44 the life, +0x48 the age */
     struct { int on; float x, y, z, radius; int life, age; } light[WORLD_LIGHTS];
     int         light_order[WORLD_LIGHTS], nlight;
+    struct { float x, y, z; int ticks, life; } flashes[WORLD_FLASHES];
+    int nflash;
     int         dyn_lights;          /* 0x10118194 (1 at load; hgsnd.cfg +0x2c, 0x10086a8e -> 0x1004b2c4) */
     float       scene_ticks;      /* whole simulation ticks for mission object tasks */
     float       sky_ticks;        /* 5 ms ticks since the start, for the cloud layer's drift */
@@ -953,7 +957,7 @@ static int clip_near(const vview *in, int n, vview *out)
             vview v = { a->x + t * (b->x - a->x), a->y + t * (b->y - a->y), NEAR_Z,
                         a->u + t * (b->u - a->u), a->v + t * (b->v - a->v), a->lr + t * (b->lr - a->lr),
                         a->lg + t * (b->lg - a->lg), a->lb + t * (b->lb - a->lb), a->f + t * (b->f - a->f),
-                        a->lum + t * (b->lum - a->lum), -1 };
+                        a->lum + t * (b->lum - a->lum), a->flash + t * (b->flash - a->flash), -1 };
             out[m++] = v;
         }
     }
@@ -1537,6 +1541,47 @@ static void low_light_mesh(raster_target *t, const mesh *ms, const vview *verts,
     }
 }
 
+/* Muzzle flashes have a short, local falloff even on fogged SOFTWARE terrain.
+ * Use the strongest contribution so a burst cannot wash out the scene. */
+static float flash_at(const world *w, float x, float y, float z)
+{
+    /* Mission 1 terrain samples are roughly 7900 units apart. Reach the
+     * neighbouring vertices even when a shot originates between samples. */
+    const float radius = 12000.0f;
+    float best = 0;
+    for (int i = 0; i < w->nflash; i++) {
+        float dx = x - w->flashes[i].x, dy = y - w->flashes[i].y, dz = z - w->flashes[i].z;
+        float attenuation = 1 - (dx * dx + dy * dy + dz * dz) / (radius * radius);
+        if (attenuation > 0) {
+            float strength = attenuation * attenuation * w->flashes[i].ticks / w->flashes[i].life;
+            if (strength > best) best = strength;
+        }
+    }
+    return best;
+}
+
+/* A warm alpha ramp also lights texels already at the brightest palette row.
+ * The half-texel inset prevents wraparound on filtered and nearest samplers. */
+static void draw_flash(raster_target *t, raster_vertex *v, const vview *p, int n)
+{
+    static const uint32_t ramp[] = {
+        0x00ffce80, 0x08ffce80, 0x10ffce80, 0x18ffce80, 0x20ffce80, 0x28ffce80, 0x30ffce80, 0x38ffce80,
+        0x40ffce80, 0x48ffce80, 0x50ffce80, 0x58ffce80, 0x60ffce80, 0x68ffce80, 0x70ffce80, 0x78ffce80
+    };
+    static const raster_texture tex = {.w = 16, .h = 1, .texels = ramp};
+    int lit = 0;
+    for (int i = 0; i < n; i++) {
+        float amount = p[i].flash * v[i].fog;
+        if (amount > 0.03f) lit = 1;
+        v[i].u = (0.5f + 15 * amount) / 16;
+        v[i].v = 0.5f;
+        v[i].r = v[i].g = v[i].b = v[i].fog = 1;
+        v[i].iw *= 1.0001f; /* same surface, just above the depth test */
+    }
+    if (lit) for (int i = 1; i + 1 < n; i++)
+        raster_overlay_triangle(t, v, v + i, v + i + 1, &tex);
+}
+
 static void draw_scene(world *w, raster_target *t, const camera *cam, float map_range, int low_light)
 {
     int map = map_range > 0.0f;
@@ -1664,6 +1709,7 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
             world_view_roll(cam, &x1, &y2);
             /* 0x1004bad6 caches the illumination once per vertex. The fog factor also stays fixed for this draw. */
             vv[j] = (vview){.x = x1, .y = y2, .z = z2, .u = v->u, .v = v->v, .lr = -1.0f, .intensity = -1};
+            if (w->dyn_lights && w->nflash) vv[j].flash = flash_at(w, wx, wy, wz);
             vv[j].f = fog_on ? (float)((int)(fog_vis(w, z2, wy, fog_far) * fog_factor) & 0xff) / 255.0f : 1.0f;
             wpos[j][0] = wx; wpos[j][1] = wy; wpos[j][2] = wz;
         }
@@ -1851,6 +1897,8 @@ static void draw_scene(world *w, raster_target *t, const camera *cam, float map_
                 rv[k].b *= infrared_tint;
             }
             for (int k = 1; k + 1 < m; k++) raster_triangle(t, &rv[0], &rv[k], &rv[k + 1], tx, col);
+            if (w->dyn_lights && w->nflash && !unlit && !q->seq && !in->fx && !infrared)
+                draw_flash(t, rv, pout, m);
         }
     }
 }
@@ -2708,7 +2756,9 @@ int world_project_depth(const camera *cam, int w, int h, float x, float y, float
 
 void world_set_dynamic_lights(world *w, int on)
 {
-    if (w) w->dyn_lights = on != 0;
+    if (!w) return;
+    w->dyn_lights = on != 0;
+    if (!on) w->nflash = 0;
 }
 
 int world_add_light(world *w, float x, float y, float z, int life)
@@ -2728,11 +2778,23 @@ int world_add_light(world *w, float x, float y, float z, int life)
     return k;
 }
 
+void world_muzzle_flash(world *w, const float at[3], int ticks)
+{
+    if (!w || !w->dyn_lights || ticks <= 0 || w->nflash >= WORLD_FLASHES) return;
+    int i = w->nflash++;
+    w->flashes[i].x = at[0];
+    w->flashes[i].y = at[1];
+    w->flashes[i].z = at[2];
+    w->flashes[i].ticks = w->flashes[i].life = ticks;
+}
+
 void world_lights_tick(world *w, int ticks)
 {
     /* 0x1004b193, once a frame: each light whose life isn't -1 ages by the frame's ticks (0x10130770); past its life
      * it goes back to the pool (0x1004b2b3 -> 0x1004afd2) */
     if (!w) return;
+    for (int i = w->nflash - 1; i >= 0; i--)
+        if ((w->flashes[i].ticks -= ticks) <= 0) w->flashes[i] = w->flashes[--w->nflash];
     int n = 0;
     for (int i = 0; i < w->nlight; i++) {
         int k = w->light_order[i];
@@ -2747,17 +2809,13 @@ void world_set_coloured_light(world *w, int on)
     if (w) w->d3d_grey = !on;
 }
 
-/* The target display (F9, window 11's draw 0x100ad8cb -> 0x10053140): the target's object alone, drawn again with the
- * main view's camera and viewport after the scene (its own render list, flushed by 0x100020d8 over the frame), in the
- * polygon-colour mode 4 of 0x10026610: every polygon one flat palette colour by its object. The port clears the depth
- * so the object draws whole over what is in front of it, as the later list does. */
-void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *ids, const unsigned char *colour, int n)
+void world_draw_wireframe(world *w, raster_target *t, const camera *cam, const int *ids, const unsigned char *colour, int n)
 {
     float cy = cosf(cam->yaw * PI_F / 180), sy = sinf(cam->yaw * PI_F / 180);
     float cp = cosf(cam->pitch * PI_F / 180), sp = sinf(cam->pitch * PI_F / 180);
     float f = world_focal(cam, t->h);
     g_near = w->near_z > 0 ? w->near_z : NEAR_640;
-    raster_clear_depth(t);
+    /* Draw through scenery without disturbing the main depth buffer. */
     for (int i = 0; i < n; i++) {
         if (ids[i] < 0 || ids[i] >= w->ninst) continue;
         const instance *in = &w->inst[ids[i]];
@@ -2793,17 +2851,14 @@ void world_draw_flat(world *w, raster_target *t, const camera *cam, const int *i
             for (int k = 0; k < q->n; k++) pin[k] = vv[q->idx[k]];
             int m = clip_near(pin, q->n, pout);
             if (m < 3) continue;
-            raster_vertex rv[WTB_MAX_POLY * 2];
+            float points[WTB_MAX_POLY * 2][2];
             for (int k = 0; k < m; k++) {
-                float iz = 1.0f / pout[k].z;
-                memset(&rv[k], 0, sizeof rv[k]);
-                rv[k].x = (float)t->w * 0.5f + pout[k].x * f * iz;
-                rv[k].y = (float)t->h * 0.5f - pout[k].y * f * iz;
-                rv[k].iw = iz;
-                rv[k].r = rv[k].g = rv[k].b = rv[k].fog = 1.0f;
-                rv[k].lum = 15.0f;
+                float scale = f / pout[k].z;
+                points[k][0] = t->w * 0.5f + pout[k].x * scale;
+                points[k][1] = t->h * 0.5f - pout[k].y * scale;
             }
-            for (int k = 1; k + 1 < m; k++) raster_triangle(t, &rv[0], &rv[k], &rv[k + 1], NULL, argb);
+            for (int k = 0; k < m; k++)
+                outline_edge(t, points[k], points[(k + 1) % m], argb);
         }
         free(vv);
     }

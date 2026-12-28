@@ -75,7 +75,7 @@ struct hud {
     hud_tiles *tiles;
     const uint8_t (*pal)[3];
     int      width, height, canvas_w, offset;
-    int      compact, overlay, panel, anchor_x, anchor_y;
+    int      compact, panel, anchor_x, anchor_y;
 };
 
 static void load_shape(hg_archive *a, const char *name, hg_shape *s)
@@ -273,30 +273,6 @@ static void put_rgb(hud *h, int x, int y, uint32_t rgb)
     for (int row = y0; row < y1; row++)
         for (int col = x0; col < x1; col++)
             h->color[(size_t)row * h->width + col] = rgb;
-}
-
-static void instrument_back(hud *h, int left, int top, int right, int bottom)
-{
-    if (!h->overlay) return;
-    int x0 = left + h->offset, x1 = right + h->offset + 1;
-    if (x0 < 0) x0 = 0;
-    if (x1 > h->canvas_w) x1 = h->canvas_w;
-    if (top < 0) top = 0;
-    if (bottom > 479) bottom = 479;
-    x0 = pixel_x(h, x0);
-    x1 = pixel_x(h, x1);
-    int y0 = pixel_y(h, top), y1 = pixel_y(h, bottom + 1);
-    mark_tiles(h, x0, y0, x1, y1);
-    for (int y = y0; y < y1; y++)
-        for (int x = x0; x < x1; x++)
-            h->color[(size_t)y * h->width + x] = 0xb5101924u;
-}
-
-static void instrument_shape_back(hud *h, const hg_shape *shape, int x, int y)
-{
-    x += shape->x0;
-    y += shape->y0;
-    instrument_back(h, x + 2, y + 2, x + shape->w - 3, y + shape->h - 3);
 }
 
 static void put(hud *h, int x, int y, uint8_t c)
@@ -676,7 +652,7 @@ void hud_inset_rect(int canvas_w, int original, int compact, float rect[4])
     rect[3] = HUD_MFD_H * scale / 480.0f;
 }
 
-void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int compact, int overlay,
+void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int compact,
               const uint8_t (*pal)[3], const hud_state *st, hud_tiles *tiles)
 {
     h->color = color;
@@ -686,7 +662,6 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     h->height = height;
     h->canvas_w = canvas_w;
     h->compact = compact;
-    h->overlay = overlay;
     h->rm = NULL;
     int center = (h->canvas_w - 640) / 2;
     int left = st->hud_original ? center : 0;
@@ -698,7 +673,6 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     int right_x = st->hud_original ? middle_x : h->canvas_w;
     int flight_x = h->faction ? right_x : left_x;
     int weapon_x = h->faction ? left_x : right_x;
-    bool wide_instruments = !st->hud_original && h->canvas_w > 640;
     screen_window(h, 0);
     /* the windows draw before the nav marker (0x10021519: the windows' +0x13c, then 0x100538b0 -> 0x10054ae9); window
      * 12's (0x100acc00) keeps the target's projection, in or out of view, whenever it has a target; without one the
@@ -769,9 +743,11 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
     }
 
     if (st->box_open) screen_window(h, center);
-    else screen_panel(h, center, middle_x, 0);
-    if (wide_instruments && !st->box_open)
-        instrument_shape_back(h, &h->s[4], h->wr[14][0], h->wr[14][1]);
+    else {
+        /* The two tabs on the damage grid connect to the objective frame.
+         * Transform both pieces around the same anchor, including compact HUDs. */
+        screen_panel(h, weapon_side, weapon_x, 0);
+    }
     /* message box (0x100b26e6): HNMSGBX1 in window 15 at (244, 31), slid up to y -195 while closed (DAT_1014cb04; it
      * slides down to half that while a radio menu is open, 0x1014cb0c), then HNMSGBX0 at window 14's corner (244, 0);
      * the current objective at the window's text position (0x10040bd1: +0xb4 / +0xb8 = 0xa3d / 0xccd of the window's
@@ -859,6 +835,24 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
         if (st->tgt_in_view) {
             int x = (int)st->tgt_x, y = (int)st->tgt_y, s = (int)st->tgt_size;
             if (s < 8) s = 8;
+            int extra = (int)(st->tgt_acquire * 100);
+            uint8_t colour = st->tgt_side == 1 ? 0x04 : st->tgt_side == 2 ? 0x14 : 0x0c;
+            if (extra) {
+                int gap = s + extra, reach = gap + extra / 2;
+                line(h, x - reach, y, x - gap, y, colour);
+                line(h, x + gap, y, x + reach, y, colour);
+                line(h, x, y - reach, x, y - gap, colour);
+                line(h, x, y + gap, x, y + reach, colour);
+            }
+            if (st->tgt_name && st->tgt_name[0]) {
+                int width = text_width(h, st->tgt_name);
+                int tx = x + s + 10;
+                if (tx + width > h->canvas_w) tx = x - s - 10 - width;
+                int ty = y - h->font.height - 5;
+                if (ty < 0) ty = y + 5;
+                text(h, tx < 0 ? 0 : tx, ty, st->tgt_name, colour);
+            }
+            s += extra;
             h->rm = h->remap[st->tgt_side == 0 ? 1 : st->tgt_side == 2 ? 2 : 0];
             blit(h, &h->s[76], x, y - s);
             blit(h, &h->s[79], x, y + s);
@@ -887,7 +881,6 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
      * through a remap by its zone's damage level, 15 - (int)((internal / 2 + armor / 2) x 3 / zone +0x38): 0 -> table
      * 5 (as drawn), 1-7 -> 7, 8-14 -> 4, 15 -> 8 (a 15 with internal points left reads 14). Parts: backpack 7, head 1,
      * torso 2, right arm 3, left arm 4, right leg 5, left leg 6 (0x10122d88) */
-    if (wide_instruments) instrument_shape_back(h, &h->s[6], h->wr[1][0], h->wr[1][1]);
     blit(h, &h->s[6], h->wr[1][0], h->wr[1][1]);
     {
         static const int zone_of[7] = {7, 1, 2, 3, 4, 5, 6};
@@ -943,7 +936,6 @@ void hud_draw(hud *h, uint32_t *color, int w, int height, int canvas_w, int comp
         if (wp->type < 0) continue;
         const int *r = h->wr[3 + k];
         int x = r[0], y = r[1], x1 = r[2], y1 = r[3];
-        if (wide_instruments) instrument_back(h, x, y, x1, y1);
         window(h, x, y, x1, y1);   /* each window draws into its own rectangle */
         blit(h, &h->s[14], x, y);
         const hg_shape *ic = &h->icon[k][st->gone[k] && h->icon[k][1].px ? 1 : 0];

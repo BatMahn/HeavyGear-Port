@@ -364,6 +364,16 @@ static void crit(combatant *c, int zone, int i)
     c->crit[zone][i] = 0;
 }
 
+unsigned char combat_zone_colour(const combatant *c, int zone)
+{
+    int z = zone - 1;
+    if (z < 0 || z >= GEAR_ZONES || c->ztotal[z] <= 0) return 0x14;
+    /* Use the same scaled starting health as the cockpit and network damage display. */
+    float left = (c->armor[z] + c->internal[z]) * 1.5f / c->ztotal[z];
+    if (left < 8) return 0x04;
+    return left < 15 ? 0x1c : 0x0c;
+}
+
 int combat_damage(combatant *c, int type, int power, int zone)
 {
     if (type < 0 || type >= GEAR_WEAPON_TYPES) return 0;

@@ -141,5 +141,24 @@ int main(void)
     ok &= !p.skating;
     printf("sim: wheels from rest, cruise and stop %s\n", ok ? "ok" : "FAIL");
     bad += !ok;
+    /* Step in chassis coordinates from idle, including the reverse-facing and
+     * quarter-turn cases. Both keys cancel. Crouching blocks travel. */
+    for (int i = 0; i < 6; i++) {
+        sim_gear_init(&p, 0, 318, 0, i == 2 ? 90 : i == 3 ? 180 : 0, SIM_HUNTER_TOP_SPEED, 245);
+        p.player = 1;
+        c = (sim_control){.straffe_l = i == 0 || i == 4, .straffe_r = i != 0, .crouch = i == 5};
+        for (int j = 0; j < 120; j++) sim_gear_step(&p, &c, 2, 1, flat_start, NULL);
+        ok = i == 2 ? p.z < -100 && fabsf(p.x) < 0.01f :
+             i >= 4 ? fabsf(p.x) + fabsf(p.z) < 0.01f :
+             fabsf(p.z) < 0.01f && (i == 1 ? p.x > 100 : p.x < -100);
+        printf("sim: sidestep %d x %.1f z %.1f %s\n", i, p.x, p.z, ok ? "ok" : "FAIL");
+        bad += !ok;
+    }
+    /* S initiates recovery from a fall, independently of the Tab stance. */
+    p.body = 8;
+    p.legs_gone = 0;
+    c = (sim_control){.standup = 1};
+    sim_gear_step(&p, &c, 1, 1, flat_start, NULL);
+    bad += !(p.body & 0x200) || (p.body & 8);
     return bad;
 }

@@ -53,7 +53,7 @@ typedef struct {
     int   crouch;         /* +0x54 */
     int   standup;        /* +0x55 */
     int   feet_to_torso;  /* +0x1d */
-    int   straffe_l, straffe_r;   /* +0x57 / +0x58 (held: Shift + the arrows): only the animations read them */
+    int   straffe_l, straffe_r;   /* +0x57 / +0x58 (held: Shift + the arrows) */
 } sim_control;
 
 /* events a step reports (the sounds the original plays at them; the caller plays them) */

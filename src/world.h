@@ -63,8 +63,10 @@ void   world_draw_map(world *w, raster_target *t, float x, float z, float range)
 void   world_map_side(world *w, int id, int side, int structure);
 /* Contact offsets east (dx) and north (dz) of the map center. */
 int    world_map_project(int w, int h, float range, float dx, float dz, float *sx, float *sy);
-/* the target display (0x100ad8cb): instances ids[0..n) drawn over the frame, each flat in palette colour colour[i] */
-void   world_draw_flat(world *w, raster_target *t, const camera *cam, const int *ids, const unsigned char *colour, int n);
+/* the target display (0x100ad8cb): instances ids[0..n) drawn over the frame, each outlined in palette colour colour[i] */
+void   world_draw_wireframe(world *w, raster_target *t, const camera *cam, const int *ids, const unsigned char *colour, int n);
+/* Temporary weapon illumination, aged with the point lights. */
+void   world_muzzle_flash(world *w, const float at[3], int ticks);
 /* point lights (0x1004b275 / 0x1004b2e1 / 0x1004b193): an explosion's light at a world point for `life` ticks (-1
  * none if the dynamic lights are off or the pool of 0x100 is full); aged once a frame; the option is hgsnd +0x2c */
 int    world_add_light(world *w, float x, float y, float z, int life);

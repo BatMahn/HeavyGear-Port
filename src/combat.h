@@ -175,6 +175,8 @@ enum { COMBAT_FIRE_SINGLE = 1, COMBAT_FIRE_GROUP = 2 };
 int  combat_shots_tick(combat_shots *s, const combat_world *w);
 
 /* applies a hit by a weapon type (of the given power) on zone (1..17); returns 1 if this hit destroyed the vehicle */
+/* F9 wireframe, indexed by the model's one-based zone. */
+unsigned char combat_zone_colour(const combatant *c, int zone);
 int  combat_damage(combatant *c, int type, int power, int zone);
 /* a zone (1..17) destroyed as its internal points run out (0x1005ab68): a remote vehicle's, told by its owner */
 void combat_destroy_zone(combatant *c, int zone);

@@ -239,6 +239,17 @@ static void rep(void *ctx, int subject, int verdict) { (void)ctx; (void)verdict;
 
 int main(void)
 {
+    combatant marked = {0};
+    marked.ztotal[1] = 10;
+    marked.gr.armor[1] = marked.armor[1] = 60;
+    marked.gr.internal[1] = marked.internal[1] = 40;
+    CHECK(combat_zone_colour(&marked, 2) == 0x0c, "intact torso green");
+    marked.armor[1] = 30;
+    CHECK(combat_zone_colour(&marked, 2) == 0x1c, "damaged torso yellow");
+    marked.armor[1] = 0;
+    CHECK(combat_zone_colour(&marked, 2) == 0x04, "critical torso red");
+    CHECK(combat_zone_colour(&marked, 0) == 0x14 && combat_zone_colour(&marked, GEAR_ZONES + 1) == 0x14,
+          "unmapped parts use neutral colour");
     check_recoil();
     combatant c;
     hunter(&c);

@@ -333,6 +333,7 @@ static void free_widgets(shell *s)
 {
     for (int i = 0; i < s->nlist; i++) free_list(&s->list[i]);
     s->nlist = 0;
+    s->nspin = 0;
     s->edit.on = 0;
     s->box.on = 0;
     memset(s->tbox, 0, sizeof s->tbox);

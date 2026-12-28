@@ -59,6 +59,9 @@ void raster_clear_depth(raster_target *t);
 /* A GPU outline segment in screen coordinates. Endpoints carry inverse depth. */
 void raster_gpu_line(raster_target *t, const raster_vertex *a, const raster_vertex *b,
                      float width, uint32_t color, unsigned flags);
+/* Blend an illuminated surface over its base without modifying depth. */
+void raster_overlay_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
+                             const raster_texture *tex);
 /* tex NULL: flat colour (argb) */
 void raster_triangle(raster_target *t, const raster_vertex *a, const raster_vertex *b, const raster_vertex *c,
                      const raster_texture *tex, uint32_t argb);

@@ -21,6 +21,8 @@
 #include "../src/front.h"
 #include "../src/gamefolder.h"
 #include "../src/shell.h"
+#include "../src/shp.h"
+#include "../src/bytes.h"
 #include "../src/movie.h"
 #include "../src/world.h"
 #include "../src/raster_gpu.h"
@@ -506,6 +508,8 @@ static void snd_fire(void *ctx, int owner, int type, const float at[3])
         }
     }
     /* the muzzle flash (0x100ba550: the weapon's +0x18), hung on the firer's weapon (0x100bd13f) */
+    if (st->flash > 0 && st->flash < GEAR_EFFECTS)
+        world_muzzle_flash(b->w, at, gear_effect[st->flash].life);
     effects_start_on(&fx, st->flash, at[0], at[1], at[2], owner);
     if (!(st->flags & 3) || !st->sound[0]) return;
     if (owner == snd_player && snd_cockpit) sfx_flat(st->sound, 0, 0, st->flags & 2 ? 0x432 : 0x32);
@@ -1211,10 +1215,47 @@ static void target_bracket(hud_state *hs, const camera *cam, int width, const fl
     if (hs->tgt_in_view) hs->tgt_size = SDL_max(10.0f, world_focal(cam, SIM_HEIGHT) * radius / depth);
 }
 
+/* LAUNCH_H has its own indexed VGA palette after the compressed shape. */
+static Uint64 show_launch(SDL_Renderer *ren, hg_archive *a)
+{
+    size_t len;
+    uint8_t *data = hga_load(a, "launch_h", "SHP", &len, NULL);
+    hg_shape shape = {0};
+    Uint64 shown = 0;
+    if (!data || shp_parse(data, len, 0, &shape)) goto done;
+    size_t off = rd_u32(data + 12);
+    if (shape.w != SIM_WIDTH || shape.h != SIM_HEIGHT || off > len || len - off < 4) goto done;
+    size_t count = rd_u32(data + off);
+    if (!count || count > 256 || count > (len - off - 4) / 4) goto done;
+    uint32_t pal[256] = {0};
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *p = data + off + 4 + i * 4;
+        pal[p[0]] = 0xff000000u | (p[1] & 63u) << 18 | (p[2] & 63u) << 10 | (p[3] & 63u) << 2;
+    }
+    SDL_Surface *s = SDL_CreateSurface(shape.w, shape.h, SDL_PIXELFORMAT_ARGB8888);
+    if (!s) goto done;
+    for (int y = 0; y < shape.h; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)s->pixels + y * s->pitch);
+        for (int x = 0; x < shape.w; x++) row[x] = pal[shape.px[y * shape.w + x]];
+    }
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(ren, s);
+    SDL_DestroySurface(s);
+    if (texture) {
+        SDL_RenderClear(ren);
+        if (SDL_RenderTexture(ren, texture, NULL, NULL) && SDL_RenderPresent(ren)) shown = SDL_GetTicks();
+        SDL_DestroyTexture(texture);
+    }
+done:
+    shp_free(&shape);
+    free(data);
+    return shown;
+}
+
 static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, const char *game, const char *scene,
                        const squad *sq, const char *player_gdf, unsigned abilities, const unsigned char *mp_gears,
                        int stock_rules)
 {
+    Uint64 launch = show_launch(ren, a);
     hg_keymap keys;
     keymap_load(&keys, game);
     hg_controller controller = {.profile = &keys.stick};
@@ -1493,6 +1534,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     int tick_ms = 0;
     int tgt = -1, nav = -1, frame = 0, stgt = -1, reticle_hit = -1;
     bool auto_target_seen = false;
+    int last_target = -1;
+    long acquired_at = 0;
     int td_on = 0;   /* the target display (0x10123d60, command 0x12: F9) */
     if (getenv("HG_TD")) { td_on = 1; tgt = atoi(getenv("HG_TD")); }   /* a test aid: the display on, that vehicle targeted */   /* stgt: a structure targeted (the cycling's 0x400 | k) */
     static views vw;
@@ -1510,6 +1553,11 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     int ax_reset = 0;
     tgt_msn = world_mission(w);
     reticle_scanned = false;
+    /* Keep the splash readable on fast disks without delaying network peers. */
+    if (launch && !netg) {
+        Uint64 elapsed = SDL_GetTicks() - launch;
+        if (elapsed < 500) SDL_Delay((Uint32)(500 - elapsed));
+    }
     Uint64 last = SDL_GetTicks(), start = last;
     SDL_Scancode resume_key = SDL_SCANCODE_UNKNOWN;
     bool fire_pressed = false;
@@ -1524,6 +1572,8 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
     float shot_m[COMBAT_MAX_SHOTS][9];
     controller_open(&controller);
     bool input_focused = true;
+    bool dragging_torso = false;
+    float drag_pan = 0, drag_tilt = 0;
     bool can_capture_mouse = true, mouse_fire = false;
     unsigned feedback_until = 0;
     float last_stick_tilt = 0, last_stick_pan = 0;
@@ -1540,6 +1590,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MINIMIZED) {
                 background = !mpg;
                 input_focused = false;
+                dragging_torso = false;
                 fire_pressed = false;
                 mouse_fire = false;
                 group_pressed = 0;
@@ -1570,6 +1621,20 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     resume_key = e.key.scancode;
                 }
                 continue;
+            }
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT && dragging_torso) {
+                dragging_torso = false;
+                /* Stop following the drag at the actual pose. Keep the simulation's
+                 * torso lag for held input, keyboard, joystick and classic mouse. */
+                if (!free_cam && !menu && !paused && !pg.feet) {
+                    /* Include any final motion queued with button-up before the next simulation tick. */
+                    pg.twist.cur = SDL_clamp(pg.twist.cur + drag_pan, -90.0f, 90.0f);
+                    pg.tilt.cur = SDL_clamp(pg.tilt.cur + drag_tilt, -60.0f, 60.0f);
+                    hg_axis_set(&ax[AX_TORSO_PAN], pg.twist.cur);
+                    hg_axis_set(&ax[AX_TORSO_TILT], pg.tilt.cur);
+                    pg.twist.target = pg.twist.cur;
+                    pg.tilt.target = pg.tilt.cur;
+                }
             }
             if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT)
                 mouse_fire = false;
@@ -1885,15 +1950,20 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (action == KEY_NAV_NEXT || action == KEY_NAV_PREV)
                     nav = next_nav(world_mission(w), nav, action == KEY_NAV_NEXT ? 1 : -1);
                 if (action == KEY_AUTOPILOT && !free_cam && !repeat && started == 2 && !pcp->dead) {
-                    if (!(pcp->gr.head_flags & 0x10)) sfx_flat("AFXHDWPS", 0, 0, 0x32);
-                    else if (autopilot) autopilot = false;
-                    else {
+                    if (!(pcp->gr.head_flags & 0x10)) {
+                        sfx_flat("AFXHDWPS", 0, 0, 0x32);
+                        display_message("AUTOPILOT NOT EQUIPPED", last);
+                    } else if (autopilot) {
+                        autopilot = false;
+                        display_message("AUTOPILOT OFF", last);
+                    } else {
                         if (nav < 0) nav = next_route_nav(&obj, world_mission(w), -1);
                         if (nav >= 0) {
                             autopilot = true;
+                            display_message("AUTOPILOT ON", last);
                             us.u[pi].av_dir = us.u[pi].av_obj = us.u[pi].av_next = 0;
                             player_report(&rd, 2, 1);
-                        }
+                        } else display_message("AUTOPILOT: NO ROUTE", last);
                     }
                 }
                 /* weapon_cycle: Enter (KEYBOARD.MAP) */
@@ -1918,6 +1988,12 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                     if (pitch > 89) pitch = 89;
                     if (pitch < -89) pitch = -89;
                 } else {
+                    if (!dragging_torso) drag_pan = drag_tilt = 0;
+                    dragging_torso = !keys.mouse_classic;
+                    if (dragging_torso) {
+                        drag_pan += e.motion.xrel * 0.25f;
+                        drag_tilt += e.motion.yrel * 0.5f;
+                    }
                     /* torso_pan (+4, -90..90) and torso_tilt (+0, -60..60) by the mouse (0.25 degree a pixel: the
                      * port's scale) */
                     hg_axis_set(&ax[AX_TORSO_PAN], hg_axis_value(&ax[AX_TORSO_PAN]) + e.motion.xrel * 0.25f);
@@ -2072,6 +2148,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 bool pan_l = keymap_held(&keys, KEY_PAN_LEFT, k, held_mod);
                 bool tilt_u = keymap_held(&keys, KEY_TILT_UP, k, held_mod);
                 bool tilt_d = keymap_held(&keys, KEY_TILT_DOWN, k, held_mod);
+                drag_pan = drag_tilt = 0;
                 pctl.torso_pan = hg_axis_step(&ax[AX_TORSO_PAN], frame_ticks, pan_r, pan_l, 0);
                 if (device.absolute_pan && !pan_r && !pan_l)
                     pctl.torso_pan = hg_axis_joystick(&ax[AX_TORSO_PAN], device.pan * 90.0f, &last_stick_pan, evc.joycenter);
@@ -2085,7 +2162,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 if (autopilot && (turn != 0 || !(pcp->gr.head_flags & 0x10) || nav < 0)) autopilot = false;
                 if (autopilot && !stunned)
                     units_autopilot(&us, w, pi, &pg, &world_mission(w)->nav[nav], &pctl.throttle, &pctl.turn);
-                if (stunned) { pctl.throttle = 0; pctl.turn = 0; }
+                if (stunned) { pctl.throttle = 0; pctl.turn = 0; pctl.straffe_l = pctl.straffe_r = 0; }
                 int sev = sim_gear_step_contact(&pg, &pctl, frame_ticks, started == 2 && !pcp->dead && !self_destruct_at, ground_n_at, w,
                                                 units_resolve_motion, &player_motion);
                 bool contact = player_motion.object >= 0 || player_motion.other >= 0;
@@ -2456,21 +2533,21 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 }
                 units_set_view(&us, &cam, video.hud_width, SIM_HEIGHT, world_far(w));
                 if (parts) particles_draw(parts, rt, &cam, world_palette(w), sw ? NULL : part_texture, w);
-                /* the target display (window 11's draw 0x100ad8cb, with the HUD's windows: 0x10118e90 on, the gear
-                 * running, 0x107f2398 == 2): a vehicle or a standing structure targeted is drawn again alone, flat
-                 * (0x10026610 mode 4: the target vehicle's parts, flag 0x100 with a 0 nibble, colour 0x10; a
-                 * structure's object, 0x200, 0x17) */
+                /* F9: project each visible part in its damage zone colour. */
                 if (td_on && show_hud && rdr.hud && started == 2 && !free_cam) {
                     int ids[GEARMODEL_MAX + 1], n = 0;
                     unsigned char col[GEARMODEL_MAX + 1];
                     if (tgt >= 0 && tgt < us.n) {
                         const unit *tu = &us.u[tgt];
                         for (int k = 0; k < tu->gm.nparts && n < GEARMODEL_MAX; k++)
-                            if (tu->obj[k] >= 0) { ids[n] = tu->obj[k]; col[n++] = 0x10; }
+                            if (tu->obj[k] >= 0) {
+                                ids[n] = tu->obj[k];
+                                col[n++] = combat_zone_colour(&tu->cb, tu->gm.part[k].zone);
+                            }
                     } else if (stgt >= 0 && stgt < sts.n && !sts.s[stgt].dead && sts.s[stgt].inst >= 0) {
                         ids[n] = sts.s[stgt].inst; col[n++] = 0x17;
                     }
-                    if (n) world_draw_flat(w, rt, &cam, ids, col, n);
+                    if (n) world_draw_wireframe(w, rt, &cam, ids, col, n);
                 }
             }
         }
@@ -2647,12 +2724,19 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 hs.ret_shape = hud_reticle_shape(weapon, selected && pcp->state[slot] == 1, seeker.locked, has,
                                                  distance, remainderf(yaw - pg.twist.cur, 360.0f), elevation);
             }
+            int target_id = stgt >= 0 ? STRUCT_ID + stgt : tgt;
+            if (target_id != last_target) {
+                last_target = target_id;
+                acquired_at = sim_ticks;
+            }
+            hs.tgt_acquire = SDL_clamp(1.0f - (sim_ticks - acquired_at) / 60.0f, 0.0f, 1.0f);
             if (stgt >= 0) {
                 float centre[3];
                 float radius = world_object_sphere(w, sts.s[stgt].inst, centre);
                 const mission_target *g = &msn->tgt[stgt];
                 int sd = g->team < 0 || g->team >= 64 ? 2 : msn->team_side[g->team];
                 hs.tgt = 1;
+                hs.tgt_name = g->name;
                 hs.tgt_side = sd == us.u[pi].side ? 0 : sd >= 2 ? 2 : 1;
                 hs.tgt_bearing = bearing(pg.x, pg.z, centre[0], centre[2], pg.heading);
                 target_bracket(&hs, &cam, video.hud_width, centre, radius);
@@ -2661,6 +2745,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
                 float y = t->s.y - ((t->s.body & ANIM_DOWN) ? t->s.stand : 0.0f);
                 const float centre[3] = {t->s.x, y, t->s.z};
                 hs.tgt = 1;
+                hs.tgt_name = t->cb.gr.display_name[0] ? t->cb.gr.display_name : t->gear;
                 hs.tgt_side = t->side == us.u[pi].side ? 0 : t->side >= 2 ? 2 : 1;
                 hs.tgt_bearing = bearing(pg.x, pg.z, centre[0], centre[2], pg.heading);
                 target_bracket(&hs, &cam, video.hud_width, centre, t->gm.stand);
@@ -2776,7 +2861,7 @@ static int run_mission(SDL_Renderer *ren, unsigned *display, hg_archive *a, cons
             }
             sim_hud_clear(&video);
             hud_draw(hd, video.hud_pixels, video.width, video.height, video.hud_width, video.height >= 1080,
-                     1, world_palette(w), &hs, sim_hud_tiled(&video) ? &video.dirty_hud : NULL);
+                     world_palette(w), &hs, sim_hud_tiled(&video) ? &video.dirty_hud : NULL);
         }
         /* HG_SHOT=<file.ppm>:<frame> writes that frame (a test aid) */
         const char *shot = getenv("HG_SHOT");
